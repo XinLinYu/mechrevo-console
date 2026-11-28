@@ -13,7 +13,8 @@ public enum LucideGlyph
     Battery, Monitor, Cpu, Fan, Wind, ArrowUpRight, ArrowLeft, Lock,
     Touchpad, Usb, Bell, Camera, Wifi, Bluetooth, Activity, Shield,
     Copy, RotateCcw, Power, Sparkles, Laptop, Zap, Check, Close, SlidersHorizontal,
-    Minus, Maximize, Restore, Layers, Plus, Trash, FolderOpen, AlertTriangle, AutoTheme
+    Minus, Maximize, Restore, Layers, Plus, Trash, FolderOpen, AlertTriangle, AutoTheme,
+    ArrowUpCircle, Download, RefreshCw, ExternalLink
 }
 
 /// <summary>
@@ -357,6 +358,27 @@ public sealed class LucideIcon : UserControl
                 AddPath("M12 7 L16 11");
                 AddPath("M12 11.5 L17.5 17");
                 AddPath("M12 16 L15 19");
+                break;
+            case LucideGlyph.ArrowUpCircle:
+                AddCircle(12, 12, 9.5);
+                AddPath("M16 12 L12 8 L8 12");
+                AddLine(12, 16, 12, 8);
+                break;
+            case LucideGlyph.Download:
+                AddPath("M21 15 L21 19 A2 2 0 0 1 19 21 L5 21 A2 2 0 0 1 3 19 L3 15");
+                AddPath("M7 10 L12 15 L17 10");
+                AddLine(12, 15, 12, 3);
+                break;
+            case LucideGlyph.RefreshCw:
+                AddPath("M21 12 A9 9 0 0 0 6 5.3 L3 8");
+                AddPath("M3 3 L3 8 L8 8");
+                AddPath("M3 12 A9 9 0 0 0 18 18.7 L21 16");
+                AddPath("M16 16 L21 16 L21 21");
+                break;
+            case LucideGlyph.ExternalLink:
+                AddPath("M15 3 L21 3 L21 9");
+                AddLine(10, 14, 21, 3);
+                AddPath("M18 13 L18 19 A2 2 0 0 1 16 21 L5 21 A2 2 0 0 1 3 19 L3 8 A2 2 0 0 1 5 6 L11 6");
                 break;
         }
     }

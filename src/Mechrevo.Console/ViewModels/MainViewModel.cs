@@ -18,6 +18,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly DispatcherQueueTimer _backgroundGuardianTimer;
     private readonly AppBindingEvaluator _localBindingEvaluator = new();
     private readonly SystemPowerSuspendWatcher _suspendWatcher = new();
+    private readonly GitHubReleaseUpdater _updater = new();
     private bool _isWindowMinimized;
     private bool _pollingBusy;
     private bool _guardianBusy;
@@ -39,8 +40,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public event Action<TelemetrySnapshot>? TelemetrySampled;
     public event Action<HardwareOsdEvent>? OsdRequested;
     public event Action<string>? NavigateRequested;
+    public event Action<UpdateStateSnapshot>? UpdateStateChanged;
+    public event Action? UpdateModalRequested;
 
     public ConsoleBackendClient Backend => _backend;
+    public UpdateStateSnapshot UpdateState => _updater.CurrentState;
+    public string AppVersionDisplay => AppVersionInfo.DisplayVersion;
     public bool EffectiveOnBattery => IsBatterySimulated || !State.Telemetry.AcOnline;
     public string? ActiveBindingRuleId => _localBindingEvaluator.ActiveRuleId;
 
@@ -65,7 +70,47 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _backgroundGuardianTimer.Tick += async (_, _) => await RunSessionGuardianTickAsync();
 
         _suspendWatcher.SuspendStateChanged += OnSystemSuspendChanged;
+        _updater.StateChanged += snap => _dispatcher.TryEnqueue(() => UpdateStateChanged?.Invoke(snap));
     }
+
+    public async Task<UpdateStateSnapshot> CheckForUpdatesAsync(bool isManual = false, CancellationToken ct = default)
+    {
+        if (isManual && _updater.CurrentState.HasActiveUpdate)
+        {
+            UpdateModalRequested?.Invoke();
+            return _updater.CurrentState;
+        }
+
+        var result = await _updater.CheckAndAutoDownloadAsync(isManual, ct);
+        if (isManual)
+        {
+            if (result.HasActiveUpdate)
+            {
+                UpdateModalRequested?.Invoke();
+            }
+            else if (result.Stage == UpdateStage.UpToDate)
+            {
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "当前已是最新版本",
+                    Subtitle = $"当前版本 {AppVersionInfo.DisplayVersion}，无需升级",
+                    AccentHex = "#14B8A6"
+                });
+            }
+            else if (result.Stage == UpdateStage.Failed)
+            {
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "检查更新未完成",
+                    Subtitle = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "请稍后检查网络连接后重试" : result.ErrorMessage,
+                    AccentHex = "#F59E0B"
+                });
+            }
+        }
+        return result;
+    }
+
+    public void RequestOpenUpdateModal() => UpdateModalRequested?.Invoke();
 
     public async Task InitializeAsync()
     {
@@ -475,7 +520,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         new("fan-boost", "切换一键强冷散热", "双风扇全速运转快速降温", "快捷操作", LucideGlyph.Wind, "performance", () => _ = ToggleFanBoostAsync()),
         new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = UpdateGeneralAsync(State.General with { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
         new("bat-80", "开启电池 80% 均衡养护", "插电使用更护电芯，延长电池寿命", "快捷操作", LucideGlyph.Battery, "battery", () => _ = UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 })),
-        new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync())
+        new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync()),
+        new("check-update", "检查软件更新", $"当前版本 {AppVersionInfo.DisplayVersion}，查询 GitHub 最新正式版", "系统", LucideGlyph.ArrowUpCircle, "device", () => _ = CheckForUpdatesAsync(isManual: true))
     };
 
     public static string GetModeShortTitle(OperatingMode mode) => mode switch
@@ -500,6 +546,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _suspendWatcher.SuspendStateChanged -= OnSystemSuspendChanged;
         _suspendWatcher.Dispose();
+        _updater.Dispose();
         _pollTimer.Stop();
         _backgroundGuardianTimer.Stop();
         _backend.Dispose();

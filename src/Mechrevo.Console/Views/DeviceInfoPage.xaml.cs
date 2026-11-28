@@ -1,5 +1,6 @@
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Contracts;
+using Mechrevo.Controls;
 using Mechrevo.Hardware.Core;
 using Mechrevo.Motion;
 using Microsoft.UI.Xaml;
@@ -22,13 +23,19 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         _navigate = navigate;
 
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
+        BezierMotionSystem.AttachFlatButtonMotion(CheckUpdateBtn, CheckUpdateIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopySpecsBtn);
         BezierMotionSystem.AttachFlatButtonMotion(TakeoverActionBtn);
         BezierMotionSystem.AttachFlatButtonMotion(RestoreOemBtn);
 
+        AppVersionBadgeText.Text = _vm.AppVersionDisplay;
+        _vm.UpdateStateChanged += RefreshUpdateControl;
+        RefreshUpdateControl(_vm.UpdateState);
+
         Loaded += (_, _) =>
         {
             RefreshFromState(_vm.State);
+            RefreshUpdateControl(_vm.UpdateState);
             if (_hasShown)
                 BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandMonitor, BandBottom });
             _hasShown = true;
@@ -63,7 +70,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         AutoRestoreSwitch.SetStateSilently(st.Preferences.AutoRestoreOnCrashEnabled);
 
         bool svcActive = st.Takeover.NewServiceRunning;
-        TakeoverStatusTitle.Text = svcActive ? "独立硬件服务已接管 · v1.1" : "当前未启用后台硬件服务";
+        TakeoverStatusTitle.Text = svcActive ? "独立硬件服务已接管" : "当前未启用后台硬件服务";
         TakeoverStatusSub.Text = svcActive
             ? "原厂服务已安全暂停且完整保留，随时可一键恢复"
             : "点击启用接管可屏蔽原厂冲突并解锁独显直连与摄像头控制";
@@ -88,6 +95,56 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         BatAutoSaveSwitch.IsLightTheme = isLightTheme;
         AutoRestoreSwitch.IsLightTheme = isLightTheme;
         RefreshFromState(_vm.State);
+        RefreshUpdateControl(_vm.UpdateState);
+    }
+
+    private void RefreshUpdateControl(UpdateStateSnapshot snap)
+    {
+        bool light = _vm.IsLightTheme;
+        AppVersionBadgeText.Text = _vm.AppVersionDisplay;
+
+        if (snap.Stage == UpdateStage.Checking)
+        {
+            CheckUpdateBtn.IsEnabled = false;
+            CheckUpdateLabel.Text = "检查中...";
+            CheckUpdateIco.Glyph = LucideGlyph.RefreshCw;
+            CheckUpdateIco.Foreground = ThemeBrushHelper.Get("TextSecondaryBrush", light);
+            CheckUpdateBtn.BorderBrush = ThemeBrushHelper.Get("HairlineStrongBrush", light);
+            return;
+        }
+
+        CheckUpdateBtn.IsEnabled = true;
+        if (snap.Stage == UpdateStage.ReadyToInstall && snap.Release is not null)
+        {
+            var amber = ThemeBrushHelper.Get("AccentAmberBrush", light);
+            CheckUpdateLabel.Text = $"升级至 {snap.Release.Version.ToDisplayString()}";
+            CheckUpdateIco.Glyph = LucideGlyph.ArrowUpCircle;
+            CheckUpdateIco.Foreground = amber;
+            CheckUpdateBtn.BorderBrush = amber;
+        }
+        else if (snap.HasActiveUpdate && snap.Release is not null)
+        {
+            var amber = ThemeBrushHelper.Get("AccentAmberBrush", light);
+            CheckUpdateLabel.Text = snap.Stage == UpdateStage.Downloading
+                ? $"下载中 {snap.DownloadProgressPercent:0}%"
+                : $"发现 {snap.Release.Version.ToDisplayString()}";
+            CheckUpdateIco.Glyph = LucideGlyph.Download;
+            CheckUpdateIco.Foreground = amber;
+            CheckUpdateBtn.BorderBrush = amber;
+        }
+        else
+        {
+            CheckUpdateLabel.Text = "检查更新";
+            CheckUpdateIco.Glyph = LucideGlyph.RefreshCw;
+            CheckUpdateIco.Foreground = ThemeBrushHelper.Get("TextPrimaryBrush", light);
+            CheckUpdateBtn.BorderBrush = ThemeBrushHelper.Get("HairlineStrongBrush", light);
+        }
+    }
+
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(CheckUpdateIco, scalePeak: 1.15f);
+        await _vm.CheckForUpdatesAsync(isManual: true);
     }
 
     private void Back_Click(object sender, RoutedEventArgs e) => _navigate("overview");

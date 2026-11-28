@@ -26,11 +26,37 @@
         </Grid.ColumnDefinitions>
 
         <!-- Brand Identity Cell -->
-        <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,0"
+        <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="14,0,10,0"
               Background="Transparent" PointerPressed="TitleBar_PointerPressed">
-          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
-            <ctrl:LucideIcon Glyph="Logo" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="机械革命控制台" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center" IsHitTestVisible="False">
+              <ctrl:LucideIcon Glyph="Logo" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="机械革命控制台" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <!-- Prominent Lucide Upgrade Badge (Shown on update detected / downloading / ready) -->
+            <Button x:Name="TitleUpgradeBtn" Visibility="Collapsed"
+                    Click="TitleUpgradeBtn_Click"
+                    Style="{StaticResource FlatActionButtonStyle}"
+                    Width="30" Height="26" Padding="0" CornerRadius="5"
+                    VerticalAlignment="Center"
+                    Background="{ThemeResource AccentAmberWashBrush}"
+                    BorderBrush="{ThemeResource AccentAmberBrush}" BorderThickness="1.2"
+                    ToolTipService.ToolTip="发现新版本，点击查看升级详情">
+              <Grid Width="28" Height="24">
+                <Ellipse x:Name="TitleUpgradeHalo" Width="11" Height="11"
+                         Fill="{ThemeResource AccentAmberBrush}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                         IsHitTestVisible="False" />
+                <ctrl:LucideIcon x:Name="TitleUpgradeIcon" Glyph="ArrowUpCircle" IconSize="15.5" StrokeWeight="2.0"
+                                 Foreground="{ThemeResource AccentAmberBrush}"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <Ellipse x:Name="TitleUpgradeDot" Width="6" Height="6"
+                         Fill="{ThemeResource AccentRoseBrush}"
+                         HorizontalAlignment="Right" VerticalAlignment="Top"
+                         Margin="0,1.5,1.5,0" IsHitTestVisible="False" />
+              </Grid>
+            </Button>
           </StackPanel>
         </Grid>
 
@@ -126,7 +152,7 @@
           </Grid.RowDefinitions>
 
           <!-- Rail Header -->
-          <Grid Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="14,0">
+          <Grid x:Name="RailHeaderGrid" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="14,0">
             <Button x:Name="CollapseRailBtn" Click="ToggleRail_Click" Style="{StaticResource FlatLinkButtonStyle}" Width="28" Height="28" Padding="0" HorizontalAlignment="Left" ToolTipService.ToolTip="收起或展开导航">
               <ctrl:LucideIcon Glyph="Menu" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             </Button>
@@ -216,8 +242,9 @@
           </Grid>
 
           <!-- Online Status Footer -->
-          <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="16,10">
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Grid x:Name="RailStatusFooter" Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="16,10"
+                ToolTipService.ToolTip="硬件控制正常运行">
+            <StackPanel x:Name="RailStatusStack" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Left">
               <Grid Width="10" Height="10" VerticalAlignment="Center">
                 <Ellipse x:Name="LiveDotHalo" Width="8" Height="8" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
                 <Ellipse x:Name="LiveDotCore" Width="7" Height="7" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -229,10 +256,10 @@
             </StackPanel>
           </Grid>
 
-          <!-- Bottom-Left Quick Preferences: Boot AutoStart Switch + Close Button Behavior -->
+          <!-- Bottom-Left Quick Preference: Boot AutoStart Switch -->
           <StackPanel x:Name="RailQuickPrefsPanel" Grid.Row="3" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
             <!-- Boot AutoStart Row (blocks OEM autostart simultaneously) -->
-            <Grid Height="36" Padding="14,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1"
+            <Grid Height="38" Padding="14,0"
                   ToolTipService.ToolTip="开机自动启动托盘守护，同时阻止原厂控制台及后台进程自启">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -244,42 +271,6 @@
               </StackPanel>
               <ctrl:FluidPillSwitch x:Name="RailAutoStartSwitch" Grid.Column="1" Toggled="RailAutoStartSwitch_Toggled" />
             </Grid>
-
-            <!-- Close Button Behavior 3-Way Flush Selector -->
-            <StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="6" Padding="14,6,14,4">
-                <ctrl:LucideIcon Glyph="Close" IconSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                <TextBlock Text="关闭按钮行为" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
-              </StackPanel>
-              <Grid x:Name="RailCloseBehaviorGrid" Height="30" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*" />
-                  <ColumnDefinition Width="*" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <Button x:Name="BtnCloseAsk" Grid.Column="0" Tag="AskEveryTime" Click="RailCloseBehaviorBtn_Click"
-                        Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0"
-                        ToolTipService.ToolTip="每次点击右上角关闭按钮时弹出确认询问">
-                  <TextBlock x:Name="LblCloseAsk" Text="询问" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Button>
-
-                <Button x:Name="BtnCloseTray" Grid.Column="1" Tag="MinimizeToTray" Click="RailCloseBehaviorBtn_Click"
-                        Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0"
-                        ToolTipService.ToolTip="关闭主界面并最小化到系统托盘后台守护">
-                  <TextBlock x:Name="LblCloseTray" Text="托盘" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Button>
-
-                <Button x:Name="BtnCloseExit" Grid.Column="2" Tag="ExitCompletely" Click="RailCloseBehaviorBtn_Click"
-                        Style="{StaticResource FlushCellButtonStyle}"
-                        ToolTipService.ToolTip="直接彻底退出主界面与后台托盘助手">
-                  <TextBlock x:Name="LblCloseExit" Text="退出" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Button>
-
-                <Border x:Name="CloseBehaviorRailBar" Grid.ColumnSpan="3" Height="2" Background="{ThemeResource AccentTealBrush}"
-                        HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Canvas.ZIndex="3" />
-              </Grid>
-            </StackPanel>
           </StackPanel>
 
           <!-- #9: Bottom-Left 3-Way Theme Switcher (Day | Dark | Auto Follow System) -->
@@ -535,7 +526,85 @@
         </Border>
       </Grid>
 
-      <!-- 8. Invisible 8-Direction Custom Resize Grips for Frameless Window (Hidden when Maximized) -->
+      <!-- 8. Software Update Summary & Confirm Modal -->
+      <Grid x:Name="UpdateModalBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}" Tapped="UpdateModalLater_Click">
+        <Border x:Name="UpdateModalPanel" Width="490" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentAmberBrush}" BorderThickness="1"
+                Tapped="StopPropagation_Tapped">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="46" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <ctrl:LucideIcon x:Name="UpdateModalHeaderIcon" Glyph="ArrowUpCircle" IconSize="20" Foreground="{ThemeResource AccentAmberBrush}" />
+                <StackPanel Spacing="1">
+                  <TextBlock x:Name="UpdateModalTitle" Text="发现新版本" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="UpdateModalVersionMeta" Text="v1.0.0 → v1.0.1" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentAmberBrush}" />
+                </StackPanel>
+              </StackPanel>
+              <Button Click="UpdateModalLater_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
+              </Button>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Padding="20,16" Spacing="12">
+              <!-- Live download / verification status box -->
+              <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="14,10">
+                <StackPanel Spacing="7">
+                  <Grid>
+                    <TextBlock x:Name="UpdateModalStatusText" Text="安装包已通过 SHA-256 完整性校验，点击下方按钮立即升级" FontSize="12" Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="UpdateModalPercentText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                  </Grid>
+                  <ProgressBar x:Name="UpdateModalProgressBar" Minimum="0" Maximum="100" Value="100" Height="4" Foreground="{ThemeResource AccentAmberBrush}" />
+                </StackPanel>
+              </Border>
+
+              <!-- Release changelog -->
+              <StackPanel Spacing="5">
+                <Grid>
+                  <TextBlock Text="更新内容" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <Button x:Name="UpdateOpenGitHubBtn" Click="UpdateOpenGitHub_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" Padding="4,2">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                      <TextBlock Text="在 GitHub 查看" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+                      <ctrl:LucideIcon Glyph="ExternalLink" IconSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+                    </StackPanel>
+                  </Button>
+                </Grid>
+                <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="14,10">
+                  <ScrollViewer MaxHeight="190" VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="UpdateModalNotesText" Text="暂无详细更新日志。" FontSize="12" LineHeight="19" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                  </ScrollViewer>
+                </Border>
+              </StackPanel>
+
+              <TextBlock x:Name="UpdateModalHintText" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" TextWrapping="Wrap"
+                         Text="常规升级将自动执行覆盖安装并保留全部个人配置；若新版本涉及不兼容变更，安装程序会提前弹窗提示并允许取消。" />
+            </StackPanel>
+
+            <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="1.35*" />
+              </Grid.ColumnDefinitions>
+              <Button x:Name="UpdateLaterBtn" Grid.Column="0" Click="UpdateModalLater_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+                <TextBlock Text="稍后再说" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button x:Name="UpdateInstallNowBtn" Grid.Column="1" Click="UpdateInstallNow_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      Background="{ThemeResource AccentAmberWashBrush}">
+                <TextBlock x:Name="UpdateInstallNowText" Text="立即安装升级" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentAmberBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 9. Invisible 8-Direction Custom Resize Grips for Frameless Window (Hidden when Maximized) -->
       <Grid x:Name="ResizeGripsOverlay" Grid.RowSpan="2" Canvas.ZIndex="99">
         <Border x:Name="GripTop"    Tag="T"  Height="5" VerticalAlignment="Top"    Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
         <Border x:Name="GripBottom" Tag="B"  Height="5" VerticalAlignment="Bottom" Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />

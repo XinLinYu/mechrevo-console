@@ -50,19 +50,29 @@
 
 ## 快速上手
 
-1. **直接运行**：发布或编译后打开 `Mechrevo.Console.exe`，即可立即查看设备状态与体验界面。
-2. **启用完整硬件控制（无损接管原厂服务）**：
+### 方式一：下载官方安装程序（推荐）
+
+前往 [GitHub Releases](https://github.com/XinLinYu/mechrevo-console/releases/latest) 下载最新版 **`MechrevoConsole-Setup-vX.Y.Z-x64.exe`** 运行即可：
+- **自动检查与后台下载更新**：每次启动主界面自动检查 GitHub 最新正式版，发现更新后后台自动下载并完成 SHA-256 完整性校验，在左上角标题右侧亮起醒目升级图标，确认即可一键升级。
+- **智能覆盖安装 / 卸载重装保护**：本机已安装兼容版本时自动停用旧进程与服务并**覆盖安装**（完整保留个人配置与风扇曲线）；如遇降级、架构升级、更换安装目录或旧版非安装器服务，安装程序会主动弹窗告知原因并支持随时取消。
+- **随时一键还原回原厂控制台**：可在软件「我的设备」中一键还原，或直接从 Windows「应用和功能」卸载软件（主动卸载时自动还原原厂控制台服务，并默认询问保留个人配置）。
+
+> 也同步提供免安装压缩包 `MechrevoConsole-Portable-vX.Y.Z-win-x64.zip` 供高级用户使用。
+
+### 方式二：手动无损接管或还原脚本
+
+1. **启用完整硬件控制（无损接管原厂服务）**：
    - 首次打开时若检测到原厂控制台后台在运行，按窗口提示点击确认即可平滑接管；
    - 也可以右键以**管理员身份**运行仓库中的脚本完成接管：
      ```powershell
      powershell -ExecutionPolicy Bypass -File .\tools\Install-Takeover.ps1
      ```
-3. **随时一键还原回原厂控制台**：
-   - 可在软件设置中一键还原，或以管理员身份运行：
+2. **随时一键还原回原厂控制台**：
+   - 可在软件「我的设备」中一键还原，或以管理员身份运行：
      ```powershell
      powershell -ExecutionPolicy Bypass -File .\tools\Restore-OriginalConsole.ps1
      ```
-4. **配置与日志位置**：个人偏好、应用绑定规则与运行日志默认保存在 `C:\ProgramData\MechrevoConsole`（如需更换路径，可设置系统环境变量 `MECHREVO_CONSOLE_DATA_DIR`）。
+3. **配置、日志与更新缓存位置**：个人偏好、应用绑定规则、更新缓存与运行日志默认保存在 `C:\ProgramData\MechrevoConsole`（如需更换路径，可设置系统环境变量 `MECHREVO_CONSOLE_DATA_DIR`）。
 
 ---
 
@@ -98,6 +108,7 @@ dotnet publish .\src\Mechrevo.Console\Mechrevo.Console.csproj -c Release -p:Plat
   - [ADR-0002：WinUI 3 + C++20 混合技术栈与三进程拆分](docs/adr/0002-hybrid-winui3-and-split-service-topology.md)
   - [ADR-0003：Session 0/1 执行边界与进程生命周期应用绑定](docs/adr/0003-session-boundary-and-app-binding.md)
   - [ADR-0004：跨会话共享运行时数据目录](docs/adr/0004-cross-session-runtime-paths.md)
+  - [ADR-0005：Inno Setup 6 分发与 GitHub Releases 后台预下载升级架构](docs/adr/0005-installer-and-auto-update-architecture.md)
 
 ```text
 src/

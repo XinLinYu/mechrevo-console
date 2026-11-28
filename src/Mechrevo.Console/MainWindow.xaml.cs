@@ -63,6 +63,8 @@ public sealed partial class MainWindow : Window
         ViewModel.TelemetrySampled += OnTelemetrySampled;
         ViewModel.OsdRequested += ShowToast;
         ViewModel.NavigateRequested += key => NavigateTo(key, animate: true);
+        ViewModel.UpdateStateChanged += OnUpdateStateChanged;
+        ViewModel.UpdateModalRequested += OpenUpdateModal;
 
         _toastHideTimer = DispatcherQueue.CreateTimer();
         _toastHideTimer.Interval = TimeSpan.FromMilliseconds(2200);
@@ -98,10 +100,11 @@ public sealed partial class MainWindow : Window
         // Attach signature micro-interactions
         BezierMotionSystem.AttachUnderlineExpand(CommandSearchButton, SearchHoverUnderline);
         BezierMotionSystem.AttachFlatButtonMotion(CollapseRailBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(TitleUpgradeBtn, TitleUpgradeIcon, hoverNudgeX: 0f, hoverNudgeY: -1.5f);
         BezierMotionSystem.StartBreathingPulse(LiveDotHalo);
+        BezierMotionSystem.StartBreathingPulse(TitleUpgradeHalo);
 
         ThemeSwitchGrid.SizeChanged += (_, _) => UpdateThemeSwitcherVisuals(animate: false);
-        RailCloseBehaviorGrid.SizeChanged += (_, _) => UpdateCloseBehaviorSwitcherVisuals(animate: false);
 
         // Default Follow System until config loads
         ApplyThemePreference(ThemePreference.System, animate: false, showToast: false, persist: false);
@@ -590,6 +593,7 @@ public sealed partial class MainWindow : Window
 
             var cliArgs = Environment.GetCommandLineArgs();
             bool skipOemPrompt = cliArgs.Any(a => string.Equals(a, "--skip-oem-check", StringComparison.OrdinalIgnoreCase));
+            bool skipUpdateCheck = cliArgs.Any(a => string.Equals(a, "--no-update-check", StringComparison.OrdinalIgnoreCase));
             foreach (var a in cliArgs)
             {
                 if (a.StartsWith("--page=", StringComparison.OrdinalIgnoreCase))
@@ -600,6 +604,11 @@ public sealed partial class MainWindow : Window
                     ApplyThemePreference(ThemePreference.Dark, animate: false, showToast: false, persist: false);
                 else if (string.Equals(a, "--maximize", StringComparison.OrdinalIgnoreCase))
                     ToggleMaximizeRestore();
+            }
+
+            if (!skipUpdateCheck)
+            {
+                _ = ViewModel.CheckForUpdatesAsync(isManual: false);
             }
 
             if (!skipOemPrompt)
@@ -807,7 +816,7 @@ public sealed partial class MainWindow : Window
 
         UpdateThemeSwitcherVisuals(animate);
         RailAutoStartSwitch.IsLightTheme = isLight;
-        UpdateCloseBehaviorSwitcherVisuals(animate: false);
+        UpdateUpgradeBadgeVisuals(ViewModel.UpdateState);
         UpdateNavHighlight(ViewModel.CurrentPageKey, animate: false);
         RefreshTelemetryHeader(ViewModel.State.Telemetry);
 
@@ -941,67 +950,19 @@ public sealed partial class MainWindow : Window
         bool svcUp = ViewModel.IsConnectedToElevatedService;
         RailStatusPrimary.Text = svcUp ? "硬件服务已就绪" : "硬件控制正常运行";
         RailStatusSub.Text = svcUp ? "完整硬件通道已接管" : "基础直通模式 · 传感器在线";
+        ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
 
-        // Sync bottom-left quick preferences (Autostart + Close Window Behavior)
+        // Sync bottom-left quick preference (Autostart)
         _suppressRailAutoStart = true;
         RailAutoStartSwitch.IsLightTheme = ViewModel.IsLightTheme;
         RailAutoStartSwitch.SetStateSilently(st.Preferences.AutoStartEnabled);
         _suppressRailAutoStart = false;
-        UpdateCloseBehaviorSwitcherVisuals(animate: false);
-    }
-
-    private void UpdateCloseBehaviorSwitcherVisuals(bool animate)
-    {
-        bool light = ViewModel.IsLightTheme;
-        var behavior = ViewModel.State.Preferences.CloseBehavior;
-        var actBg = ThemeBrushHelper.Get("AccentTealWashBrush", light);
-        var actFg = ThemeBrushHelper.Get("AccentTealBrush", light);
-        var normFg = ThemeBrushHelper.Get("TextSecondaryBrush", light);
-        var transparent = new SolidColorBrush(Colors.Transparent);
-
-        void StyleCloseBtn(Button b, TextBlock lbl, bool act)
-        {
-            b.Background = act ? actBg : transparent;
-            lbl.Foreground = act ? actFg : normFg;
-            lbl.FontWeight = act ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Medium;
-        }
-
-        StyleCloseBtn(BtnCloseAsk, LblCloseAsk, behavior == CloseWindowBehavior.AskEveryTime);
-        StyleCloseBtn(BtnCloseTray, LblCloseTray, behavior == CloseWindowBehavior.MinimizeToTray);
-        StyleCloseBtn(BtnCloseExit, LblCloseExit, behavior == CloseWindowBehavior.ExitCompletely);
-
-        int idx = behavior switch
-        {
-            CloseWindowBehavior.MinimizeToTray => 1,
-            CloseWindowBehavior.ExitCompletely => 2,
-            _ => 0
-        };
-        FlushStripHelper.UpdateSlidingIndicator(RailCloseBehaviorGrid, CloseBehaviorRailBar, idx, 3, animate);
     }
 
     private async void RailAutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressRailAutoStart) return;
         await ViewModel.SetAutoStartAsync(RailAutoStartSwitch.IsOn);
-    }
-
-    private async void RailCloseBehaviorBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string tag } || !Enum.TryParse<CloseWindowBehavior>(tag, out var behavior))
-            return;
-        if (ViewModel.State.Preferences.CloseBehavior == behavior) return;
-
-        await ViewModel.UpdatePreferencesAsync(ViewModel.State.Preferences with { CloseBehavior = behavior }, new HardwareOsdEvent
-        {
-            Title = "关闭窗口行为已更新",
-            Subtitle = behavior switch
-            {
-                CloseWindowBehavior.MinimizeToTray => "点击右上角关闭将自动最小化到系统托盘",
-                CloseWindowBehavior.ExitCompletely => "点击右上角关闭将直接彻底退出程序",
-                _ => "每次点击右上角关闭将弹出确认选择"
-            }
-        });
-        UpdateCloseBehaviorSwitcherVisuals(animate: true);
     }
 
     private void RefreshTelemetryHeader(TelemetrySnapshot tel)
@@ -1090,14 +1051,222 @@ public sealed partial class MainWindow : Window
         DarkModeLabel.Visibility = vis;
         AutoModeLabel.Visibility = vis;
 
+        // Center hamburger button, nav icons, and live green status dot along the exact 28.5px rail center axis
+        RailHeaderGrid.Padding = _railCollapsed ? new Thickness(0) : new Thickness(14, 0, 14, 0);
+        CollapseRailBtn.HorizontalAlignment = _railCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+
+        RailStatusFooter.Padding = _railCollapsed ? new Thickness(0, 12, 0, 12) : new Thickness(16, 10, 16, 10);
+        RailStatusStack.HorizontalAlignment = _railCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        RailStatusStack.Spacing = _railCollapsed ? 0 : 10;
+
+        Button[] navBtns = { NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings, NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_device };
+        var navPad = _railCollapsed ? new Thickness(20.5, 0, 0, 0) : new Thickness(18, 0, 16, 0);
+        foreach (var b in navBtns) b.Padding = navPad;
+
         TextBlock[] lbls = { NavLbl_overview, NavLbl_general, NavLbl_performance, NavLbl_bindings, NavLbl_lighting, NavLbl_battery, NavLbl_display, NavLbl_device };
         TextBlock[] metas = { NavMeta_general, NavMeta_performance, NavMeta_bindings, NavMeta_lighting, NavMeta_battery, NavMeta_display };
         foreach (var l in lbls) l.Visibility = vis;
         foreach (var m in metas) m.Visibility = vis;
         UpdateThemeSwitcherVisuals(animate: false);
-        if (!_railCollapsed)
-            DispatcherQueue.TryEnqueue(() => UpdateCloseBehaviorSwitcherVisuals(animate: false));
     }
+
+    #region Auto-Update Badge & Summary Modal
+
+    private bool _launchingUpdateInstaller;
+
+    private void OnUpdateStateChanged(UpdateStateSnapshot snap)
+    {
+        UpdateUpgradeBadgeVisuals(snap);
+        if (UpdateModalBackdrop.Visibility == Visibility.Visible)
+            RefreshUpdateModalContent(snap);
+    }
+
+    private void UpdateUpgradeBadgeVisuals(UpdateStateSnapshot snap)
+    {
+        bool show = snap.HasActiveUpdate;
+        TitleUpgradeBtn.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+
+        bool light = ViewModel.IsLightTheme;
+        bool ready = snap.Stage == UpdateStage.ReadyToInstall;
+        var amber = ThemeBrushHelper.Get("AccentAmberBrush", light);
+        var amberWash = ThemeBrushHelper.Get("AccentAmberWashBrush", light);
+        var rose = ThemeBrushHelper.Get("AccentRoseBrush", light);
+        var teal = ThemeBrushHelper.Get("AccentTealBrush", light);
+
+        TitleUpgradeBtn.Background = amberWash;
+        TitleUpgradeBtn.BorderBrush = amber;
+        TitleUpgradeIcon.Foreground = amber;
+        TitleUpgradeHalo.Fill = amber;
+        TitleUpgradeDot.Fill = ready ? rose : teal;
+        TitleUpgradeIcon.Glyph = ready ? LucideGlyph.ArrowUpCircle : LucideGlyph.Download;
+        TitleUpgradeBtn.Opacity = ready ? 1.0 : 0.92;
+
+        string targetVer = snap.Release?.Version.ToDisplayString() ?? "";
+        string tip = snap.Stage switch
+        {
+            UpdateStage.Downloading => $"正在后台下载新版本 {targetVer} ({snap.DownloadProgressPercent:0}%)，点击查看详情",
+            UpdateStage.Verifying => $"正在校验新版本 {targetVer} 安装包，点击查看详情",
+            UpdateStage.ReadyToInstall => $"新版本 {targetVer} 已下载就绪，点击立即升级",
+            _ => $"发现新版本 {targetVer}，点击查看更新详情"
+        };
+        ToolTipService.SetToolTip(TitleUpgradeBtn, tip);
+    }
+
+    private void TitleUpgradeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(TitleUpgradeIcon, impulseY: -2f, scalePeak: 1.15f);
+        OpenUpdateModal();
+    }
+
+    private void OpenUpdateModal()
+    {
+        var snap = ViewModel.UpdateState;
+        if (snap.Release is null) return;
+
+        RefreshUpdateModalContent(snap);
+        UpdateModalBackdrop.Visibility = Visibility.Visible;
+        BezierMotionSystem.AnimateModalVisibility(UpdateModalBackdrop, UpdateModalPanel, show: true);
+    }
+
+    private void RefreshUpdateModalContent(UpdateStateSnapshot snap)
+    {
+        var rel = snap.Release;
+        if (rel is null) return;
+
+        bool ready = snap.Stage == UpdateStage.ReadyToInstall && !_launchingUpdateInstaller;
+        UpdateModalTitle.Text = ready ? $"新版本 {rel.Version.ToDisplayString()} 已就绪" : $"正在准备新版本 {rel.Version.ToDisplayString()}";
+        UpdateModalVersionMeta.Text = $"{snap.CurrentVersion.ToDisplayString()}  →  {rel.Version.ToDisplayString()}";
+        UpdateModalHeaderIcon.Glyph = ready ? LucideGlyph.ArrowUpCircle : LucideGlyph.Download;
+
+        UpdateModalNotesText.Text = string.IsNullOrWhiteSpace(rel.ReleaseNotes)
+            ? $"包含最新版本 {rel.Version.ToDisplayString()} 的功能更新与稳定性改进。"
+            : rel.ReleaseNotes;
+
+        if (_launchingUpdateInstaller)
+        {
+            UpdateModalStatusText.Text = "已启动安装程序，请按系统授权与安装提示完成升级...";
+            UpdateModalPercentText.Text = "";
+            UpdateModalProgressBar.IsIndeterminate = true;
+            UpdateInstallNowBtn.IsEnabled = false;
+            UpdateInstallNowText.Text = "安装程序运行中...";
+            return;
+        }
+
+        switch (snap.Stage)
+        {
+            case UpdateStage.ReadyToInstall:
+                UpdateModalStatusText.Text = $"安装包 ({rel.InstallerAssetName}) 已通过 SHA-256 校验，随时可一键升级";
+                UpdateModalPercentText.Text = "已就绪";
+                UpdateModalProgressBar.IsIndeterminate = false;
+                UpdateModalProgressBar.Value = 100;
+                UpdateInstallNowBtn.IsEnabled = true;
+                UpdateInstallNowText.Text = "立即安装升级";
+                break;
+
+            case UpdateStage.Verifying:
+                UpdateModalStatusText.Text = "下载完成，正在进行 SHA-256 完整性校验...";
+                UpdateModalPercentText.Text = "校验中";
+                UpdateModalProgressBar.IsIndeterminate = true;
+                UpdateInstallNowBtn.IsEnabled = false;
+                UpdateInstallNowText.Text = "正在校验...";
+                break;
+
+            case UpdateStage.Downloading:
+                UpdateModalStatusText.Text = snap.TotalBytes > 0
+                    ? $"正在后台下载安装包 ({snap.DownloadedBytes / 1048576.0:0.1} / {snap.TotalBytes / 1048576.0:0.1} MB)..."
+                    : $"正在后台下载安装包 ({snap.DownloadedBytes / 1048576.0:0.1} MB)...";
+                UpdateModalPercentText.Text = $"{snap.DownloadProgressPercent:0}%";
+                UpdateModalProgressBar.IsIndeterminate = snap.TotalBytes <= 0;
+                UpdateModalProgressBar.Value = snap.DownloadProgressPercent;
+                UpdateInstallNowBtn.IsEnabled = false;
+                UpdateInstallNowText.Text = $"后台下载中 ({snap.DownloadProgressPercent:0}%)";
+                break;
+
+            default:
+                UpdateModalStatusText.Text = string.IsNullOrWhiteSpace(snap.StatusMessage) ? "正在准备下载安装包..." : snap.StatusMessage;
+                UpdateModalPercentText.Text = "";
+                UpdateModalProgressBar.IsIndeterminate = true;
+                UpdateInstallNowBtn.IsEnabled = false;
+                UpdateInstallNowText.Text = "准备下载中...";
+                break;
+        }
+    }
+
+    private void UpdateModalLater_Click(object sender, RoutedEventArgs e)
+    {
+        if (UpdateModalBackdrop.Visibility != Visibility.Visible) return;
+        BezierMotionSystem.AnimateModalVisibility(UpdateModalBackdrop, UpdateModalPanel, show: false);
+        var t = DispatcherQueue.CreateTimer();
+        t.Interval = TimeSpan.FromMilliseconds(160);
+        t.IsRepeating = false;
+        t.Tick += (_, _) => UpdateModalBackdrop.Visibility = Visibility.Collapsed;
+        t.Start();
+    }
+
+    private void UpdateOpenGitHub_Click(object sender, RoutedEventArgs e)
+    {
+        string url = ViewModel.UpdateState.Release?.HtmlUrl ?? AppVersionInfo.ReleasesPageUrl;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private async void UpdateInstallNow_Click(object sender, RoutedEventArgs e)
+    {
+        var snap = ViewModel.UpdateState;
+        if (_launchingUpdateInstaller || snap.Stage != UpdateStage.ReadyToInstall || snap.Release is null)
+            return;
+
+        _launchingUpdateInstaller = true;
+        RefreshUpdateModalContent(snap);
+
+        var (launched, cancelledUac, msg, proc) = await GitHubReleaseUpdater.LaunchVerifiedInstallerAsync(
+            snap.VerifiedInstallerPath,
+            snap.Release.ExpectedSha256,
+            silentOverwriteMode: true);
+
+        if (!launched || proc is null)
+        {
+            _launchingUpdateInstaller = false;
+            RefreshUpdateModalContent(ViewModel.UpdateState);
+            ShowToast(new HardwareOsdEvent
+            {
+                Title = cancelledUac ? "已取消安装更新" : "无法启动升级程序",
+                Subtitle = msg,
+                AccentHex = "#F59E0B"
+            });
+            return;
+        }
+
+        // Wait asynchronously: if user cancels an Uninstall-Reinstall prompt inside Setup,
+        // Setup exits quickly with non-zero and Console remains open cleanly.
+        // If user confirms / overwrite proceeds, Setup's PrepareToInstall stops old Console & launches the new one.
+        try
+        {
+            using (proc)
+            {
+                await proc.WaitForExitAsync();
+            }
+            _launchingUpdateInstaller = false;
+            RefreshUpdateModalContent(ViewModel.UpdateState);
+            ShowToast(new HardwareOsdEvent
+            {
+                Title = "安装程序已退出",
+                Subtitle = "如需继续升级，可随时再次点击左上角升级图标",
+                AccentHex = "#F59E0B"
+            });
+        }
+        catch
+        {
+            _launchingUpdateInstaller = false;
+            RefreshUpdateModalContent(ViewModel.UpdateState);
+        }
+    }
+
+    #endregion
 
     private void RootShell_KeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -1128,6 +1297,7 @@ public sealed partial class MainWindow : Window
             if (CommandPaletteBackdrop.Visibility == Visibility.Visible) CloseCommandPalette();
             if (MuxConfirmBackdrop.Visibility == Visibility.Visible) MuxCancel_Click(this, new RoutedEventArgs());
             if (CloseConfirmBackdrop.Visibility == Visibility.Visible) CloseConfirmCancel_Click(this, new RoutedEventArgs());
+            if (UpdateModalBackdrop.Visibility == Visibility.Visible) UpdateModalLater_Click(this, new RoutedEventArgs());
         }
     }
 

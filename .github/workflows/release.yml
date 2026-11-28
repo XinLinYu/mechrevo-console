@@ -1,0 +1,148 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Windows x64 Installer & Publish Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate release version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}".Trim()
+          } else {
+            "${{ github.ref_name }}".Trim()
+          }
+          if (-not $tag.StartsWith("v")) {
+            throw "Release tag must start with 'v' (e.g. v1.0.0). Got: $tag"
+          }
+          $version = $tag.Substring(1)
+          if ($version -notmatch '^\d+\.\d+\.\d+([\-][0-9A-Za-z\.\-]+)?$') {
+            throw "Invalid SemVer tag: $tag"
+          }
+          $isPrerelease = $version.Contains("-")
+
+          [xml]$props = Get-Content -Path "Directory.Build.props" -Raw -Encoding UTF8
+          $propsVersion = ($props.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1).Trim()
+          if ($propsVersion -ne $version) {
+            Write-Warning "Directory.Build.props Version ($propsVersion) differs from tag ($version); passing -Version $version to build."
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release: tag=$tag, version=$version, prerelease=$isPrerelease"
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup MSYS2 UCRT64 C++20 Clang toolchain
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-clang
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          )
+          $found = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
+            choco install innosetup -y --no-progress
+            $found = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $found) {
+            throw "ISCC.exe still not found after installation attempt."
+          }
+          "INNO_SETUP_ISCC=$found" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using ISCC: $found"
+
+      - name: Build native DLL, run tests, and package installer + portable ZIP
+        shell: pwsh
+        env:
+          MECHREVO_CLANGXX: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\clang++.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path $env:MECHREVO_CLANGXX)) {
+            throw "Expected UCRT64 clang++ not found at: $env:MECHREVO_CLANGXX"
+          }
+          & .\tools\Build-ReleaseArtifacts.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $setupExe = "release-artifacts\MechrevoConsole-Setup-v$ver-x64.exe"
+          $portableZip = "release-artifacts\MechrevoConsole-Portable-v$ver-win-x64.zip"
+          $sumsTxt = "release-artifacts\SHA256SUMS.txt"
+          $sumsContent = (Get-Content -Path $sumsTxt -Raw -Encoding UTF8).Trim()
+
+          $notesHeader = @"
+          ## 机械革命控制台 $tag
+
+          ### 安装与升级说明
+          - **推荐下载**：``MechrevoConsole-Setup-v$ver-x64.exe``（官方中文安装程序，默认安装至 ``C:\Program Files\MechrevoConsole``）
+          - **已安装旧版用户**：直接运行安装包或点击控制台左上角升级图标即可**覆盖安装**（完整保留个人配置、风扇曲线与应用绑定）；如遇降级或结构变更需**卸载重装**，安装程序会提前弹窗说明并允许随时取消。
+          - **便携压缩包**：``MechrevoConsole-Portable-v$ver-win-x64.zip``（免安装绿色解压即用）。
+          - **安全校验（SHA-256）**：
+          ``````text
+          $sumsContent
+          ``````
+
+          ---
+          "@
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [System.IO.File]::WriteAllText($notesFile, $notesHeader, (New-Object System.Text.UTF8Encoding($false)))
+
+          # Check if release already exists for this tag
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; uploading/overwriting assets..."
+            gh release upload $tag $setupExe $portableZip $sumsTxt --clobber
+          } else {
+            $argsList = @(
+              "release", "create", $tag,
+              $setupExe, $portableZip, $sumsTxt,
+              "--title", "机械革命控制台 $tag",
+              "--notes-file", $notesFile,
+              "--generate-notes"
+            )
+            if ("${{ steps.ver.outputs.prerelease }}" -eq "true") {
+              $argsList += "--prerelease"
+            }
+            & gh @argsList
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)." }
+          }

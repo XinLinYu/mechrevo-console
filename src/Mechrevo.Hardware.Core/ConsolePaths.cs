@@ -25,9 +25,51 @@ public static class ConsolePaths
 
     public static string ConfigDirectory => Path.Combine(GetDataRoot(), "config");
     public static string LogsDirectory => Path.Combine(GetDataRoot(), "logs");
+    public static string UpdatesDirectory => Path.Combine(GetDataRoot(), "updates");
     public static string StateFilePath => Path.Combine(ConfigDirectory, "console-state.json");
     public static string TakeoverLogPath => Path.Combine(LogsDirectory, "takeover.log");
     public static string UiErrorLogPath => Path.Combine(LogsDirectory, "ui-errors.log");
+    public static string UpdateLogPath => Path.Combine(LogsDirectory, "update.log");
+
+    /// <summary>
+    /// Returns a writable updates cache directory. Prefers %ProgramData%\MechrevoConsole\updates
+    /// (consistent with ADR-0004) and gracefully falls back to %LocalAppData%\MechrevoConsole\updates
+    /// if a standard user lacks write permission under %ProgramData%.
+    /// </summary>
+    public static string GetWritableUpdatesDirectory()
+    {
+        string primary = UpdatesDirectory;
+        if (TryEnsureWritableDirectory(primary))
+            return primary;
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            string fallback = Path.Combine(localAppData, "MechrevoConsole", "updates");
+            if (TryEnsureWritableDirectory(fallback))
+                return fallback;
+        }
+
+        string tempFallback = Path.Combine(Path.GetTempPath(), "MechrevoConsole", "updates");
+        TryEnsureWritableDirectory(tempFallback);
+        return tempFallback;
+    }
+
+    private static bool TryEnsureWritableDirectory(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string probe = Path.Combine(dir, $".write-probe-{Guid.NewGuid():N}");
+            using (File.Create(probe)) { }
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static string GetLegacyStartupBalancedScriptPath()
     {

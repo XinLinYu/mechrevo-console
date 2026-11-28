@@ -25,6 +25,9 @@ config/
 dist/
 app/
 build_v3/
+installer/output/
+installer/stage/
+release-artifacts/
 
 # Local-only research, early UI prototypes & machine-specific wrappers
 research/

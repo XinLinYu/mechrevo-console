@@ -24,12 +24,23 @@
         <TextBlock Text="整机硬件配置清单、开机自启与原厂无损切换管理" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
       </StackPanel>
 
-      <Button x:Name="CopySpecsBtn" Click="CopySpecs_Click" Style="{StaticResource FlatActionButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
-        <StackPanel Orientation="Horizontal" Spacing="6">
-          <ctrl:LucideIcon x:Name="CopySpecsIco" Glyph="Copy" IconSize="14" Foreground="{ThemeResource TextPrimaryBrush}" />
-          <TextBlock Text="复制硬件配置" FontSize="12" />
-        </StackPanel>
-      </Button>
+      <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" CornerRadius="4" Padding="9,0" Height="28">
+          <TextBlock x:Name="AppVersionBadgeText" Text="v1.0.0" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+        </Border>
+        <Button x:Name="CheckUpdateBtn" Click="CheckUpdate_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctrl:LucideIcon x:Name="CheckUpdateIco" Glyph="RefreshCw" IconSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock x:Name="CheckUpdateLabel" Text="检查更新" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="CopySpecsBtn" Click="CopySpecs_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctrl:LucideIcon x:Name="CopySpecsIco" Glyph="Copy" IconSize="14" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock Text="复制硬件配置" FontSize="12" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
     </Grid>
 
     <!-- Full-Bleed 2-Band Device Architecture -->
