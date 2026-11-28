@@ -1,0 +1,78 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Contracts", "src\Mechrevo.Contracts\Mechrevo.Contracts.csproj", "{35C32208-B5D2-46CA-96C4-6923EAAE2D25}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Hardware.Core", "src\Mechrevo.Hardware.Core\Mechrevo.Hardware.Core.csproj", "{C2BC3731-58E8-4013-B62D-08F7301AFF7B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Service", "src\Mechrevo.Service\Mechrevo.Service.csproj", "{38B8EE56-B9D7-4560-91C5-0AA2023C39CC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Motion", "src\Mechrevo.Motion\Mechrevo.Motion.csproj", "{8798DECA-DA64-4A98-9E83-3D446430EE75}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Controls", "src\Mechrevo.Controls\Mechrevo.Controls.csproj", "{512543B2-B8D2-43BA-BDA9-B1B4BD494365}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Console", "src\Mechrevo.Console\Mechrevo.Console.csproj", "{7FF73977-0DCD-44A1-A10F-2E03600AC8AC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.TrayOsd", "src\Mechrevo.TrayOsd\Mechrevo.TrayOsd.csproj", "{9A76F1ED-8DF4-436E-BA81-7C93E6AC821D}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{4F22B0D2-D01D-4349-AB9E-ADCE3DA9E176}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mechrevo.Hardware.Tests", "tests\Mechrevo.Hardware.Tests\Mechrevo.Hardware.Tests.csproj", "{4D64F20D-2709-4102-948F-EF0DF27E60DC}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{35C32208-B5D2-46CA-96C4-6923EAAE2D25}.Debug|x64.ActiveCfg = Debug|x64
+		{35C32208-B5D2-46CA-96C4-6923EAAE2D25}.Debug|x64.Build.0 = Debug|x64
+		{35C32208-B5D2-46CA-96C4-6923EAAE2D25}.Release|x64.ActiveCfg = Release|x64
+		{35C32208-B5D2-46CA-96C4-6923EAAE2D25}.Release|x64.Build.0 = Release|x64
+		{C2BC3731-58E8-4013-B62D-08F7301AFF7B}.Debug|x64.ActiveCfg = Debug|x64
+		{C2BC3731-58E8-4013-B62D-08F7301AFF7B}.Debug|x64.Build.0 = Debug|x64
+		{C2BC3731-58E8-4013-B62D-08F7301AFF7B}.Release|x64.ActiveCfg = Release|x64
+		{C2BC3731-58E8-4013-B62D-08F7301AFF7B}.Release|x64.Build.0 = Release|x64
+		{38B8EE56-B9D7-4560-91C5-0AA2023C39CC}.Debug|x64.ActiveCfg = Debug|x64
+		{38B8EE56-B9D7-4560-91C5-0AA2023C39CC}.Debug|x64.Build.0 = Debug|x64
+		{38B8EE56-B9D7-4560-91C5-0AA2023C39CC}.Release|x64.ActiveCfg = Release|x64
+		{38B8EE56-B9D7-4560-91C5-0AA2023C39CC}.Release|x64.Build.0 = Release|x64
+		{8798DECA-DA64-4A98-9E83-3D446430EE75}.Debug|x64.ActiveCfg = Debug|x64
+		{8798DECA-DA64-4A98-9E83-3D446430EE75}.Debug|x64.Build.0 = Debug|x64
+		{8798DECA-DA64-4A98-9E83-3D446430EE75}.Release|x64.ActiveCfg = Release|x64
+		{8798DECA-DA64-4A98-9E83-3D446430EE75}.Release|x64.Build.0 = Release|x64
+		{512543B2-B8D2-43BA-BDA9-B1B4BD494365}.Debug|x64.ActiveCfg = Debug|x64
+		{512543B2-B8D2-43BA-BDA9-B1B4BD494365}.Debug|x64.Build.0 = Debug|x64
+		{512543B2-B8D2-43BA-BDA9-B1B4BD494365}.Release|x64.ActiveCfg = Release|x64
+		{512543B2-B8D2-43BA-BDA9-B1B4BD494365}.Release|x64.Build.0 = Release|x64
+		{7FF73977-0DCD-44A1-A10F-2E03600AC8AC}.Debug|x64.ActiveCfg = Debug|x64
+		{7FF73977-0DCD-44A1-A10F-2E03600AC8AC}.Debug|x64.Build.0 = Debug|x64
+		{7FF73977-0DCD-44A1-A10F-2E03600AC8AC}.Release|x64.ActiveCfg = Release|x64
+		{7FF73977-0DCD-44A1-A10F-2E03600AC8AC}.Release|x64.Build.0 = Release|x64
+		{9A76F1ED-8DF4-436E-BA81-7C93E6AC821D}.Debug|x64.ActiveCfg = Debug|x64
+		{9A76F1ED-8DF4-436E-BA81-7C93E6AC821D}.Debug|x64.Build.0 = Debug|x64
+		{9A76F1ED-8DF4-436E-BA81-7C93E6AC821D}.Release|x64.ActiveCfg = Release|x64
+		{9A76F1ED-8DF4-436E-BA81-7C93E6AC821D}.Release|x64.Build.0 = Release|x64
+		{4D64F20D-2709-4102-948F-EF0DF27E60DC}.Debug|x64.ActiveCfg = Debug|x64
+		{4D64F20D-2709-4102-948F-EF0DF27E60DC}.Debug|x64.Build.0 = Debug|x64
+		{4D64F20D-2709-4102-948F-EF0DF27E60DC}.Release|x64.ActiveCfg = Release|x64
+		{4D64F20D-2709-4102-948F-EF0DF27E60DC}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{35C32208-B5D2-46CA-96C4-6923EAAE2D25} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{C2BC3731-58E8-4013-B62D-08F7301AFF7B} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{38B8EE56-B9D7-4560-91C5-0AA2023C39CC} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{8798DECA-DA64-4A98-9E83-3D446430EE75} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{512543B2-B8D2-43BA-BDA9-B1B4BD494365} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{7FF73977-0DCD-44A1-A10F-2E03600AC8AC} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{9A76F1ED-8DF4-436E-BA81-7C93E6AC821D} = {C3C74B9F-51E7-45B9-BDF2-E52416C0DBA8}
+		{4D64F20D-2709-4102-948F-EF0DF27E60DC} = {4F22B0D2-D01D-4349-AB9E-ADCE3DA9E176}
+	EndGlobalSection
+EndGlobal

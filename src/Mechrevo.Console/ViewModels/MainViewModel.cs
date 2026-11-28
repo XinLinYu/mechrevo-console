@@ -1,0 +1,507 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using Mechrevo.Console.Services;
+using Mechrevo.Contracts;
+using Mechrevo.Controls;
+using Mechrevo.Hardware.Core;
+using Mechrevo.Motion;
+using Microsoft.UI.Dispatching;
+
+namespace Mechrevo.Console.ViewModels;
+
+public sealed record CommandPaletteItem(string Id, string Title, string Subtitle, string Category, LucideGlyph Icon, string TargetPage, Action Execute);
+
+public sealed partial class MainViewModel : ObservableObject, IDisposable
+{
+    private readonly ConsoleBackendClient _backend;
+    private readonly DispatcherQueue _dispatcher;
+    private readonly DispatcherQueueTimer _pollTimer;
+    private readonly DispatcherQueueTimer _backgroundGuardianTimer;
+    private readonly AppBindingEvaluator _localBindingEvaluator = new();
+    private readonly SystemPowerSuspendWatcher _suspendWatcher = new();
+    private bool _isWindowMinimized;
+    private bool _pollingBusy;
+    private bool _guardianBusy;
+    private bool _kbIdleAsleep;
+    private bool _lastAcOnline = true;
+    private bool _acStateInitialized;
+
+    [ObservableProperty] private ConsoleFullState _state = new();
+    [ObservableProperty] private string _currentPageKey = "overview";
+    [ObservableProperty] private bool _isLightTheme;
+    [ObservableProperty] private ThemePreference _themePreference = ThemePreference.System;
+    [ObservableProperty] private bool _isBatterySimulated;
+    [ObservableProperty] private bool _isConnectedToElevatedService;
+    [ObservableProperty] private string _statusBannerText = "";
+    [ObservableProperty] private bool _isStatusBannerVisible;
+    [ObservableProperty] private HardwareOsdEvent? _activeOsdEvent;
+
+    public event Action<ConsoleFullState>? StateRefreshed;
+    public event Action<TelemetrySnapshot>? TelemetrySampled;
+    public event Action<HardwareOsdEvent>? OsdRequested;
+    public event Action<string>? NavigateRequested;
+
+    public ConsoleBackendClient Backend => _backend;
+    public bool EffectiveOnBattery => IsBatterySimulated || !State.Telemetry.AcOnline;
+    public string? ActiveBindingRuleId => _localBindingEvaluator.ActiveRuleId;
+
+    public MainViewModel(DispatcherQueue dispatcher)
+    {
+        _dispatcher = dispatcher;
+        _backend = new ConsoleBackendClient();
+        _backend.OsdEventReceived += evt => _dispatcher.TryEnqueue(() =>
+        {
+            // External hardware Fn-key event: refresh full state & show toast once if OSD enabled
+            _ = RefreshFullStateSilentAsync();
+            if (State.General.OsdEnabled)
+                TriggerOsd(evt);
+        });
+
+        _pollTimer = _dispatcher.CreateTimer();
+        _pollTimer.Interval = TimeSpan.FromMilliseconds(1200);
+        _pollTimer.Tick += async (_, _) => await PollTelemetryAsync();
+
+        _backgroundGuardianTimer = _dispatcher.CreateTimer();
+        _backgroundGuardianTimer.Interval = TimeSpan.FromSeconds(2);
+        _backgroundGuardianTimer.Tick += async (_, _) => await RunSessionGuardianTickAsync();
+
+        _suspendWatcher.SuspendStateChanged += OnSystemSuspendChanged;
+    }
+
+    public async Task InitializeAsync()
+    {
+        var full = await _backend.GetFullStateAsync();
+        ThemePreference = full.Preferences.Theme;
+        _lastAcOnline = full.Telemetry.AcOnline;
+        _acStateInitialized = true;
+        ApplyState(full);
+        _pollTimer.Start();
+        _backgroundGuardianTimer.Start();
+    }
+
+    public async Task ReconnectBackendAsync()
+    {
+        var full = await _backend.ReconnectAsync();
+        ApplyState(full);
+    }
+
+    private async Task RefreshFullStateSilentAsync()
+    {
+        try
+        {
+            var full = await _backend.GetFullStateAsync();
+            ApplyState(full);
+        }
+        catch { }
+    }
+
+    public void SetWindowMinimized(bool minimized)
+    {
+        _isWindowMinimized = minimized;
+        UpdatePollingCadence();
+    }
+
+    private void UpdatePollingCadence()
+    {
+        bool onBat = EffectiveOnBattery;
+        BezierMotionSystem.BatteryPowerDisciplineActive = onBat;
+        if (_isWindowMinimized)
+            _pollTimer.Interval = TimeSpan.FromSeconds(4);
+        else if (onBat)
+            _pollTimer.Interval = TimeSpan.FromMilliseconds(2000);
+        else
+            _pollTimer.Interval = TimeSpan.FromMilliseconds(1100);
+    }
+
+    private async Task PollTelemetryAsync()
+    {
+        if (_pollingBusy) return;
+        _pollingBusy = true;
+        try
+        {
+            var snap = await _backend.GetTelemetryAsync();
+            State = State with
+            {
+                Telemetry = snap,
+                Safety = State.Safety with { OnBatteryPower = EffectiveOnBattery }
+            };
+            IsConnectedToElevatedService = _backend.ConnectedToElevatedService;
+            UpdatePollingCadence();
+            TelemetrySampled?.Invoke(snap);
+
+            // Battery Auto-Save active enforcement when unplugging AC adapter
+            if (_acStateInitialized && _lastAcOnline && !snap.AcOnline &&
+                State.Preferences.BatteryAutoSaveEnabled &&
+                (State.Performance.Mode == OperatingMode.Turbo || State.Performance.Mode == OperatingMode.Custom))
+            {
+                var (_, _, nextSt) = await _backend.SetOperatingModeAsync(OperatingMode.Balanced);
+                ApplyState(nextSt);
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "已切换至智能均衡",
+                    Subtitle = "检测到拔掉电源，已开启电池节能保护",
+                    AccentHex = "#F59E0B"
+                });
+            }
+            _lastAcOnline = snap.AcOnline;
+        }
+        catch { }
+        finally { _pollingBusy = false; }
+    }
+
+    /// <summary>
+    /// Runs local Session-1 Keyboard Idle Auto-Off and fallback App Profile Binding ONLY when
+    /// Mechrevo.TrayOsd is not already running (prevents double Toast / double EC writes!).
+    /// </summary>
+    private async Task RunSessionGuardianTickAsync()
+    {
+        if (_guardianBusy) return;
+        _guardianBusy = true;
+        try
+        {
+            // When TrayOsd is alive, TrayOsd owns background idle-sleep & app-binding evaluation;
+            // we still keep UI badges refreshed!
+            if (OemTakeoverManager.IsTrayOsdRunning())
+            {
+                var running = await Task.Run(ShellShortcutHelper.SnapshotNormalizedRunningProcesses);
+                _localBindingEvaluator.Evaluate(
+                    State.AppBinding,
+                    running,
+                    State.Performance.Mode,
+                    State.Performance.FanBoostEnabled,
+                    EffectiveOnBattery,
+                    State.Preferences.BatteryAutoSaveEnabled);
+                return;
+            }
+
+            // 1. Keyboard Idle Auto-Off
+            int sleepMins = State.General.KeyboardSleepMinutes;
+            if (sleepMins > 0 && State.Lighting.PowerOn)
+            {
+                var idle = KeyboardIdleMonitor.GetIdleDuration();
+                if (!_kbIdleAsleep && idle.TotalMinutes >= sleepMins)
+                {
+                    _kbIdleAsleep = true;
+                    await _backend.SetKeyboardTempSleepAsync(true);
+                }
+                else if (_kbIdleAsleep && idle.TotalSeconds < 2.5)
+                {
+                    _kbIdleAsleep = false;
+                    await _backend.SetKeyboardTempSleepAsync(false);
+                }
+            }
+            else if (_kbIdleAsleep)
+            {
+                _kbIdleAsleep = false;
+                await _backend.SetKeyboardTempSleepAsync(false);
+            }
+
+            // 2. Fallback App Profile Binding Watcher (process lifecycle)
+            if (State.AppBinding.Rules.Count > 0)
+            {
+                var running = await Task.Run(ShellShortcutHelper.SnapshotNormalizedRunningProcesses);
+                var action = _localBindingEvaluator.Evaluate(
+                    State.AppBinding,
+                    running,
+                    State.Performance.Mode,
+                    State.Performance.FanBoostEnabled,
+                    EffectiveOnBattery,
+                    State.Preferences.BatteryAutoSaveEnabled);
+
+                if (action.ShouldApply)
+                {
+                    var (_, _, st1) = await _backend.SetOperatingModeAsync(action.TargetMode);
+                    ApplyState(st1);
+                    if (st1.Performance.FanBoostEnabled != action.TargetFanBoost)
+                    {
+                        var (_, _, st2) = await _backend.SetFanBoostAsync(action.TargetFanBoost);
+                        ApplyState(st2);
+                    }
+                }
+                if (State.AppBinding.NotifyOnSwitch && !string.IsNullOrEmpty(action.NotificationTitle))
+                {
+                    WindowsToastNotifier.ShowNotification(action.NotificationTitle, action.NotificationBody, "app-bind");
+                }
+            }
+        }
+        catch { }
+        finally { _guardianBusy = false; }
+    }
+
+    private void OnSystemSuspendChanged(bool suspending)
+    {
+        if (!State.Preferences.SleepAutoOffBacklightEnabled) return;
+        if (OemTakeoverManager.IsTrayOsdRunning()) return;
+        _ = _backend.SetKeyboardTempSleepAsync(suspending);
+    }
+
+    private void ApplyState(ConsoleFullState st)
+    {
+        State = st with
+        {
+            Safety = st.Safety with { OnBatteryPower = EffectiveOnBattery }
+        };
+        IsConnectedToElevatedService = _backend.ConnectedToElevatedService;
+        UpdatePollingCadence();
+        StateRefreshed?.Invoke(State);
+    }
+
+    public async Task SetOperatingModeAsync(OperatingMode mode)
+    {
+        _localBindingEvaluator.NotifyManualOverride();
+
+        if (EffectiveOnBattery && State.Preferences.BatteryAutoSaveEnabled &&
+            (mode == OperatingMode.Turbo || mode == OperatingMode.Custom))
+        {
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "当前使用电池供电",
+                Subtitle = "已启用电池节能保护，接入电源后可开启高性能模式",
+                AccentHex = "#F59E0B"
+            });
+            return;
+        }
+
+        var (ok, msg, st) = await _backend.SetOperatingModeAsync(mode);
+        ApplyState(st);
+        if (ok)
+        {
+            var (t, s, hex) = mode switch
+            {
+                OperatingMode.Office => ("已切换至办公静音", "低噪运行，适合办公与外出续航", "#38BDF8"),
+                OperatingMode.Turbo  => ("已切换至狂暴性能", "满血释放整机性能，高刷大型游戏首选", "#F59E0B"),
+                OperatingMode.Custom => ("已切换至自定义模式", "应用您的自定义功耗与风扇曲线", "#14B8A6"),
+                _                    => ("已切换至智能均衡", "性能与温控自动平衡，日常推荐", "#14B8A6")
+            };
+            TriggerOsd(new HardwareOsdEvent { Title = t, Subtitle = s, AccentHex = hex });
+        }
+        else
+        {
+            TriggerOsd(new HardwareOsdEvent { Title = "模式切换受保护", Subtitle = msg, AccentHex = "#F59E0B" });
+        }
+    }
+
+    public async Task ToggleFanBoostAsync(bool? explicitState = null)
+    {
+        _localBindingEvaluator.NotifyManualOverride();
+        bool next = explicitState ?? !State.Performance.FanBoostEnabled;
+        var (ok, msg, st) = await _backend.SetFanBoostAsync(next);
+        ApplyState(st);
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = ok ? (next ? "一键强冷已开启" : "一键强冷已关闭") : "一键强冷切换失败",
+            Subtitle = ok ? (next ? "双风扇全速散热降温" : "已恢复智能温控调速") : msg,
+            AccentHex = ok ? (next ? "#F59E0B" : "#14B8A6") : "#F43F5E"
+        });
+    }
+
+    public async Task UpdatePerformanceAsync(PerformanceSettings updated)
+    {
+        var st = await _backend.UpdatePerformanceAsync(updated);
+        ApplyState(st);
+    }
+
+    public async Task<bool> UpdateGeneralAsync(GeneralSettings updated, HardwareOsdEvent? osd = null)
+    {
+        var prev = State.General;
+        var (ok, msg, st) = await _backend.UpdateGeneralAsync(updated, prev);
+        ApplyState(st);
+        if (!ok)
+        {
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "操作未能生效",
+                Subtitle = msg,
+                AccentHex = "#F43F5E"
+            });
+            return false;
+        }
+        if (osd is not null && State.General.OsdEnabled)
+            TriggerOsd(osd);
+        return true;
+    }
+
+    public async Task<(bool Success, string Message)> ApplyMuxModeAsync(MuxDisplayMode target)
+    {
+        var (ok, msg, st) = await _backend.SetMuxModeAsync(target);
+        ApplyState(st);
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = ok ? "显卡输出模式已保存" : "需要后台硬件服务权限",
+            Subtitle = ok ? "重新启动电脑后即可切换生效" : msg,
+            AccentHex = ok ? "#14B8A6" : "#F59E0B"
+        });
+        return (ok, msg);
+    }
+
+    public async Task UpdateLightingAsync(KeyboardLightingSettings updated)
+    {
+        var st = await _backend.UpdateLightingAsync(updated);
+        ApplyState(st);
+    }
+
+    public async Task UpdateBatteryAsync(BatterySettings updated)
+    {
+        var (ok, msg, st) = await _backend.UpdateBatteryAsync(updated);
+        ApplyState(st);
+        if (!ok)
+        {
+            TriggerOsd(new HardwareOsdEvent { Title = "电池上限写入失败", Subtitle = msg, AccentHex = "#F43F5E" });
+            return;
+        }
+        string sub = updated.HealthMode switch
+        {
+            BatteryHealthMode.Performance100 => "充电上限已设为 100%，获得最长外出续航",
+            BatteryHealthMode.Balanced80 => "充电上限已设为 80%，兼顾日常与电芯寿命",
+            BatteryHealthMode.Healthy60 => "充电上限已设为 60%，适合长期插电使用",
+            _ => $"自定义充电区间：{updated.ChargeDownLimitPercent}% 至 {updated.ChargeUpLimitPercent}%"
+        };
+        TriggerOsd(new HardwareOsdEvent { Title = "电池养护策略已更新", Subtitle = sub, AccentHex = "#22C55E" });
+    }
+
+    public async Task UpdateDisplayAsync(DisplaySettings updated)
+    {
+        var st = await _backend.UpdateDisplayAsync(updated);
+        ApplyState(st);
+    }
+
+    public async Task ApplyIccProfileAsync(string fileName)
+    {
+        var (ok, st) = await _backend.ApplyIccProfileAsync(fileName);
+        ApplyState(st);
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = ok ? "出厂校色方案已启用" : "校色方案加载失败",
+            Subtitle = ok ? "屏幕色彩已校准至出厂专业色准" : "未找到对应的出厂校色文件或系统拒绝写入",
+            AccentHex = ok ? "#14B8A6" : "#F43F5E"
+        });
+    }
+
+    public async Task ResetDisplayColorAsync()
+    {
+        var st = await _backend.ResetDisplayColorAsync();
+        ApplyState(st);
+        TriggerOsd(new HardwareOsdEvent { Title = "已恢复默认色彩", Subtitle = "屏幕色温与色彩参数已重置", AccentHex = "#14B8A6" });
+    }
+
+    public async Task SetStartupModeAsync(OperatingMode mode)
+    {
+        var st = await _backend.SetStartupModeAsync(mode);
+        ApplyState(st);
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = "开机默认性能模式已保存",
+            Subtitle = $"下次开机将自动切换至{GetModeFullTitle(mode)}",
+            AccentHex = "#14B8A6"
+        });
+    }
+
+    public async Task UpdatePreferencesAsync(AppPreferences prefs, HardwareOsdEvent? toast = null)
+    {
+        ThemePreference = prefs.Theme;
+        var st = await _backend.UpdatePreferencesAsync(prefs);
+        ApplyState(st);
+        if (toast is not null) TriggerOsd(toast);
+    }
+
+    public async Task UpdateAppBindingsAsync(AppBindingConfig config, HardwareOsdEvent? toast = null)
+    {
+        var st = await _backend.UpdateAppBindingsAsync(config);
+        ApplyState(st);
+        if (toast is not null) TriggerOsd(toast);
+    }
+
+    public async Task<(bool Success, string Message)> SetAutoStartAsync(bool enable)
+    {
+        var (ok, needsElevation) = OemTakeoverManager.SetAutoStart(enable);
+        if (!ok)
+        {
+            ApplyState(State with { Preferences = State.Preferences with { AutoStartEnabled = OemTakeoverManager.IsAutoStartEnabled() } });
+            TriggerOsd(new HardwareOsdEvent { Title = "开机自启设置失败", Subtitle = "未找到托盘守护程序或注册表写入被拒绝", AccentHex = "#F43F5E" });
+            return (false, "未找到托盘守护程序");
+        }
+
+        if (enable && needsElevation)
+        {
+            var (tkOk, tkMsg) = await OemTakeoverManager.RunElevatedTakeoverAsync(registerAutoStart: true);
+            if (!tkOk)
+            {
+                // Revert autostart if user cancelled blocking OEM autostart so two consoles don't fight on boot
+                OemTakeoverManager.SetAutoStart(false);
+                var stRevert = await _backend.UpdatePreferencesAsync(State.Preferences with { AutoStartEnabled = false });
+                ApplyState(stRevert);
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "未启用开机自启",
+                    Subtitle = $"需要管理员权限屏蔽原厂控制台自启：{tkMsg}",
+                    AccentHex = "#F59E0B"
+                });
+                return (false, tkMsg);
+            }
+            await ReconnectBackendAsync();
+        }
+
+        var updated = await _backend.UpdatePreferencesAsync(State.Preferences with { AutoStartEnabled = enable });
+        ApplyState(updated);
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = enable ? "已开启开机自启" : "已关闭开机自启",
+            Subtitle = enable ? "开机将自动启动本控制台后台守护，并已阻止原厂控制台自启" : "已取消开机自动启动",
+            AccentHex = "#14B8A6"
+        });
+        return (true, "ok");
+    }
+
+    public void TriggerOsd(HardwareOsdEvent evt)
+    {
+        ActiveOsdEvent = evt;
+        OsdRequested?.Invoke(evt);
+    }
+
+    public void DismissBanner() => IsStatusBannerVisible = false;
+
+    public List<CommandPaletteItem> BuildCommandCatalog() => new()
+    {
+        new("go-overview", "前往：首页总览", "查看核心温度、双风扇转速与快捷开关", "页面", LucideGlyph.Grid, "overview", () => NavigateRequested?.Invoke("overview")),
+        new("go-general", "前往：常规与显卡", "独显直连、Win 键锁定、触控板与摄像头开关", "页面", LucideGlyph.Sliders, "general", () => NavigateRequested?.Invoke("general")),
+        new("go-perf", "前往：性能与散热", "四档运行模式、功耗调节与自定义风扇曲线", "页面", LucideGlyph.Gauge, "performance", () => NavigateRequested?.Invoke("performance")),
+        new("go-bindings", "前往：应用绑定", "打开软件或游戏时自动切换性能模式并弹出系统通知", "页面", LucideGlyph.Layers, "bindings", () => NavigateRequested?.Invoke("bindings")),
+        new("go-light", "前往：键盘背光", "自定义键盘灯光色彩、动态灯效与亮度", "页面", LucideGlyph.Keyboard, "lighting", () => NavigateRequested?.Invoke("lighting")),
+        new("go-bat", "前往：电池养护", "设置 100% / 80% / 60% 充电保护上限", "页面", LucideGlyph.Battery, "battery", () => NavigateRequested?.Invoke("battery")),
+        new("go-disp", "前往：显示与色彩", "护眼低蓝光、色温调节与出厂专业校色", "页面", LucideGlyph.Monitor, "display", () => NavigateRequested?.Invoke("display")),
+        new("go-info", "前往：我的设备", "整机硬件配置清单、开机自启与原厂恢复设置", "页面", LucideGlyph.Cpu, "device", () => NavigateRequested?.Invoke("device")),
+        new("mode-office", "切换至：办公静音", "安静低噪，适合会议办公与长续航", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Office)),
+        new("mode-bal", "切换至：智能均衡", "日常推荐，自动平衡性能与温控", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Balanced)),
+        new("mode-turbo", "切换至：狂暴性能", "游戏满血释放，强劲性能输出", "快捷操作", LucideGlyph.Zap, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Turbo)),
+        new("fan-boost", "切换一键强冷散热", "双风扇全速运转快速降温", "快捷操作", LucideGlyph.Wind, "performance", () => _ = ToggleFanBoostAsync()),
+        new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = UpdateGeneralAsync(State.General with { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
+        new("bat-80", "开启电池 80% 均衡养护", "插电使用更护电芯，延长电池寿命", "快捷操作", LucideGlyph.Battery, "battery", () => _ = UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 })),
+        new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync())
+    };
+
+    public static string GetModeShortTitle(OperatingMode mode) => mode switch
+    {
+        OperatingMode.Office => "静音",
+        OperatingMode.Turbo => "狂暴",
+        OperatingMode.Custom => "自定义",
+        _ => "均衡"
+    };
+
+    public static string GetModeFullTitle(OperatingMode mode) => mode switch
+    {
+        OperatingMode.Office => "办公静音",
+        OperatingMode.Turbo => "狂暴性能",
+        OperatingMode.Custom => "自定义模式",
+        _ => "智能均衡"
+    };
+
+    public static string GetModeTitle(OperatingMode mode) => GetModeShortTitle(mode);
+
+    public void Dispose()
+    {
+        _suspendWatcher.SuspendStateChanged -= OnSystemSuspendChanged;
+        _suspendWatcher.Dispose();
+        _pollTimer.Stop();
+        _backgroundGuardianTimer.Stop();
+        _backend.Dispose();
+    }
+}

@@ -1,0 +1,12 @@
+# Normalize line endings across Windows / cross-platform checkouts
+* text=auto eol=lf
+
+*.sln text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.ico binary
+*.png binary
+*.dll binary
+*.exe binary
+*.pdb binary

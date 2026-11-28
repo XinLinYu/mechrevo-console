@@ -1,0 +1,191 @@
+using Mechrevo.Console.ViewModels;
+using Mechrevo.Contracts;
+using Mechrevo.Hardware.Core;
+using Mechrevo.Motion;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
+
+namespace Mechrevo.Console.Views;
+
+public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
+{
+    private readonly MainViewModel _vm;
+    private readonly Action<string> _navigate;
+    private bool _suppress = true;
+    private bool _hasShown;
+
+    public DeviceInfoPage(MainViewModel vm, Action<string> navigate)
+    {
+        InitializeComponent();
+        _vm = vm;
+        _navigate = navigate;
+
+        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
+        BezierMotionSystem.AttachFlatButtonMotion(CopySpecsBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(TakeoverActionBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(RestoreOemBtn);
+
+        Loaded += (_, _) =>
+        {
+            RefreshFromState(_vm.State);
+            if (_hasShown)
+                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandMonitor, BandBottom });
+            _hasShown = true;
+        };
+    }
+
+    public void RefreshFromState(ConsoleFullState st)
+    {
+        _suppress = true;
+        bool light = _vm.IsLightTheme;
+        var c = st.Capabilities;
+
+        SpecModel.Text = "机械革命 旷世 16 Pro";
+        SpecCpu.Text = string.IsNullOrWhiteSpace(c.CpuName) ? "第 13 代英特尔 酷睿 i9-13900HX" : c.CpuName;
+        SpecDGpu.Text = string.IsNullOrWhiteSpace(c.DGpuName) ? "NVIDIA GeForce RTX 4070 Laptop GPU" : c.DGpuName;
+        SpecPanel.Text = "16 英寸 2560 × 1600 · 240Hz 高刷屏";
+        SpecRam.Text = $"{st.Telemetry.RamTotalGb:0} GB DDR5 高速内存";
+        string diskHealth = st.Telemetry.PrimaryDiskHealthPercent >= 0 ? $"（健康度 {st.Telemetry.PrimaryDiskHealthPercent}%）" : "";
+        SpecDisk.Text = string.IsNullOrWhiteSpace(st.Telemetry.PrimaryDiskModel)
+            ? $"高速 NVMe 固态硬盘{diskHealth}"
+            : $"{st.Telemetry.PrimaryDiskModel}{diskHealth}";
+        SpecAdapter.Text = $"{(c.AdapterWatts > 0 ? c.AdapterWatts : 230)}W 原装电源适配器";
+
+        StartupModeCombo.SelectedIndex = Math.Clamp((int)st.Takeover.ConfiguredStartupMode, 0, 3);
+        CloseBehaviorCombo.SelectedIndex = Math.Clamp((int)st.Preferences.CloseBehavior, 0, 2);
+
+        TrayAutoStartSwitch.IsLightTheme = light;
+        TrayAutoStartSwitch.SetStateSilently(st.Preferences.AutoStartEnabled);
+        BatAutoSaveSwitch.IsLightTheme = light;
+        BatAutoSaveSwitch.SetStateSilently(st.Preferences.BatteryAutoSaveEnabled);
+        AutoRestoreSwitch.IsLightTheme = light;
+        AutoRestoreSwitch.SetStateSilently(st.Preferences.AutoRestoreOnCrashEnabled);
+
+        bool svcActive = st.Takeover.NewServiceRunning;
+        TakeoverStatusTitle.Text = svcActive ? "独立硬件服务已接管 · v1.1" : "当前未启用后台硬件服务";
+        TakeoverStatusSub.Text = svcActive
+            ? "原厂服务已安全暂停且完整保留，随时可一键恢复"
+            : "点击启用接管可屏蔽原厂冲突并解锁独显直连与摄像头控制";
+        TakeoverActionBtn.Visibility = svcActive ? Visibility.Collapsed : Visibility.Visible;
+
+        RefreshTelemetry(st.Telemetry);
+        _suppress = false;
+    }
+
+    public void RefreshTelemetry(TelemetrySnapshot tel)
+    {
+        FullOscilloscope.PushSample(tel.CpuTempC, tel.GpuTempC);
+        DevCpuStat.Text = tel.CpuTempC > 0 ? $"处理器 {tel.CpuTempC:0}°C" : "处理器 —";
+        DevGpuStat.Text = tel.GpuTempC > 0 ? $"显卡 {tel.GpuTempC:0}°C" : "显卡 —";
+        DevRamStat.Text = $"内存 {tel.RamUsedGb:0.0} / {tel.RamTotalGb:0} GB";
+    }
+
+    public void OnThemeChanged(bool isLightTheme)
+    {
+        FullOscilloscope.IsLightTheme = isLightTheme;
+        TrayAutoStartSwitch.IsLightTheme = isLightTheme;
+        BatAutoSaveSwitch.IsLightTheme = isLightTheme;
+        AutoRestoreSwitch.IsLightTheme = isLightTheme;
+        RefreshFromState(_vm.State);
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e) => _navigate("overview");
+
+    private async void StartupModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        if ((StartupModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && Enum.TryParse<OperatingMode>(s, out var mode))
+            await _vm.SetStartupModeAsync(mode);
+    }
+
+    private async void CloseBehaviorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        if ((CloseBehaviorCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && Enum.TryParse<CloseWindowBehavior>(s, out var behavior))
+        {
+            await _vm.UpdatePreferencesAsync(_vm.State.Preferences with { CloseBehavior = behavior }, new HardwareOsdEvent
+            {
+                Title = "关闭窗口偏好已保存",
+                Subtitle = behavior switch
+                {
+                    CloseWindowBehavior.MinimizeToTray => "点击关闭按钮时将自动最小化到系统托盘",
+                    CloseWindowBehavior.ExitCompletely => "点击关闭按钮时将直接彻底退出程序",
+                    _ => "每次点击关闭按钮时将弹出确认选择"
+                }
+            });
+        }
+    }
+
+    private async void AutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        await _vm.SetAutoStartAsync(TrayAutoStartSwitch.IsOn);
+    }
+
+    private async void BatAutoSaveSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        bool on = BatAutoSaveSwitch.IsOn;
+        await _vm.UpdatePreferencesAsync(_vm.State.Preferences with { BatteryAutoSaveEnabled = on }, new HardwareOsdEvent
+        {
+            Title = on ? "电池自动节能保护已开启" : "电池自动节能保护已关闭",
+            Subtitle = on ? "离电时将自动限制狂暴与超频模式以保护电池" : "离电时将允许自由切换全部性能模式"
+        });
+    }
+
+    private async void AutoRestoreSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        bool on = AutoRestoreSwitch.IsOn;
+        await _vm.UpdatePreferencesAsync(_vm.State.Preferences with { AutoRestoreOnCrashEnabled = on }, new HardwareOsdEvent
+        {
+            Title = on ? "异常重启自动恢复已开启" : "异常重启自动恢复已关闭",
+            Subtitle = on ? "检测到意外重启或蓝屏时将自动重置超频与风扇曲线" : "意外重启后将保留当前自定义参数"
+        });
+    }
+
+    private async void TakeoverAction_Click(object sender, RoutedEventArgs e)
+    {
+        TakeoverActionBtn.IsEnabled = false;
+        var (ok, msg) = await OemTakeoverManager.RunElevatedTakeoverAsync(_vm.State.Preferences.AutoStartEnabled);
+        TakeoverActionBtn.IsEnabled = true;
+        if (ok)
+        {
+            await Task.Delay(400);
+            await _vm.ReconnectBackendAsync();
+            OemTakeoverManager.EnsureTrayOsdRunning();
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "无损接管已完成", Subtitle = "原厂服务已停止，全部硬件通道已激活", AccentHex = "#14B8A6" });
+        }
+        else
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "接管未完成", Subtitle = msg, AccentHex = "#F59E0B" });
+        }
+    }
+
+    private async void RestoreOem_Click(object sender, RoutedEventArgs e)
+    {
+        RestoreOemBtn.IsEnabled = false;
+        var (ok, msg) = await OemTakeoverManager.RunElevatedRestoreOriginalAsync();
+        RestoreOemBtn.IsEnabled = true;
+        if (ok)
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "已恢复原厂控制台", Subtitle = "原厂服务与开机自启已 100% 还原", AccentHex = "#22C55E" });
+            await _vm.ReconnectBackendAsync();
+        }
+        else
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "恢复原厂未完成", Subtitle = msg, AccentHex = "#F59E0B" });
+        }
+    }
+
+    private void CopySpecs_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(CopySpecsIco, scalePeak: 1.16f);
+        string text = $"机械革命 旷世 16 Pro\n处理器：{SpecCpu.Text}\n独立显卡：{SpecDGpu.Text}\n屏幕：{SpecPanel.Text}\n内存：{SpecRam.Text}\n硬盘：{SpecDisk.Text}\n电源：{SpecAdapter.Text}";
+        var dp = new DataPackage();
+        dp.SetText(text);
+        Clipboard.SetContent(dp);
+        _vm.TriggerOsd(new HardwareOsdEvent { Title = "配置清单已复制", Subtitle = "已将整机硬件配置复制到剪贴板" });
+    }
+}

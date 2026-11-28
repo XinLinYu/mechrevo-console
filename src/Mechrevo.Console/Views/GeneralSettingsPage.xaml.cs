@@ -1,0 +1,141 @@
+using System.Diagnostics;
+using Mechrevo.Console.ViewModels;
+using Mechrevo.Contracts;
+using Mechrevo.Controls;
+using Mechrevo.Motion;
+using Microsoft.UI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+
+namespace Mechrevo.Console.Views;
+
+public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleView
+{
+    private readonly MainViewModel _vm;
+    private readonly Action<string> _navigate;
+    private readonly Func<MuxDisplayMode, Task> _showMuxDialog;
+    private bool _suppress = true;
+    private bool _hasShown;
+
+    public GeneralSettingsPage(MainViewModel vm, Action<string> navigate, Func<MuxDisplayMode, Task> showMuxDialog)
+    {
+        _vm = vm;
+        _navigate = navigate;
+        _showMuxDialog = showMuxDialog;
+        InitializeComponent();
+
+        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
+        MuxStrip.SizeChanged += (_, _) => UpdateMuxRail(animate: false);
+
+        Loaded += (_, _) =>
+        {
+            RefreshFromState(_vm.State);
+            if (_hasShown)
+                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, MuxStrip, BandLists });
+            _hasShown = true;
+        };
+    }
+
+    public void RefreshFromState(ConsoleFullState st)
+    {
+        _suppress = true;
+        bool light = _vm.IsLightTheme;
+        var g = st.General;
+        bool isDiscrete = g.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
+
+        GenMuxStatus.Text = isDiscrete ? "当前：独显直连模式" : "当前：混合输出模式";
+        var actBg = ThemeBrushHelper.Get("AccentTealWashBrush", light);
+        var actFg = ThemeBrushHelper.Get("AccentTealBrush", light);
+        var normFg = ThemeBrushHelper.Get("TextPrimaryBrush", light);
+        var normIco = ThemeBrushHelper.Get("TextSecondaryBrush", light);
+        var transparent = new SolidColorBrush(Colors.Transparent);
+
+        MuxHybridBtn.Background = !isDiscrete ? actBg : transparent;
+        MuxHybridTitle.Foreground = !isDiscrete ? actFg : normFg;
+        MuxHybridIco.Foreground = !isDiscrete ? actFg : normIco;
+
+        MuxDiscreteBtn.Background = isDiscrete ? actBg : transparent;
+        MuxDiscreteTitle.Foreground = isDiscrete ? actFg : normFg;
+        MuxDiscreteIco.Foreground = isDiscrete ? actFg : normIco;
+        UpdateMuxRail(animate: _hasShown);
+
+        FluidPillSwitch[] allSw = { TglWinKey, TglTouchpad, TglUsbCharge, TglFnLock, TglAcRecovery, TglOsd, TglWifi, TglBluetooth, TglWebcam };
+        foreach (var s in allSw) s.IsLightTheme = light;
+
+        TglWinKey.SetStateSilently(g.WinKeyLocked);
+        TglTouchpad.SetStateSilently(g.TouchpadEnabled);
+        TglUsbCharge.SetStateSilently(g.UsbSleepChargeEnabled);
+        TglFnLock.SetStateSilently(g.FnKeyLocked);
+        TglAcRecovery.SetStateSilently(g.AcRecoveryEnabled);
+        TglOsd.SetStateSilently(g.OsdEnabled);
+        TglWifi.SetStateSilently(g.WifiEnabled);
+        TglBluetooth.SetStateSilently(g.BluetoothEnabled);
+        TglWebcam.SetStateSilently(g.WebcamEnabled);
+
+        BrightnessSlider.Value = g.ScreenBrightnessPercent;
+        BrightnessValText.Text = $"{g.ScreenBrightnessPercent}%";
+        KbSleepCombo.SelectedIndex = g.KeyboardSleepMinutes switch { 1 => 1, 3 => 2, 5 => 3, 15 => 4, _ => 0 };
+        _suppress = false;
+    }
+
+    public void RefreshTelemetry(TelemetrySnapshot telemetry) { }
+    public void OnThemeChanged(bool isLightTheme) => RefreshFromState(_vm.State);
+
+    private void UpdateMuxRail(bool animate)
+    {
+        bool isDiscrete = _vm.State.General.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
+        FlushStripHelper.UpdateSlidingIndicator(MuxStrip, MuxTopRail, isDiscrete ? 1 : 0, 2, animate);
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e) => _navigate("overview");
+    private async void SelectHybridMux_Click(object sender, RoutedEventArgs e) => await _showMuxDialog(MuxDisplayMode.HybridDynamic);
+    private async void SelectDiscreteMux_Click(object sender, RoutedEventArgs e) => await _showMuxDialog(MuxDisplayMode.DiscreteOnly);
+
+    private async void GeneralToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        var next = _vm.State.General with
+        {
+            WinKeyLocked = TglWinKey.IsOn,
+            TouchpadEnabled = TglTouchpad.IsOn,
+            UsbSleepChargeEnabled = TglUsbCharge.IsOn,
+            FnKeyLocked = TglFnLock.IsOn,
+            AcRecoveryEnabled = TglAcRecovery.IsOn,
+            OsdEnabled = TglOsd.IsOn,
+            WifiEnabled = TglWifi.IsOn,
+            BluetoothEnabled = TglBluetooth.IsOn,
+            WebcamEnabled = TglWebcam.IsOn
+        };
+        await _vm.UpdateGeneralAsync(next, new HardwareOsdEvent { Title = "设置已生效", Subtitle = "硬件快捷状态已实时同步" });
+    }
+
+    private async void BrightnessSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppress) return;
+        int val = (int)BrightnessSlider.Value;
+        BrightnessValText.Text = $"{val}%";
+        await _vm.UpdateGeneralAsync(_vm.State.General with { ScreenBrightnessPercent = val });
+    }
+
+    private async void KbSleepCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        int mins = (KbSleepCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && int.TryParse(s, out int m) ? m : 0;
+        await _vm.UpdateGeneralAsync(
+            _vm.State.General with { KeyboardSleepMinutes = mins },
+            new HardwareOsdEvent { Title = "键盘自动熄灯已更新", Subtitle = mins == 0 ? "键盘背光将保持常亮" : $"无操作 {mins} 分钟后自动关闭键盘背光" });
+    }
+
+    private async void DisplayOffBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.TriggerOsd(new HardwareOsdEvent { Title = "准备关闭屏幕", Subtitle = "移动鼠标或轻按任意键即可唤醒" });
+        await _vm.Backend.TriggerDisplayOffAsync();
+    }
+
+    private void OpenPowerSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:powersleep") { UseShellExecute = true }); } catch { }
+    }
+}

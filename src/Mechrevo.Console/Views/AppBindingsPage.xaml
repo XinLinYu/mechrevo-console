@@ -1,0 +1,160 @@
+<UserControl
+    x:Class="Mechrevo.Console.Views.AppBindingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctrl="using:Mechrevo.Controls">
+
+  <Grid x:Name="DropRoot" Background="{ThemeResource SurfaceBrush}" AllowDrop="True"
+        DragOver="DropRoot_DragOver" DragLeave="DropRoot_DragLeave" Drop="DropRoot_Drop">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="52" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+
+    <!-- Flush 52px Page Header -->
+    <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
+      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
+        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
+            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+          </StackPanel>
+        </Button>
+        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
+        <TextBlock Text="应用绑定" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+        <TextBlock Text="打开指定软件或游戏时自动切换性能模式，退出后自动还原" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+      </StackPanel>
+
+      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
+        <Button x:Name="PickRunningBtn" Click="OpenRunningPicker_Click" Style="{StaticResource FlatActionButtonStyle}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctrl:LucideIcon Glyph="Activity" IconSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock Text="运行中程序" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="BrowseExeBtn" Click="BrowseExe_Click" Style="{StaticResource FlatActionButtonStyle}"
+                Background="{ThemeResource AccentTealWashBrush}" BorderBrush="{ThemeResource AccentTealBrush}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctrl:LucideIcon Glyph="FolderOpen" IconSize="13.5" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="添加程序" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- Control Strip: Global Enable | Windows Native Toast | Live Status -->
+    <Grid x:Name="BandToolbar" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+
+      <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,14">
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock Text="启用应用自动切换" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+          <TextBlock Text="按进程启动/退出生命周期自动切档与还原" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+        </StackPanel>
+        <ctrl:FluidPillSwitch x:Name="GlobalBindingSwitch" Toggled="GlobalSwitch_Toggled" HorizontalAlignment="Right" />
+      </Grid>
+
+      <Grid Grid.Column="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,14">
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock Text="切换时发送 Windows 通知" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+          <TextBlock Text="在屏幕右下角弹出系统原生通知提醒" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+        </StackPanel>
+        <ctrl:FluidPillSwitch x:Name="NotifySwitch" Toggled="NotifySwitch_Toggled" HorizontalAlignment="Right" />
+      </Grid>
+
+      <Grid Grid.Column="2" Padding="24,14">
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock Text="支持直接拖入程序" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+          <TextBlock x:Name="BindingStatusText" Text="将 .exe 或桌面快捷方式 (.lnk) 拖至下方即可添加" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+        <Button x:Name="TestToastBtn" Click="TestToast_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <TextBlock Text="测试通知" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+        </Button>
+      </Grid>
+    </Grid>
+
+    <!-- Rules List OR Clean Empty Drag-Drop Stage -->
+    <Grid Grid.Row="2">
+      <!-- Empty Guidance State -->
+      <Grid x:Name="EmptyStatePanel" Visibility="Collapsed" Padding="36">
+        <Border BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1" Background="{ThemeResource SurfaceSubtleBrush}"
+                HorizontalAlignment="Center" VerticalAlignment="Center" Width="540" Padding="36,32">
+          <StackPanel Spacing="14" HorizontalAlignment="Center">
+            <Border Width="48" Height="48" Background="{ThemeResource AccentTealWashBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" HorizontalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Layers" IconSize="22" Foreground="{ThemeResource AccentTealBrush}" />
+            </Border>
+            <TextBlock Text="尚未添加应用绑定规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Center" />
+            <TextBlock Text="从 Windows 资源管理器或桌面直接拖入任意 .exe 程序或快捷方式 (.lnk)，即可在打开软件/游戏时自动切换性能模式并弹出右下角系统通知。"
+                       FontSize="12.5" LineHeight="20" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,6,0,0">
+              <Button Click="BrowseExe_Click" Style="{StaticResource FlatActionButtonStyle}" Height="32" Padding="16,0"
+                      Background="{ThemeResource AccentTealWashBrush}" BorderBrush="{ThemeResource AccentTealBrush}">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <ctrl:LucideIcon Glyph="FolderOpen" IconSize="14" Foreground="{ThemeResource AccentTealBrush}" />
+                  <TextBlock Text="浏览选择程序 (.exe / .lnk)" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+                </StackPanel>
+              </Button>
+              <Button Click="OpenRunningPicker_Click" Style="{StaticResource FlatActionButtonStyle}" Height="32" Padding="16,0">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <ctrl:LucideIcon Glyph="Activity" IconSize="14" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="从正在运行的应用添加" FontSize="12.5" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Active Rules Flush Hairline List -->
+      <ScrollViewer x:Name="RulesScroll" VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="RulesListPanel" Spacing="0" />
+      </ScrollViewer>
+
+      <!-- Drag-Over Visual Highlight Overlay -->
+      <Border x:Name="DragOverlay" Visibility="Collapsed" IsHitTestVisible="False"
+              Background="{ThemeResource OverlayBackdropBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="2" Margin="12">
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+          <ctrl:LucideIcon Glyph="FolderOpen" IconSize="32" Foreground="{ThemeResource AccentTealBrush}" />
+          <TextBlock Text="松开鼠标即可添加到应用绑定" FontSize="16" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" />
+          <TextBlock Text="自动识别 .exe 可执行文件与 .lnk 桌面快捷方式" FontSize="12.5" Foreground="#D9FFFFFF" HorizontalAlignment="Center" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- Running Apps Picker Modal -->
+    <Grid x:Name="RunningPickerBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
+          Background="{ThemeResource OverlayBackdropBrush}" Tapped="RunningPickerBackdrop_Tapped">
+      <Border x:Name="RunningPickerPanel" Width="500" MaxHeight="480" VerticalAlignment="Center"
+              Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1"
+              Tapped="StopProp_Tapped">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="42" />
+          </Grid.RowDefinitions>
+          <Grid Grid.Row="0" Padding="20,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Activity" IconSize="15" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="选择当前正在运行的程序" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            </StackPanel>
+            <Button Click="CloseRunningPicker_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
+            </Button>
+          </Grid>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="RunningAppsListPanel" Spacing="0" />
+          </ScrollViewer>
+          <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="18,0">
+            <TextBlock Text="点击任意程序即可一键加入规则（默认绑定狂暴性能，可随时修改）" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+          </Grid>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

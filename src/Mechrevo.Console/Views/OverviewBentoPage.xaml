@@ -1,0 +1,485 @@
+<UserControl
+    x:Class="Mechrevo.Console.Views.OverviewBentoPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctrl="using:Mechrevo.Controls">
+
+  <Grid Background="{ThemeResource SurfaceBrush}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="52" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+
+    <!-- Flush 52px Page Header Strip -->
+    <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
+      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
+        <TextBlock Text="设备总览" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
+        <TextBlock Text="实时掌握整机性能、散热与常用控制" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+      </StackPanel>
+
+      <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" HorizontalAlignment="Right">
+        <TextBlock Text="i9-13900HX" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+        <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
+        <TextBlock Text="RTX 4070" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+        <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
+        <TextBlock Text="2560×1600 · 240Hz" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+        <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
+        <TextBlock x:Name="HeroModeLbl" Text="智能均衡" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+      </StackPanel>
+    </Grid>
+
+    <!-- Full-Bleed Zero-Card 3-Row Architectural Grid (100% Viewport Fill) -->
+    <Grid Grid.Row="1">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="1.15*" />
+        <RowDefinition Height="1.05*" />
+        <RowDefinition Height="0.85*" />
+      </Grid.RowDefinitions>
+
+      <!-- ROW 1: Performance & Dual Thermal | Dual Cooling Fans -->
+      <Grid x:Name="BandRow1" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="1.48*" />
+          <ColumnDefinition Width="1*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Zone 1: Performance Mode & Dual Thermal -->
+        <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+
+          <!-- Section Header -->
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+              <ctrl:LucideIcon Glyph="Gauge" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="性能模式与温度" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="按需切换运行档位" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+              <Button x:Name="OvBoostBtn" Click="FanBoost_Click" Style="{StaticResource FlatActionButtonStyle}">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <ctrl:LucideIcon x:Name="OvBoostIcon" Glyph="Wind" IconSize="14" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="OvBoostText" Text="一键强冷" FontSize="12" />
+                </StackPanel>
+              </Button>
+              <Button x:Name="LinkPerf" Tag="performance" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock Text="详细调节" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                  <ctrl:LucideIcon x:Name="LinkPerfIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- Flush 4-Mode Strip with Sliding 2px Bottom Emerald Rail (Case 1) -->
+          <Grid x:Name="OvModeStrip" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="ModeBtn_Office" Grid.Column="0" Tag="Office" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="8,10">
+              <StackPanel HorizontalAlignment="Center" Spacing="2">
+                <TextBlock x:Name="ModeT_Office" Text="办公静音" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Office" Text="安静省电" FontSize="11" HorizontalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="ModeBtn_Balanced" Grid.Column="1" Tag="Balanced" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="8,10">
+              <StackPanel HorizontalAlignment="Center" Spacing="2">
+                <TextBlock x:Name="ModeT_Balanced" Text="智能均衡" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Balanced" Text="日常推荐" FontSize="11" HorizontalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="ModeBtn_Turbo" Grid.Column="2" Tag="Turbo" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="8,10">
+              <StackPanel HorizontalAlignment="Center" Spacing="2">
+                <TextBlock x:Name="ModeT_Turbo" Text="狂暴性能" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Turbo" Text="游戏满血" FontSize="11" HorizontalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="ModeBtn_Custom" Grid.Column="3" Tag="Custom" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="8,10">
+              <StackPanel HorizontalAlignment="Center" Spacing="2">
+                <TextBlock x:Name="ModeT_Custom" Text="自定义" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Custom" Text="精细调节" FontSize="11" HorizontalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Border x:Name="OvModeRail" Grid.ColumnSpan="4" Height="2" Background="{ThemeResource AccentTealBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False" />
+          </Grid>
+
+          <!-- Dual Thermal Telemetry Split -->
+          <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- CPU -->
+            <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="22,12" ColumnSpacing="16">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <ctrl:ThermalRingGaugeControl x:Name="CpuRingGauge" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
+                <Grid>
+                  <TextBlock Text="i9-13900HX" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="CpuLoadText" Text="负载 16%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Right" />
+                </Grid>
+                <Grid ColumnSpacing="12">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="当前功耗" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="CpuPowerText" Text="28.4 W" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="2">
+                    <TextBlock Text="运行频率" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="CpuFreqText" Text="2.78 GHz" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </Grid>
+
+            <!-- GPU -->
+            <Grid Grid.Column="1" Padding="22,12" ColumnSpacing="16">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <ctrl:ThermalRingGaugeControl x:Name="GpuRingGauge" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
+                <Grid>
+                  <TextBlock Text="RTX 4070" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="GpuLoadText" Text="负载 24%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" />
+                </Grid>
+                <Grid ColumnSpacing="12">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="当前功耗" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="GpuPowerText" Text="19.6 W" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="2">
+                    <TextBlock Text="核心频率" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="GpuClockText" Text="2145 MHz" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </Grid>
+          </Grid>
+        </Grid>
+
+        <!-- Zone 2: Dual Cooling Fans -->
+        <Grid Grid.Column="1">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="62" />
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Fan" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
+              <TextBlock Text="双风扇散热状态" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            </StackPanel>
+            <Button x:Name="LinkCurve" Tag="performance" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="转速曲线" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                <ctrl:LucideIcon x:Name="LinkCurveIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
+          <!-- Dual Inertia Spinning Fans (Case 3) -->
+          <Grid Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="20,12" ColumnSpacing="12">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <ctrl:TurbineFanSpinnerControl x:Name="CpuTurbineSpinner" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                <TextBlock Text="处理器风扇" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock x:Name="CpuRpmText" Text="2840" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="转/分" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
+                </StackPanel>
+                <TextBlock x:Name="CpuDutyText" Text="转速比例 49%" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+              </StackPanel>
+            </Grid>
+
+            <Grid Grid.Column="1" Padding="20,12" ColumnSpacing="12">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <ctrl:TurbineFanSpinnerControl x:Name="GpuTurbineSpinner" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                <TextBlock Text="显卡风扇" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock x:Name="GpuRpmText" Text="2510" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="转/分" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
+                </StackPanel>
+                <TextBlock x:Name="GpuDutyText" Text="转速比例 43%" FontSize="11.5" Foreground="{ThemeResource AccentSkyBrush}" />
+              </StackPanel>
+            </Grid>
+          </Grid>
+
+          <!-- Bottom Smart Thermal Guard Strip -->
+          <Grid Grid.Row="2" Padding="20,0" ColumnSpacing="14">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="高温智能护航" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock Text="高负载自动保障安全散热" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </StackPanel>
+            <ctrl:MiniSafetyCurveControl x:Name="MiniFanCurve" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" />
+          </Grid>
+        </Grid>
+      </Grid>
+
+      <!-- ROW 2: Keyboard Lighting | Battery Care | Display & Graphics -->
+      <Grid x:Name="BandRow2" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="1.25*" />
+          <ColumnDefinition Width="1*" />
+          <ColumnDefinition Width="0.85*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Zone 3: Keyboard Lighting -->
+        <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="44" />
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="键盘背光" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="OvLightNote" Text="常亮 · 100%" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
+              <ctrl:FluidPillSwitch x:Name="OvLightSwitch" Toggled="OvLightSwitch_Toggled" />
+              <Button x:Name="LinkLight" Tag="lighting" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock Text="设置" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                  <ctrl:LucideIcon x:Name="LinkLightIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- Full-Bleed High-Contrast 102-Key Wave Preview Stage (Case 6) -->
+          <Border Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <ctrl:SingleZoneKeyboardControl x:Name="OvKeyboardPreview" ShowLabels="False" />
+          </Border>
+
+          <!-- Swatch Strip -->
+          <Grid Grid.Row="2" Padding="20,0">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+              <Button x:Name="Sw1" Tag="#14B8A6" Click="QuickRgbSwatch_Click" Style="{StaticResource SwatchDotButtonStyle}" Background="#14B8A6" ToolTipService.ToolTip="翡翠青" />
+              <Button x:Name="Sw2" Tag="#F3F4F6" Click="QuickRgbSwatch_Click" Style="{StaticResource SwatchDotButtonStyle}" Background="#F3F4F6" ToolTipService.ToolTip="纯净白" />
+              <Button x:Name="Sw3" Tag="#38BDF8" Click="QuickRgbSwatch_Click" Style="{StaticResource SwatchDotButtonStyle}" Background="#38BDF8" ToolTipService.ToolTip="冰川蓝" />
+              <Button x:Name="Sw4" Tag="#F59E0B" Click="QuickRgbSwatch_Click" Style="{StaticResource SwatchDotButtonStyle}" Background="#F59E0B" ToolTipService.ToolTip="暖琥珀" />
+              <Button x:Name="Sw5" Tag="#A78BFA" Click="QuickRgbSwatch_Click" Style="{StaticResource SwatchDotButtonStyle}" Background="#A78BFA" ToolTipService.ToolTip="星云紫" />
+              <Button x:Name="Sw6" Tag="#F43F5E" Click="QuickRgbSwatch_Click" Style="{StaticResource SwatchDotButtonStyle}" Background="#F43F5E" ToolTipService.ToolTip="绯红" />
+            </StackPanel>
+            <TextBlock x:Name="OvHexLbl" Text="#14B8A6" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+          </Grid>
+        </Grid>
+
+        <!-- Zone 4: Battery Care -->
+        <Grid Grid.Column="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="44" />
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Battery" IconSize="16" Foreground="{ThemeResource AccentGreenBrush}" />
+              <TextBlock Text="电池养护" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="OvBatNote" Text="上限 80%" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            </StackPanel>
+            <Button x:Name="LinkBat" Tag="battery" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="详情" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                <ctrl:LucideIcon x:Name="LinkBatIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
+          <Grid Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="22,10" ColumnSpacing="18">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <ctrl:ThermalRingGaugeControl x:Name="BatteryRingGauge" VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="10">
+              <Grid><TextBlock Text="健康状态" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatHealth" Text="良好 · 18 次循环" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="电池温度" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatTemp" Text="31.0 °C" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="当前电压" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatVolt" Text="12.10 V" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
+            </StackPanel>
+          </Grid>
+
+          <!-- Flush 3-Tier Battery Strip with Sliding 2px Bottom Rail -->
+          <Grid x:Name="OvBatStrip" Grid.Row="2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Button x:Name="BatBtn100" Grid.Column="0" Tag="100" Click="QuickBattery_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+              <TextBlock x:Name="BatT100" Text="100% 满充" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="BatBtn80" Grid.Column="1" Tag="80" Click="QuickBattery_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+              <TextBlock x:Name="BatT80" Text="80% 均衡" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="BatBtn60" Grid.Column="2" Tag="60" Click="QuickBattery_Click" Style="{StaticResource FlushCellButtonStyle}">
+              <TextBlock x:Name="BatT60" Text="60% 长寿" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+            <Border x:Name="OvBatRail" Grid.ColumnSpan="3" Height="2" Background="{ThemeResource AccentTealBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False" />
+          </Grid>
+        </Grid>
+
+        <!-- Zone 5: Display & Graphics -->
+        <Grid Grid.Column="2">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Monitor" IconSize="16" Foreground="{ThemeResource AccentAmberBrush}" />
+              <TextBlock Text="显示与显卡" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            </StackPanel>
+            <Button x:Name="LinkDisp" Tag="display" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="校色" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                <ctrl:LucideIcon x:Name="LinkDispIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
+          <Grid Grid.Row="1">
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Grid Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="22,0">
+              <StackPanel VerticalAlignment="Center" Spacing="3">
+                <TextBlock Text="当前色彩模式" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <TextBlock x:Name="OvColorLbl" Text="标准 · 6500K" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              </StackPanel>
+              <TextBlock x:Name="OvCalibBadge" Text="已出厂校色" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            </Grid>
+            <Grid Grid.Row="1" Padding="22,0">
+              <StackPanel VerticalAlignment="Center" Spacing="3">
+                <TextBlock Text="显卡输出模式" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <TextBlock x:Name="OvMuxLbl" Text="混合输出" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              </StackPanel>
+              <Button x:Name="OvMuxBtn" Click="QuickMuxSwitch_Click" Style="{StaticResource FlatActionButtonStyle}" Content="切换" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            </Grid>
+          </Grid>
+        </Grid>
+      </Grid>
+
+      <!-- ROW 3: Seamless 3x2 Quick Controls | Live Running Trend -->
+      <Grid x:Name="BandRow3" Grid.Row="2">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="1.15*" />
+          <ColumnDefinition Width="1*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Zone 6: Flush 3x2 Quick Controls -->
+        <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="常用快捷控制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="点击即可即时切换" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            </StackPanel>
+            <Button x:Name="LinkGen" Tag="general" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="全部设置" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                <ctrl:LucideIcon x:Name="LinkGenIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
+          <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+
+            <Button x:Name="QtBtn_WinKey" Grid.Row="0" Grid.Column="0" Tag="WinKey" Click="QuickToggle_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1" Padding="18,0">
+              <Grid><StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"><ctrl:LucideIcon x:Name="QtIco_WinKey" Glyph="Lock" IconSize="14" /><TextBlock Text="Win 键锁定" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" /></StackPanel><TextBlock x:Name="QtVal_WinKey" Text="未锁定" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" /></Grid>
+            </Button>
+            <Button x:Name="QtBtn_Touchpad" Grid.Row="0" Grid.Column="1" Tag="Touchpad" Click="QuickToggle_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1" Padding="18,0">
+              <Grid><StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"><ctrl:LucideIcon x:Name="QtIco_Touchpad" Glyph="Touchpad" IconSize="14" /><TextBlock Text="触控板" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" /></StackPanel><TextBlock x:Name="QtVal_Touchpad" Text="已启用" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" /></Grid>
+            </Button>
+            <Button x:Name="QtBtn_UsbCharge" Grid.Row="0" Grid.Column="2" Tag="UsbCharge" Click="QuickToggle_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="18,0">
+              <Grid><StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"><ctrl:LucideIcon x:Name="QtIco_UsbCharge" Glyph="Usb" IconSize="14" /><TextBlock Text="关机 USB 供电" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" /></StackPanel><TextBlock x:Name="QtVal_UsbCharge" Text="已开启" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" /></Grid>
+            </Button>
+            <Button x:Name="QtBtn_Osd" Grid.Row="1" Grid.Column="0" Tag="Osd" Click="QuickToggle_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,0">
+              <Grid><StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"><ctrl:LucideIcon x:Name="QtIco_Osd" Glyph="Bell" IconSize="14" /><TextBlock Text="快捷键提示" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" /></StackPanel><TextBlock x:Name="QtVal_Osd" Text="已开启" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" /></Grid>
+            </Button>
+            <Button x:Name="QtBtn_Webcam" Grid.Row="1" Grid.Column="1" Tag="Webcam" Click="QuickToggle_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,0">
+              <Grid><StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"><ctrl:LucideIcon x:Name="QtIco_Webcam" Glyph="Camera" IconSize="14" /><TextBlock Text="摄像头" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" /></StackPanel><TextBlock x:Name="QtVal_Webcam" Text="已开启" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" /></Grid>
+            </Button>
+            <Button x:Name="QtBtn_FnLock" Grid.Row="1" Grid.Column="2" Tag="FnLock" Click="QuickToggle_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="18,0">
+              <Grid><StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"><ctrl:LucideIcon x:Name="QtIco_FnLock" Glyph="Keyboard" IconSize="14" /><TextBlock Text="Fn 功能锁定" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" /></StackPanel><TextBlock x:Name="QtVal_FnLock" Text="未锁定" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" /></Grid>
+            </Button>
+          </Grid>
+        </Grid>
+
+        <!-- Zone 7: Live Running Trend -->
+        <Grid Grid.Column="1">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <ctrl:LucideIcon Glyph="Activity" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="实时运行趋势" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="处理器与独立显卡温度曲线" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            </StackPanel>
+            <Button x:Name="LinkDev" Tag="device" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="我的设备" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                <ctrl:LucideIcon x:Name="LinkDevIco" Glyph="ArrowUpRight" IconSize="13" Foreground="{ThemeResource TextMutedBrush}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
+          <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="188" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="12,8">
+              <ctrl:TelemetryOscilloscopeControl x:Name="OvOscilloscope" />
+            </Border>
+
+            <Grid Grid.Column="1">
+              <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <Grid Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,0">
+                <TextBlock Text="内存占用" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="OvRamText" Text="16.4 / 32 GB" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Right" />
+              </Grid>
+              <Grid Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,0">
+                <TextBlock Text="硬盘状态" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="OvDiskText" Text="健康 99%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+              </Grid>
+              <Grid Grid.Row="2" Padding="16,0">
+                <TextBlock Text="网络速率" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="OvNetText" Text="1.2 Mbps" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Right" />
+              </Grid>
+            </Grid>
+          </Grid>
+        </Grid>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

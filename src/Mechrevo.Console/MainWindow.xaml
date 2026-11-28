@@ -1,0 +1,551 @@
+<Window
+    x:Class="Mechrevo.Console.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctrl="using:Mechrevo.Controls"
+    Title="机械革命控制台">
+
+  <!-- Crisp 1px Custom Architectural Outer Border (Zero Native Windows Frame) -->
+  <Border x:Name="OuterWindowFrame" BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1"
+          Background="{ThemeResource SurfaceBrush}">
+    <Grid x:Name="RootShell" Background="{ThemeResource SurfaceBrush}" KeyDown="RootShell_KeyDown">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="48" />
+        <RowDefinition Height="*" />
+      </Grid.RowDefinitions>
+
+      <!-- 1. Custom Frameless 48px Architectural Titlebar (Full Drag + Double-Click Maximize + In-App Caption Buttons) -->
+      <Grid x:Name="CustomTitleBar" Grid.Row="0" Background="{ThemeResource SurfaceChromeBrush}"
+            BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1"
+            PointerPressed="TitleBar_PointerPressed" PointerMoved="TitleBar_PointerMoved" PointerReleased="TitleBar_PointerReleased">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="212" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="138" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Brand Identity Cell -->
+        <Grid Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,0"
+              Background="Transparent" PointerPressed="TitleBar_PointerPressed">
+          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
+            <ctrl:LucideIcon Glyph="Logo" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="机械革命控制台" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Grid>
+
+        <!-- Middle Model Meta + Centered Flat Search Trigger + Full Drag Space -->
+        <Grid Grid.Column="1" Padding="20,0" Background="Transparent" PointerPressed="TitleBar_PointerPressed">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+          </Grid.ColumnDefinitions>
+
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
+            <ctrl:LucideIcon Glyph="Laptop" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
+            <TextBlock x:Name="TopModelNameText" Text="旷世 16 Pro" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Grid x:Name="TitleDragLeft" Grid.Column="1" Background="Transparent" PointerPressed="TitleBar_PointerPressed" />
+
+          <!-- Flat Underline Search Bar with Center-Out Emerald Hover Animation -->
+          <Grid Grid.Column="2" Width="360" Height="30" VerticalAlignment="Center">
+            <Button x:Name="CommandSearchButton" Click="OpenCommandPalette_Click" Style="{StaticResource FlushCellButtonStyle}"
+                    BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+              <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ctrl:LucideIcon Grid.Column="0" Glyph="Search" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
+                <TextBlock Grid.Column="1" Text="搜索性能、应用绑定、风扇或显示设置..." FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Border Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
+                  <TextBlock Text="Ctrl+K" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" />
+                </Border>
+              </Grid>
+            </Button>
+            <Rectangle x:Name="SearchHoverUnderline" Height="1.5" Fill="{ThemeResource AccentTealBrush}" VerticalAlignment="Bottom" IsHitTestVisible="False" />
+          </Grid>
+
+          <Grid x:Name="TitleDragRight" Grid.Column="3" Background="Transparent" PointerPressed="TitleBar_PointerPressed" />
+        </Grid>
+
+        <!-- Power Status Flush Cell -->
+        <Grid Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1,0,1,0" Padding="16,0"
+              Background="Transparent" PointerPressed="TitleBar_PointerPressed">
+          <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
+            <ctrl:LucideIcon x:Name="TopPowerIcon" Glyph="Plug" IconSize="14" Foreground="{ThemeResource AccentGreenBrush}" />
+            <TextBlock x:Name="TopPowerText" Text="电源已接通 · 100%" FontSize="12" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Grid>
+
+        <!-- Custom In-App Windows Caption Buttons (Minimize / Maximize-Restore / Close) -->
+        <Grid Grid.Column="3">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+          </Grid.ColumnDefinitions>
+
+          <Button x:Name="WinMinBtn" Grid.Column="0" Click="WinMinBtn_Click" Style="{StaticResource FlushCellButtonStyle}"
+                  HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTipService.ToolTip="最小化">
+            <ctrl:LucideIcon x:Name="WinMinIco" Glyph="Minus" IconSize="13.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+          </Button>
+
+          <Button x:Name="WinMaxBtn" Grid.Column="1" Click="WinMaxBtn_Click" Style="{StaticResource FlushCellButtonStyle}"
+                  HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTipService.ToolTip="最大化">
+            <ctrl:LucideIcon x:Name="WinMaxIco" Glyph="Maximize" IconSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+          </Button>
+
+          <Button x:Name="WinCloseBtn" Grid.Column="2" Click="WinCloseBtn_Click" Style="{StaticResource CloseCaptionButtonStyle}"
+                  PointerEntered="WinCloseBtn_PointerEntered" PointerExited="WinCloseBtn_PointerExited"
+                  ToolTipService.ToolTip="关闭">
+            <ctrl:LucideIcon x:Name="WinCloseIco" Glyph="Close" IconSize="13.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+          </Button>
+        </Grid>
+      </Grid>
+
+      <!-- 2. Workspace: Fixed 212px Collapsible Flat Sidebar + Edge-to-Edge Zero-Card Stage -->
+      <Grid Grid.Row="1">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition x:Name="NavRailColumn" Width="212" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Left Architectural Sidebar -->
+        <Grid Grid.Column="0" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="44" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="40" />
+          </Grid.RowDefinitions>
+
+          <!-- Rail Header -->
+          <Grid Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="14,0">
+            <Button x:Name="CollapseRailBtn" Click="ToggleRail_Click" Style="{StaticResource FlatLinkButtonStyle}" Width="28" Height="28" Padding="0" HorizontalAlignment="Left" ToolTipService.ToolTip="收起或展开导航">
+              <ctrl:LucideIcon Glyph="Menu" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+            </Button>
+            <TextBlock x:Name="RailSectionTitle" Text="功能导航" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+          </Grid>
+
+          <!-- Nav List with 2.5px Spring Vertical Active Bar -->
+          <Grid Grid.Row="1">
+            <Border x:Name="NavActiveBar" Width="2.5" Height="44" Background="{ThemeResource AccentTealBrush}"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Canvas.ZIndex="2" />
+
+            <StackPanel Spacing="0">
+              <Button x:Name="NavBtn_overview" Tag="overview" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_overview" Glyph="Grid" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+                  <TextBlock x:Name="NavLbl_overview" Grid.Column="1" Text="首页总览" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <Rectangle Height="1" Fill="{ThemeResource HairlineBrush}" />
+
+              <Button x:Name="NavBtn_general" Tag="general" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_general" Glyph="Sliders" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_general" Grid.Column="1" Text="常规与显卡" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_general" Grid.Column="2" Text="混合" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <Button x:Name="NavBtn_performance" Tag="performance" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_performance" Glyph="Gauge" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_performance" Grid.Column="1" Text="性能与散热" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_performance" Grid.Column="2" Text="均衡" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <!-- NEW Module (#8): App Profile Binding -->
+              <Button x:Name="NavBtn_bindings" Tag="bindings" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_bindings" Glyph="Layers" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_bindings" Grid.Column="1" Text="应用绑定" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_bindings" Grid.Column="2" Text="0 条" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <Button x:Name="NavBtn_lighting" Tag="lighting" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_lighting" Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_lighting" Grid.Column="1" Text="键盘背光" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_lighting" Grid.Column="2" Text="开启" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <Button x:Name="NavBtn_battery" Tag="battery" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_battery" Glyph="Battery" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_battery" Grid.Column="1" Text="电池养护" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <!-- #3: Displays REAL current battery level % (not charge limit threshold) -->
+                  <TextBlock x:Name="NavMeta_battery" Grid.Column="2" Text="--%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <Button x:Name="NavBtn_display" Tag="display" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_display" Glyph="Monitor" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_display" Grid.Column="1" Text="显示与色彩" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_display" Grid.Column="2" Text="240Hz" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+
+              <Button x:Name="NavBtn_device" Tag="device" Click="NavButton_Click" Style="{StaticResource FlushCellButtonStyle}" Height="44" Padding="18,0,16,0">
+                <Grid ColumnSpacing="11">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon x:Name="NavIco_device" Glyph="Cpu" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock x:Name="NavLbl_device" Grid.Column="1" Text="我的设备" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- Online Status Footer -->
+          <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="16,10">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Grid Width="10" Height="10" VerticalAlignment="Center">
+                <Ellipse x:Name="LiveDotHalo" Width="8" Height="8" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+                <Ellipse x:Name="LiveDotCore" Width="7" Height="7" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Grid>
+              <StackPanel x:Name="RailFooterTextStack">
+                <TextBlock x:Name="RailStatusPrimary" Text="硬件控制正常运行" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                <TextBlock x:Name="RailStatusSub" Text="所有传感器实时在线" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" Margin="0,1,0,0" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+
+          <!-- Bottom-Left Quick Preferences: Boot AutoStart Switch + Close Button Behavior -->
+          <StackPanel x:Name="RailQuickPrefsPanel" Grid.Row="3" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+            <!-- Boot AutoStart Row (blocks OEM autostart simultaneously) -->
+            <Grid Height="36" Padding="14,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1"
+                  ToolTipService.ToolTip="开机自动启动托盘守护，同时阻止原厂控制台及后台进程自启">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="Power" IconSize="13" Foreground="{ThemeResource TextSecondaryBrush}" />
+                <TextBlock Text="开机自启" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+              <ctrl:FluidPillSwitch x:Name="RailAutoStartSwitch" Grid.Column="1" Toggled="RailAutoStartSwitch_Toggled" />
+            </Grid>
+
+            <!-- Close Button Behavior 3-Way Flush Selector -->
+            <StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="6" Padding="14,6,14,4">
+                <ctrl:LucideIcon Glyph="Close" IconSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <TextBlock Text="关闭按钮行为" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+              <Grid x:Name="RailCloseBehaviorGrid" Height="30" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button x:Name="BtnCloseAsk" Grid.Column="0" Tag="AskEveryTime" Click="RailCloseBehaviorBtn_Click"
+                        Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0"
+                        ToolTipService.ToolTip="每次点击右上角关闭按钮时弹出确认询问">
+                  <TextBlock x:Name="LblCloseAsk" Text="询问" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <Button x:Name="BtnCloseTray" Grid.Column="1" Tag="MinimizeToTray" Click="RailCloseBehaviorBtn_Click"
+                        Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0"
+                        ToolTipService.ToolTip="关闭主界面并最小化到系统托盘后台守护">
+                  <TextBlock x:Name="LblCloseTray" Text="托盘" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <Button x:Name="BtnCloseExit" Grid.Column="2" Tag="ExitCompletely" Click="RailCloseBehaviorBtn_Click"
+                        Style="{StaticResource FlushCellButtonStyle}"
+                        ToolTipService.ToolTip="直接彻底退出主界面与后台托盘助手">
+                  <TextBlock x:Name="LblCloseExit" Text="退出" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <Border x:Name="CloseBehaviorRailBar" Grid.ColumnSpan="3" Height="2" Background="{ThemeResource AccentTealBrush}"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Canvas.ZIndex="3" />
+              </Grid>
+            </StackPanel>
+          </StackPanel>
+
+          <!-- #9: Bottom-Left 3-Way Theme Switcher (Day | Dark | Auto Follow System) -->
+          <Grid x:Name="ThemeSwitchGrid" Grid.Row="4" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition x:Name="ThemeDayCol" Width="*" />
+              <ColumnDefinition x:Name="ThemeDarkCol" Width="*" />
+              <ColumnDefinition x:Name="ThemeAutoCol" Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Button x:Name="BtnDayMode" Grid.Column="0" Click="BtnDayMode_Click" Style="{StaticResource FlushCellButtonStyle}"
+                    BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" ToolTipService.ToolTip="日间模式">
+              <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <ctrl:LucideIcon x:Name="DayModeIcon" Glyph="Sun" IconSize="13.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                <TextBlock x:Name="DayModeLabel" Text="日间" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Button x:Name="BtnDarkMode" Grid.Column="1" Click="BtnDarkMode_Click" Style="{StaticResource FlushCellButtonStyle}"
+                    BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" ToolTipService.ToolTip="暗黑模式">
+              <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <ctrl:LucideIcon x:Name="DarkModeIcon" Glyph="Moon" IconSize="13.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                <TextBlock x:Name="DarkModeLabel" Text="暗黑" FontSize="11.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Button x:Name="BtnAutoMode" Grid.Column="2" Click="BtnAutoMode_Click" Style="{StaticResource FlushCellButtonStyle}"
+                    ToolTipService.ToolTip="跟随 Windows 系统外观">
+              <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <ctrl:LucideIcon x:Name="AutoModeIcon" Glyph="AutoTheme" IconSize="13.5" Foreground="{ThemeResource AccentTealBrush}" />
+                <TextBlock x:Name="AutoModeLabel" Text="自动" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Border x:Name="ThemeRailBar" Grid.ColumnSpan="3" Height="2" Background="{ThemeResource AccentTealBrush}"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Canvas.ZIndex="3" />
+          </Grid>
+        </Grid>
+
+        <!-- Main Full-Bleed Zero-Card Stage -->
+        <ContentPresenter x:Name="PageContentHost" Grid.Column="1"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+      </Grid>
+
+      <!-- 3. Bottom-Center Crisp Flat Toast -->
+      <Border x:Name="FlatToastBar" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False"
+              HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
+              Padding="16,10" Background="{ThemeResource SurfaceChromeBrush}"
+              BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <ctrl:LucideIcon x:Name="ToastIcon" Glyph="Check" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+          <StackPanel Spacing="1">
+            <TextBlock x:Name="ToastTitleText" Text="已切换" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock x:Name="ToastSubText" Text="设置已实时生效" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- 4. Ctrl+K Command Search Modal -->
+      <Grid x:Name="CommandPaletteBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}" Tapped="CommandPaletteBackdrop_Tapped">
+        <Border x:Name="CommandPalettePanel" Width="500" MaxHeight="440" VerticalAlignment="Top" Margin="0,84,0,0"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1"
+                Tapped="StopPropagation_Tapped">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="44" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBox x:Name="CommandSearchBox" Grid.Row="0" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource HairlineBrush}"
+                     CornerRadius="0" Padding="16,10" FontSize="13" Background="Transparent"
+                     PlaceholderText="输入关键词快速跳转，如：狂暴、应用绑定、风扇、独显直连、电池..."
+                     TextChanged="CommandSearchBox_TextChanged" KeyDown="CommandSearchBox_KeyDown" />
+            <ListView x:Name="CommandResultsList" Grid.Row="1" SelectionMode="Single" IsItemClickEnabled="True"
+                      ItemClick="CommandResultsList_ItemClick" Padding="0">
+              <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                  <Setter Property="Padding" Value="0" />
+                  <Setter Property="MinHeight" Value="48" />
+                </Style>
+              </ListView.ItemContainerStyle>
+              <ListView.ItemTemplate>
+                <DataTemplate>
+                  <Grid Padding="16,10" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ctrl:LucideIcon Grid.Column="0" Glyph="{Binding Icon}" IconSize="15" Foreground="{ThemeResource AccentTealBrush}" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                      <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                      <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Text="{Binding Category}" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  </Grid>
+                </DataTemplate>
+              </ListView.ItemTemplate>
+            </ListView>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 5. Graphics Output Mode Switch Confirmation Modal -->
+      <Grid x:Name="MuxConfirmBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}" Tapped="MuxCancel_Click">
+        <Border x:Name="MuxConfirmPanel" Width="430" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1"
+                Tapped="StopPropagation_Tapped">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="42" />
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="Monitor" IconSize="18" Foreground="{ThemeResource AccentAmberBrush}" />
+                <StackPanel Spacing="1">
+                  <TextBlock x:Name="MuxModalTitle" Text="切换至独显直连模式" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="更改显卡输出模式需要重新启动电脑" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </StackPanel>
+            </Grid>
+            <TextBlock x:Name="MuxModalBody" Grid.Row="1" Padding="20,16" FontSize="12.5" LineHeight="20"
+                       Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                       Text="确认切换后，系统将在下次开机时由独立显卡直接输出画面，游戏帧率更高、延迟更低。请先保存正在编辑的文档。" />
+            <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+              <Button Grid.Column="0" Click="MuxCancel_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+                <TextBlock Text="暂不切换" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button Grid.Column="1" Click="MuxConfirmOk_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      Background="{ThemeResource AccentTealWashBrush}">
+                <TextBlock Text="确认切换" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 6. Close Window Confirmation Modal (Q2 & Q10: Minimize to Tray Daemon vs Exit Completely) -->
+      <Grid x:Name="CloseConfirmBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}" Tapped="CloseConfirmCancel_Click">
+        <Border x:Name="CloseConfirmPanel" Width="460" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1"
+                Tapped="StopPropagation_Tapped">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="44" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="Power" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
+                <StackPanel Spacing="1">
+                  <TextBlock Text="关闭机械革命控制台" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="请选择关闭主界面后的运行方式" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </StackPanel>
+              <Button Click="CloseConfirmCancel_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
+              </Button>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Padding="20,16" Spacing="10">
+              <Button x:Name="CloseChoiceTrayBtn" Click="CloseToTray_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" Background="{ThemeResource AccentTealWashBrush}" Padding="16,12">
+                <StackPanel Spacing="3">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="最小化到系统托盘" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+                    <TextBlock Text="推荐" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <TextBlock Text="关闭主界面释放内存，同时由轻量托盘助手在后台持续守护应用自动切模式、系统通知与快捷键。"
+                             FontSize="12" LineHeight="18" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Button>
+
+              <Button x:Name="CloseChoiceExitBtn" Click="CloseExitAll_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1" Padding="16,12">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="彻底退出控制台" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="关闭主界面并一并停止后台托盘助手，应用自动切模式与键盘空闲熄灯将暂停生效。"
+                             FontSize="12" LineHeight="18" Foreground="{ThemeResource TextMutedBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+
+            <Grid Grid.Row="2" Padding="20,0,20,14">
+              <CheckBox x:Name="RememberCloseChoiceCheck" Content="记住我的选择，下次关闭不再询问（可在「我的设备」中修改）" FontSize="12" />
+            </Grid>
+
+            <Grid Grid.Row="3" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Button Click="CloseConfirmCancel_Click" Style="{StaticResource FlushCellButtonStyle}">
+                <TextBlock Text="取消，继续使用控制台" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 7. Startup OEM Console Conflict Modal (Q3 & Q11) -->
+      <Grid x:Name="OemConflictBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}">
+        <Border x:Name="OemConflictPanel" Width="480" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentAmberBrush}" BorderThickness="1">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="46" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="20" Foreground="{ThemeResource AccentAmberBrush}" />
+                <StackPanel Spacing="1">
+                  <TextBlock Text="检测到原厂控制中心正在运行" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="两个控制台同时运行会导致强冷弹窗重复、风扇与功耗指令冲突" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Padding="20,16" Spacing="10">
+              <TextBlock x:Name="OemConflictBody" FontSize="12.5" LineHeight="20" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                         Text="为确保稳定顺畅的硬件控制，建议彻底关闭原厂控制台服务与后台常驻进程并切换至本控制台。此操作仅停用服务与自启，绝不会卸载或删除原厂程序，随时可在「我的设备」中一键恢复。" />
+              <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="12,9">
+                <TextBlock x:Name="OemConflictDetailList" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                           Foreground="{ThemeResource AccentAmberBrush}" TextWrapping="Wrap" Text="正在运行：GCUBridge / GCUService" />
+              </Border>
+              <TextBlock x:Name="OemConflictBusyText" Visibility="Collapsed" FontSize="12" Foreground="{ThemeResource AccentTealBrush}"
+                         Text="正在请求管理员授权并安全接管硬件通道，请稍候..." />
+            </StackPanel>
+
+            <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="1.25*" /></Grid.ColumnDefinitions>
+              <Button x:Name="OemKeepOriginalBtn" Grid.Column="0" Click="OemKeepOriginal_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+                <TextBlock Text="保留原厂并退出" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button x:Name="OemTakeoverBtn" Grid.Column="1" Click="OemTakeoverStart_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      Background="{ThemeResource AccentTealWashBrush}">
+                <TextBlock x:Name="OemTakeoverBtnText" Text="关闭原厂控制台并启动" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 8. Invisible 8-Direction Custom Resize Grips for Frameless Window (Hidden when Maximized) -->
+      <Grid x:Name="ResizeGripsOverlay" Grid.RowSpan="2" Canvas.ZIndex="99">
+        <Border x:Name="GripTop"    Tag="T"  Height="5" VerticalAlignment="Top"    Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripBottom" Tag="B"  Height="5" VerticalAlignment="Bottom" Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripLeft"   Tag="L"  Width="5"  HorizontalAlignment="Left"  Margin="0,8" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripRight"  Tag="R"  Width="5"  HorizontalAlignment="Right" Margin="0,8" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripTL"     Tag="TL" Width="9" Height="9" HorizontalAlignment="Left"  VerticalAlignment="Top"    Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripTR"     Tag="TR" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Top"    Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripBL"     Tag="BL" Width="9" Height="9" HorizontalAlignment="Left"  VerticalAlignment="Bottom" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripBR"     Tag="BR" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+      </Grid>
+    </Grid>
+  </Border>
+</Window>

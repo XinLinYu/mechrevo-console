@@ -1,0 +1,34 @@
+# Build outputs & IDE files
+bin/
+obj/
+out/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+
+# Native C++ build artifacts
+*.pdb
+*.obj
+*.tlog
+*.ilk
+*.exp
+*.lib
+x64/
+Debug/
+Release/
+
+# Local runtime state, logs & publish bundles
+logs/
+config/
+dist/
+app/
+build_v3/
+
+# Local-only research, early UI prototypes & machine-specific wrappers
+research/
+design-prototypes/
+docs/design/
+nuget.config
+Launch-Console.cmd
