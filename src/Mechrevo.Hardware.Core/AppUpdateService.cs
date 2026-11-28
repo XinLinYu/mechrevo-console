@@ -1,9 +1,12 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Mechrevo.Hardware.Core;
 
@@ -462,7 +465,7 @@ public sealed class GitHubReleaseUpdater : IDisposable
                             IsManualCheck = isManual,
                             StatusMessage = totalBytes > 0
                                 ? $"正在后台下载 {release.Version.ToDisplayString()} ({pct:0}%)..."
-                                : $"正在后台下载 {release.Version.ToDisplayString()} ({downloaded / 1048576.0:0.0} MB)..."
+                                : $"正在后台下载 {release.Version.ToDisplayString()} ({FormatMegabytes(downloaded)} MB)..."
                         });
                     }
                 }
@@ -676,6 +679,53 @@ public sealed class GitHubReleaseUpdater : IDisposable
                 return hash.ToLowerInvariant();
         }
         return null;
+    }
+
+    public static string FormatMegabytes(long bytes)
+    {
+        if (bytes <= 0) return "0.0";
+        return (bytes / 1048576.0).ToString("F1", CultureInfo.InvariantCulture);
+    }
+
+    public static string FormatReleaseNotesForDisplay(string? rawMarkdown)
+    {
+        if (string.IsNullOrWhiteSpace(rawMarkdown)) return "";
+
+        var sb = new StringBuilder();
+        bool inCodeFence = false;
+        var lines = rawMarkdown.Replace("\r\n", "\n").Split('\n');
+        foreach (string raw in lines)
+        {
+            string line = raw.TrimEnd();
+            if (line.TrimStart().StartsWith("```", StringComparison.Ordinal))
+            {
+                inCodeFence = !inCodeFence;
+                continue;
+            }
+            if (inCodeFence) continue;
+            if (line.Trim() is "---" or "***") continue;
+
+            // Skip raw SHA-256 heading line since updater already verifies SHA-256 automatically
+            if (line.Contains("安全校验（SHA-256）", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string cleaned = Regex.Replace(line, @"^\s*#{1,6}\s+", "");
+            cleaned = Regex.Replace(cleaned, @"\*\*([^*]+)\*\*", "$1");
+            cleaned = cleaned.Replace("`", "");
+            cleaned = Regex.Replace(cleaned, @"^\s*[-*]\s+", "• ");
+            cleaned = Regex.Replace(cleaned, @"\[([^\]]+)\]\([^)]+\)", "$1");
+
+            if (string.IsNullOrWhiteSpace(cleaned))
+            {
+                if (sb.Length > 0 && !sb.ToString().EndsWith("\n\n", StringComparison.Ordinal))
+                    sb.Append('\n');
+                continue;
+            }
+
+            sb.AppendLine(cleaned.Trim());
+        }
+
+        return sb.ToString().Trim();
     }
 
     public static bool IsValidSha256Hex(string? hex)

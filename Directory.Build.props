@@ -11,6 +11,7 @@
     <FileVersion>$(Version).0</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <SatelliteResourceLanguages>zh-Hans;en-US</SatelliteResourceLanguages>
     <Company>Mechrevo Console Open Rebuilt</Company>
     <Product>机械革命控制台 (WinUI 3 Flagship)</Product>
   </PropertyGroup>

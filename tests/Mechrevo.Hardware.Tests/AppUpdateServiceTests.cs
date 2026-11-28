@@ -264,6 +264,39 @@ public class AppUpdateServiceTests : IDisposable
         Assert.True(File.Exists(res.VerifiedInstallerPath));
     }
 
+    [Theory]
+    [InlineData(0, "0.0")]
+    [InlineData(1048576, "1.0")]
+    [InlineData(143526698, "136.9")]
+    [InlineData(138516890, "132.1")]
+    public void FormatMegabytes_FormatsExactOneDecimalPlace(long bytes, string expected)
+    {
+        Assert.Equal(expected, GitHubReleaseUpdater.FormatMegabytes(bytes));
+    }
+
+    [Fact]
+    public void FormatReleaseNotesForDisplay_StripsMarkdownNoiseAndShaFence()
+    {
+        string raw = """
+            ## 机械革命控制台 v1.0.2
+            - **推荐下载**：`MechrevoConsole-Setup-v1.0.2-x64.exe`
+            - **安全校验（SHA-256）**：
+            ```text
+            deadbeef  MechrevoConsole-Setup-v1.0.2-x64.exe
+            ```
+            ---
+            - 优化窗口贝塞尔动效
+            """;
+
+        string formatted = GitHubReleaseUpdater.FormatReleaseNotesForDisplay(raw);
+        Assert.DoesNotContain("##", formatted);
+        Assert.DoesNotContain("**", formatted);
+        Assert.DoesNotContain("`", formatted);
+        Assert.DoesNotContain("deadbeef", formatted);
+        Assert.Contains("• 推荐下载：MechrevoConsole-Setup-v1.0.2-x64.exe", formatted);
+        Assert.Contains("• 优化窗口贝塞尔动效", formatted);
+    }
+
     private static string BuildReleaseJson(string tag, string exeName, long exeSize, bool includeSums)
     {
         var assets = new List<object>

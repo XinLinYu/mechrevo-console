@@ -1383,9 +1383,10 @@ public sealed partial class MainWindow : Window
         UpdateModalVersionMeta.Text = $"{snap.CurrentVersion.ToDisplayString()}  →  {rel.Version.ToDisplayString()}";
         UpdateModalHeaderIcon.Glyph = ready ? LucideGlyph.ArrowUpCircle : LucideGlyph.Download;
 
-        UpdateModalNotesText.Text = string.IsNullOrWhiteSpace(rel.ReleaseNotes)
+        string formattedNotes = GitHubReleaseUpdater.FormatReleaseNotesForDisplay(rel.ReleaseNotes);
+        UpdateModalNotesText.Text = string.IsNullOrWhiteSpace(formattedNotes)
             ? $"包含最新版本 {rel.Version.ToDisplayString()} 的功能更新与稳定性改进。"
-            : rel.ReleaseNotes;
+            : formattedNotes;
 
         if (_launchingUpdateInstaller)
         {
@@ -1400,7 +1401,9 @@ public sealed partial class MainWindow : Window
         switch (snap.Stage)
         {
             case UpdateStage.ReadyToInstall:
-                UpdateModalStatusText.Text = $"安装包 ({rel.InstallerAssetName}) 已通过 SHA-256 校验，随时可一键升级";
+                long readyBytes = snap.TotalBytes > 0 ? snap.TotalBytes : rel.InstallerSizeBytes;
+                string sizeNote = readyBytes > 0 ? $"（{GitHubReleaseUpdater.FormatMegabytes(readyBytes)} MB）" : "";
+                UpdateModalStatusText.Text = $"安装包{sizeNote}已通过 SHA-256 校验，随时可一键升级";
                 UpdateModalPercentText.Text = "已就绪";
                 UpdateModalProgressBar.IsIndeterminate = false;
                 UpdateModalProgressBar.Value = 100;
@@ -1418,8 +1421,8 @@ public sealed partial class MainWindow : Window
 
             case UpdateStage.Downloading:
                 UpdateModalStatusText.Text = snap.TotalBytes > 0
-                    ? $"正在后台下载安装包 ({snap.DownloadedBytes / 1048576.0:0.1} / {snap.TotalBytes / 1048576.0:0.1} MB)..."
-                    : $"正在后台下载安装包 ({snap.DownloadedBytes / 1048576.0:0.1} MB)...";
+                    ? $"正在后台下载安装包 ({GitHubReleaseUpdater.FormatMegabytes(snap.DownloadedBytes)} / {GitHubReleaseUpdater.FormatMegabytes(snap.TotalBytes)} MB)..."
+                    : $"正在后台下载安装包 ({GitHubReleaseUpdater.FormatMegabytes(snap.DownloadedBytes)} MB)...";
                 UpdateModalPercentText.Text = $"{snap.DownloadProgressPercent:0}%";
                 UpdateModalProgressBar.IsIndeterminate = snap.TotalBytes <= 0;
                 UpdateModalProgressBar.Value = snap.DownloadProgressPercent;
