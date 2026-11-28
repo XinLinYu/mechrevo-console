@@ -312,4 +312,50 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <!-- 7. Compact Circular Titlebar Badge Button (Emerald Teal Harmony) -->
+  <Style x:Key="CompactCircleBadgeButtonStyle" TargetType="Button">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Background" Value="{ThemeResource AccentTealWashBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AccentTealBrush}" />
+    <Setter Property="BorderThickness" Value="1.15" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid Width="{TemplateBinding Width}" Height="{TemplateBinding Height}">
+            <Border x:Name="FillCircle"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    Background="{TemplateBinding Background}" />
+            <Border x:Name="RingCircle"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    Opacity="0.72" />
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Content="{TemplateBinding Content}" />
+            <VisualStateManager.VisualStateGroups>
+              <VisualStateGroup x:Name="CommonStates">
+                <VisualState x:Name="Normal" />
+                <VisualState x:Name="PointerOver">
+                  <VisualState.Setters>
+                    <Setter Target="FillCircle.Background" Value="{ThemeResource AccentTealWashStrongBrush}" />
+                    <Setter Target="RingCircle.Opacity" Value="0.95" />
+                  </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Pressed">
+                  <VisualState.Setters>
+                    <Setter Target="FillCircle.Background" Value="{ThemeResource AccentTealWashStrongBrush}" />
+                    <Setter Target="RingCircle.Opacity" Value="1.0" />
+                    <Setter Target="FillCircle.Opacity" Value="0.88" />
+                  </VisualState.Setters>
+                </VisualState>
+              </VisualStateGroup>
+            </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>

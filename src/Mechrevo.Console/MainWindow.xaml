@@ -34,29 +34,32 @@
               <TextBlock Text="机械革命控制台" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
 
-            <!-- Prominent Lucide Upgrade Badge (Shown on update detected / downloading / ready) -->
-            <Button x:Name="TitleUpgradeBtn" Visibility="Collapsed"
-                    Click="TitleUpgradeBtn_Click"
-                    Style="{StaticResource FlatActionButtonStyle}"
-                    Width="30" Height="26" Padding="0" CornerRadius="5"
-                    VerticalAlignment="Center"
-                    Background="{ThemeResource AccentAmberWashBrush}"
-                    BorderBrush="{ThemeResource AccentAmberBrush}" BorderThickness="1.2"
-                    ToolTipService.ToolTip="发现新版本，点击查看升级详情">
-              <Grid Width="28" Height="24">
-                <Ellipse x:Name="TitleUpgradeHalo" Width="11" Height="11"
-                         Fill="{ThemeResource AccentAmberBrush}"
-                         HorizontalAlignment="Center" VerticalAlignment="Center"
-                         IsHitTestVisible="False" />
-                <ctrl:LucideIcon x:Name="TitleUpgradeIcon" Glyph="ArrowUpCircle" IconSize="15.5" StrokeWeight="2.0"
-                                 Foreground="{ThemeResource AccentAmberBrush}"
+            <!-- Compact Emerald Teal Circular Lucide Upgrade Pill (Harmonious with Brand Logo) -->
+            <Grid x:Name="TitleUpgradeHost" Visibility="Collapsed" Width="22" Height="22" VerticalAlignment="Center">
+              <Ellipse x:Name="TitleUpgradeSonarRing" Width="20" Height="20"
+                       Fill="Transparent"
+                       Stroke="{ThemeResource AccentTealBrush}" StrokeThickness="1.15"
+                       Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       IsHitTestVisible="False" />
+              <Button x:Name="TitleUpgradeBtn"
+                      Click="TitleUpgradeBtn_Click"
+                      Style="{StaticResource CompactCircleBadgeButtonStyle}"
+                      Width="20" Height="20"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      ToolTipService.ToolTip="发现新版本，点击查看升级详情">
+                <ctrl:LucideIcon x:Name="TitleUpgradeIcon" Glyph="ArrowUp" IconSize="11.5" StrokeWeight="2.2"
+                                 Foreground="{ThemeResource AccentTealBrush}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
-                <Ellipse x:Name="TitleUpgradeDot" Width="6" Height="6"
-                         Fill="{ThemeResource AccentRoseBrush}"
-                         HorizontalAlignment="Right" VerticalAlignment="Top"
-                         Margin="0,1.5,1.5,0" IsHitTestVisible="False" />
-              </Grid>
-            </Button>
+              </Button>
+              <Border x:Name="TitleUpgradeDotCutout" Width="7" Height="7" CornerRadius="3.5"
+                      Background="{ThemeResource SurfaceChromeBrush}"
+                      HorizontalAlignment="Right" VerticalAlignment="Top"
+                      Margin="0,-0.5,-0.5,0" IsHitTestVisible="False">
+                <Ellipse x:Name="TitleUpgradeDot" Width="4.2" Height="4.2"
+                         Fill="{ThemeResource AccentTealBrush}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
           </StackPanel>
         </Grid>
 
@@ -530,7 +533,7 @@
       <Grid x:Name="UpdateModalBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
             Background="{ThemeResource OverlayBackdropBrush}" Tapped="UpdateModalLater_Click">
         <Border x:Name="UpdateModalPanel" Width="490" VerticalAlignment="Center"
-                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentAmberBrush}" BorderThickness="1"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1"
                 Tapped="StopPropagation_Tapped">
           <Grid>
             <Grid.RowDefinitions>
@@ -541,10 +544,10 @@
 
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <ctrl:LucideIcon x:Name="UpdateModalHeaderIcon" Glyph="ArrowUpCircle" IconSize="20" Foreground="{ThemeResource AccentAmberBrush}" />
+                <ctrl:LucideIcon x:Name="UpdateModalHeaderIcon" Glyph="ArrowUpCircle" IconSize="20" Foreground="{ThemeResource AccentTealBrush}" />
                 <StackPanel Spacing="1">
                   <TextBlock x:Name="UpdateModalTitle" Text="发现新版本" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock x:Name="UpdateModalVersionMeta" Text="v1.0.0 → v1.0.1" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentAmberBrush}" />
+                  <TextBlock x:Name="UpdateModalVersionMeta" Text="v1.0.0 → v1.0.1" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentTealBrush}" />
                 </StackPanel>
               </StackPanel>
               <Button Click="UpdateModalLater_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -564,7 +567,7 @@
                     <TextBlock x:Name="UpdateModalStatusText" Grid.Column="0" Text="安装包已通过 SHA-256 完整性校验，点击下方按钮立即升级" FontSize="12" Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap" />
                     <TextBlock x:Name="UpdateModalPercentText" Grid.Column="1" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" />
                   </Grid>
-                  <ProgressBar x:Name="UpdateModalProgressBar" Minimum="0" Maximum="100" Value="100" Height="4" Foreground="{ThemeResource AccentAmberBrush}" />
+                  <ProgressBar x:Name="UpdateModalProgressBar" Minimum="0" Maximum="100" Value="100" Height="4" Foreground="{ThemeResource AccentTealBrush}" />
                 </StackPanel>
               </Border>
 
@@ -600,8 +603,8 @@
                 <TextBlock Text="稍后再说" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Button>
               <Button x:Name="UpdateInstallNowBtn" Grid.Column="1" Click="UpdateInstallNow_Click" Style="{StaticResource FlushCellButtonStyle}"
-                      Background="{ThemeResource AccentAmberWashBrush}">
-                <TextBlock x:Name="UpdateInstallNowText" Text="立即安装升级" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentAmberBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                      Background="{ThemeResource AccentTealWashBrush}">
+                <TextBlock x:Name="UpdateInstallNowText" Text="立即安装升级" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Button>
             </Grid>
           </Grid>

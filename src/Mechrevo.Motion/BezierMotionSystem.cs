@@ -59,6 +59,58 @@ public static class BezierMotionSystem
     }
 
     /// <summary>
+    /// Exact CSS / DirectComposition cubic-bezier(x1, y1, x2, y2) solver (Newton-Raphson + bisection fallback)
+    /// used to drive VSync-locked Win32 window bounds transitions along identical Bezier curves.
+    /// </summary>
+    public static double EvaluateCubicBezier(double progress, double x1, double y1, double x2, double y2)
+    {
+        if (progress <= 0.0) return 0.0;
+        if (progress >= 1.0) return 1.0;
+
+        static double Sample(double a, double b, double u)
+            => ((1.0 - 3.0 * b + 3.0 * a) * u + (3.0 * b - 6.0 * a)) * u * u + 3.0 * a * u;
+
+        static double SampleSlope(double a, double b, double u)
+            => (3.0 * (1.0 - 3.0 * b + 3.0 * a) * u + 2.0 * (3.0 * b - 6.0 * a)) * u + 3.0 * a;
+
+        double u = progress;
+        for (int i = 0; i < 6; i++)
+        {
+            double x = Sample(x1, x2, u) - progress;
+            if (Math.Abs(x) < 1e-6) break;
+            double dx = SampleSlope(x1, x2, u);
+            if (Math.Abs(dx) < 1e-6) break;
+            u -= x / dx;
+            if (u < 0.0 || u > 1.0) break;
+        }
+
+        if (u < 0.0 || u > 1.0 || Math.Abs(Sample(x1, x2, u) - progress) >= 1e-5)
+        {
+            double lo = 0.0, hi = 1.0;
+            u = progress;
+            for (int i = 0; i < 16; i++)
+            {
+                double x = Sample(x1, x2, u);
+                if (Math.Abs(x - progress) < 1e-6) break;
+                if (x < progress) lo = u; else hi = u;
+                u = 0.5 * (lo + hi);
+            }
+        }
+
+        return Sample(y1, y2, u);
+    }
+
+    public static double EvaluateTier(MotionTier tier, double progress) => tier switch
+    {
+        MotionTier.T1TactileMicro     => EvaluateCubicBezier(progress, 0.20, 0.00, 0.00, 1.00),
+        MotionTier.T2ExpressiveEnter  => EvaluateCubicBezier(progress, 0.05, 0.70, 0.10, 1.00),
+        MotionTier.T3CrispExit        => EvaluateCubicBezier(progress, 0.30, 0.00, 0.80, 0.15),
+        MotionTier.T4SpringDetent     => EvaluateCubicBezier(progress, 0.16, 1.08, 0.30, 1.00),
+        MotionTier.T5OrganicBreathing => EvaluateCubicBezier(progress, 0.45, 0.05, 0.55, 0.95),
+        _                             => EvaluateCubicBezier(progress, 0.20, 0.00, 0.00, 1.00)
+    };
+
+    /// <summary>
     /// Subtle M2 architectural page enter (8px vertical rise + fade, zero harsh scaling).
     /// </summary>
     public static void AnimatePageEnter(UIElement element, float fromOffsetY = 8f, float fromScale = 1f)
@@ -505,6 +557,364 @@ public static class BezierMotionSystem
 
         v.StartAnimation("Opacity", op);
         v.StartAnimation("Translation", tr);
+    }
+
+    /// <summary>
+    /// Crisp entrance for the compact Emerald Teal titlebar upgrade badge (M2 Expressive Enter).
+    /// </summary>
+    public static void AnimateUpdateBadgeEnter(FrameworkElement badge)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(badge);
+        ElementCompositionPreview.SetIsTranslationEnabled(badge, true);
+        float cx = (float)(badge.ActualWidth > 0 ? badge.ActualWidth / 2.0 : 11.0);
+        float cy = (float)(badge.ActualHeight > 0 ? badge.ActualHeight / 2.0 : 11.0);
+        v.CenterPoint = new Vector3(cx, cy, 0f);
+
+        if (!AnimationsEnabled)
+        {
+            v.Opacity = 1f;
+            v.Scale = Vector3.One;
+            v.Properties.InsertVector3("Translation", Vector3.Zero);
+            return;
+        }
+
+        var c = v.Compositor;
+        var dur = GetDuration(MotionTier.T2ExpressiveEnter, 260);
+        var ease = CreateEasing(c, MotionTier.T2ExpressiveEnter);
+
+        var op = c.CreateScalarKeyFrameAnimation();
+        op.InsertKeyFrame(0f, 0f);
+        op.InsertKeyFrame(1f, 1f, ease);
+        op.Duration = dur;
+
+        var tr = c.CreateVector3KeyFrameAnimation();
+        tr.InsertKeyFrame(0f, new Vector3(-6f, 0f, 0f));
+        tr.InsertKeyFrame(1f, Vector3.Zero, ease);
+        tr.Duration = dur;
+
+        var sc = c.CreateVector3KeyFrameAnimation();
+        sc.InsertKeyFrame(0f, new Vector3(0.76f, 0.76f, 1f));
+        sc.InsertKeyFrame(1f, Vector3.One, CreateEasing(c, MotionTier.T4SpringDetent));
+        sc.Duration = GetDuration(MotionTier.T4SpringDetent, 300);
+
+        v.StartAnimation("Opacity", op);
+        v.StartAnimation("Translation", tr);
+        v.StartAnimation("Scale", sc);
+    }
+
+    /// <summary>
+    /// Refined dual-layer Bezier choreography for the compact titlebar upgrade pill:
+    /// - Hollow 1px sonar ring gently expands along cubic-bezier(0.16, 1.0, 0.30, 1.0)
+    /// - Crisp Lucide arrow gently floats downward (downloading) or lifts subtly upward (ready)
+    /// </summary>
+    public static void StartUpdateBadgeAmbientMotion(FrameworkElement sonarRing, FrameworkElement arrowIcon, bool isDownloading)
+    {
+        void Apply()
+        {
+            var rv = ElementCompositionPreview.GetElementVisual(sonarRing);
+            var av = ElementCompositionPreview.GetElementVisual(arrowIcon);
+            ElementCompositionPreview.SetIsTranslationEnabled(arrowIcon, true);
+
+            rv.StopAnimation("Scale");
+            rv.StopAnimation("Opacity");
+            av.StopAnimation("Translation");
+
+            if (!AnimationsEnabled || BatteryPowerDisciplineActive)
+            {
+                rv.Opacity = 0f;
+                rv.Scale = Vector3.One;
+                av.Properties.InsertVector3("Translation", Vector3.Zero);
+                return;
+            }
+
+            float rcx = (float)(sonarRing.ActualWidth > 0 ? sonarRing.ActualWidth / 2.0 : 11.0);
+            float rcy = (float)(sonarRing.ActualHeight > 0 ? sonarRing.ActualHeight / 2.0 : 11.0);
+            rv.CenterPoint = new Vector3(rcx, rcy, 0f);
+
+            var c = rv.Compositor;
+            var ringEase = c.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.00f), new Vector2(0.30f, 1.00f));
+            var ringDur = TimeSpan.FromMilliseconds(isDownloading ? 2200 : 3200);
+
+            var rScale = c.CreateVector3KeyFrameAnimation();
+            rScale.InsertKeyFrame(0f, Vector3.One);
+            rScale.InsertKeyFrame(0.56f, new Vector3(1.46f, 1.46f, 1f), ringEase);
+            rScale.InsertKeyFrame(1f, new Vector3(1.46f, 1.46f, 1f));
+            rScale.Duration = ringDur;
+            rScale.IterationBehavior = AnimationIterationBehavior.Forever;
+
+            var rOp = c.CreateScalarKeyFrameAnimation();
+            rOp.InsertKeyFrame(0f, isDownloading ? 0.50f : 0.45f);
+            rOp.InsertKeyFrame(0.56f, 0f, ringEase);
+            rOp.InsertKeyFrame(1f, 0f);
+            rOp.Duration = ringDur;
+            rOp.IterationBehavior = AnimationIterationBehavior.Forever;
+
+            rv.StartAnimation("Scale", rScale);
+            rv.StartAnimation("Opacity", rOp);
+
+            var breathEase = CreateEasing(c, MotionTier.T5OrganicBreathing);
+            var arrowTr = c.CreateVector3KeyFrameAnimation();
+            if (isDownloading)
+            {
+                arrowTr.InsertKeyFrame(0f, new Vector3(0f, -1.3f, 0f));
+                arrowTr.InsertKeyFrame(0.50f, new Vector3(0f, 1.5f, 0f), breathEase);
+                arrowTr.InsertKeyFrame(1f, new Vector3(0f, -1.3f, 0f), breathEase);
+                arrowTr.Duration = TimeSpan.FromMilliseconds(1450);
+            }
+            else
+            {
+                arrowTr.InsertKeyFrame(0f, Vector3.Zero);
+                arrowTr.InsertKeyFrame(0.24f, new Vector3(0f, -1.7f, 0f), CreateEasing(c, MotionTier.T2ExpressiveEnter));
+                arrowTr.InsertKeyFrame(0.50f, Vector3.Zero, breathEase);
+                arrowTr.InsertKeyFrame(1f, Vector3.Zero);
+                arrowTr.Duration = TimeSpan.FromMilliseconds(3200);
+            }
+            arrowTr.IterationBehavior = AnimationIterationBehavior.Forever;
+            av.StartAnimation("Translation", arrowTr);
+        }
+
+        if (sonarRing.IsLoaded) Apply();
+        else sonarRing.Loaded += (_, _) => Apply();
+
+        sonarRing.SizeChanged += (_, _) =>
+        {
+            if (sonarRing.ActualWidth > 0 && sonarRing.ActualHeight > 0)
+            {
+                var rv = ElementCompositionPreview.GetElementVisual(sonarRing);
+                rv.CenterPoint = new Vector3((float)(sonarRing.ActualWidth / 2.0), (float)(sonarRing.ActualHeight / 2.0), 0f);
+            }
+        };
+    }
+
+    public static void StopUpdateBadgeAmbientMotion(FrameworkElement sonarRing, FrameworkElement arrowIcon)
+    {
+        var rv = ElementCompositionPreview.GetElementVisual(sonarRing);
+        var av = ElementCompositionPreview.GetElementVisual(arrowIcon);
+        rv.StopAnimation("Scale");
+        rv.StopAnimation("Opacity");
+        rv.Opacity = 0f;
+        rv.Scale = Vector3.One;
+        av.StopAnimation("Translation");
+        ElementCompositionPreview.SetIsTranslationEnabled(arrowIcon, true);
+        av.Properties.InsertVector3("Translation", Vector3.Zero);
+    }
+
+    /// <summary>
+    /// Unified Bezier micro-choreography for frameless window caption buttons (Minimize / Maximize-Restore / Close).
+    /// </summary>
+    public static void AttachWindowCaptionMotion(FrameworkElement button, FrameworkElement icon, string role)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(icon, true);
+
+        void SyncCenter()
+        {
+            var iv = ElementCompositionPreview.GetElementVisual(icon);
+            float cx = (float)(icon.ActualWidth > 0 ? icon.ActualWidth / 2.0 : 6.75);
+            float cy = (float)(icon.ActualHeight > 0 ? icon.ActualHeight / 2.0 : 6.75);
+            iv.CenterPoint = new Vector3(cx, cy, 0f);
+        }
+
+        icon.Loaded += (_, _) => SyncCenter();
+        icon.SizeChanged += (_, _) => SyncCenter();
+
+        button.PointerEntered += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            SyncCenter();
+            var iv = ElementCompositionPreview.GetElementVisual(icon);
+            var c = iv.Compositor;
+
+            if (role == "min")
+            {
+                var tr = c.CreateVector3KeyFrameAnimation();
+                tr.InsertKeyFrame(1f, new Vector3(0f, 1.8f, 0f), CreateEasing(c, MotionTier.T1TactileMicro));
+                tr.Duration = GetDuration(MotionTier.T1TactileMicro, 150);
+                iv.StartAnimation("Translation", tr);
+            }
+            else if (role == "max")
+            {
+                var sc = c.CreateVector3KeyFrameAnimation();
+                sc.InsertKeyFrame(1f, new Vector3(1.10f, 1.10f, 1f), CreateEasing(c, MotionTier.T1TactileMicro));
+                sc.Duration = GetDuration(MotionTier.T1TactileMicro, 150);
+                iv.StartAnimation("Scale", sc);
+            }
+            else if (role == "close")
+            {
+                var rot = c.CreateScalarKeyFrameAnimation();
+                rot.InsertKeyFrame(1f, 90f, CreateEasing(c, MotionTier.T2ExpressiveEnter));
+                rot.Duration = GetDuration(MotionTier.T2ExpressiveEnter, 220);
+                iv.StartAnimation("RotationAngleInDegrees", rot);
+
+                var sc = c.CreateVector3KeyFrameAnimation();
+                sc.InsertKeyFrame(1f, new Vector3(1.08f, 1.08f, 1f), CreateEasing(c, MotionTier.T1TactileMicro));
+                sc.Duration = GetDuration(MotionTier.T1TactileMicro, 150);
+                iv.StartAnimation("Scale", sc);
+            }
+        };
+
+        button.PointerExited += (_, _) =>
+        {
+            SyncCenter();
+            var iv = ElementCompositionPreview.GetElementVisual(icon);
+            var c = iv.Compositor;
+            var ease = CreateEasing(c, MotionTier.T1TactileMicro);
+            var dur = GetDuration(MotionTier.T1TactileMicro, 160);
+
+            var tr = c.CreateVector3KeyFrameAnimation();
+            tr.InsertKeyFrame(1f, Vector3.Zero, ease);
+            tr.Duration = dur;
+            iv.StartAnimation("Translation", tr);
+
+            var sc = c.CreateVector3KeyFrameAnimation();
+            sc.InsertKeyFrame(1f, Vector3.One, ease);
+            sc.Duration = dur;
+            iv.StartAnimation("Scale", sc);
+
+            if (role == "close")
+            {
+                var rot = c.CreateScalarKeyFrameAnimation();
+                rot.InsertKeyFrame(1f, 0f, ease);
+                rot.Duration = dur;
+                iv.StartAnimation("RotationAngleInDegrees", rot);
+            }
+        };
+
+        button.PointerPressed += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            SyncCenter();
+            var iv = ElementCompositionPreview.GetElementVisual(icon);
+            var c = iv.Compositor;
+            var sc = c.CreateVector3KeyFrameAnimation();
+            sc.InsertKeyFrame(1f, new Vector3(0.86f, 0.86f, 1f), CreateEasing(c, MotionTier.T1TactileMicro));
+            sc.Duration = GetDuration(MotionTier.T1TactileMicro, 95);
+            iv.StartAnimation("Scale", sc);
+        };
+
+        button.PointerReleased += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            SyncCenter();
+            var iv = ElementCompositionPreview.GetElementVisual(icon);
+            var c = iv.Compositor;
+            var spring = c.CreateSpringVector3Animation();
+            spring.FinalValue = Vector3.One;
+            spring.DampingRatio = 0.74f;
+            spring.Period = TimeSpan.FromMilliseconds(38 * DurationMultiplier);
+            iv.StartAnimation("Scale", spring);
+        };
+    }
+
+    /// <summary>
+    /// Spring glyph morph pop when Maximize <-> Restore toggles.
+    /// </summary>
+    public static void AnimateCaptionGlyphSwap(FrameworkElement icon)
+    {
+        if (!AnimationsEnabled) return;
+        var iv = ElementCompositionPreview.GetElementVisual(icon);
+        float cx = (float)(icon.ActualWidth > 0 ? icon.ActualWidth / 2.0 : 6.25);
+        float cy = (float)(icon.ActualHeight > 0 ? icon.ActualHeight / 2.0 : 6.25);
+        iv.CenterPoint = new Vector3(cx, cy, 0f);
+
+        var c = iv.Compositor;
+        var sc = c.CreateVector3KeyFrameAnimation();
+        sc.InsertKeyFrame(0f, new Vector3(0.76f, 0.76f, 1f));
+        sc.InsertKeyFrame(0.45f, new Vector3(1.12f, 1.12f, 1f), CreateEasing(c, MotionTier.T1TactileMicro));
+        sc.InsertKeyFrame(1f, Vector3.One, CreateEasing(c, MotionTier.T4SpringDetent));
+        sc.Duration = GetDuration(MotionTier.T4SpringDetent, 240);
+        iv.StartAnimation("Scale", sc);
+    }
+
+    /// <summary>
+    /// Smooth M2 Expressive Enter on main shell when window launches or restores from taskbar minimize.
+    /// </summary>
+    public static void AnimateWindowContentEnter(FrameworkElement rootShell, float fromOffsetY = 14f, float fromScale = 0.978f)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(rootShell);
+        ElementCompositionPreview.SetIsTranslationEnabled(rootShell, true);
+        float cx = (float)(rootShell.ActualWidth > 0 ? rootShell.ActualWidth / 2.0 : 680.0);
+        float cy = (float)(rootShell.ActualHeight > 0 ? rootShell.ActualHeight / 2.0 : 420.0);
+        v.CenterPoint = new Vector3(cx, cy, 0f);
+
+        if (!AnimationsEnabled)
+        {
+            v.Opacity = 1f;
+            v.Scale = Vector3.One;
+            v.Properties.InsertVector3("Translation", Vector3.Zero);
+            return;
+        }
+
+        var c = v.Compositor;
+        var dur = GetDuration(MotionTier.T2ExpressiveEnter, 220);
+        var ease = CreateEasing(c, MotionTier.T2ExpressiveEnter);
+
+        var op = c.CreateScalarKeyFrameAnimation();
+        op.InsertKeyFrame(0f, 0f);
+        op.InsertKeyFrame(1f, 1f, ease);
+        op.Duration = dur;
+
+        var tr = c.CreateVector3KeyFrameAnimation();
+        tr.InsertKeyFrame(0f, new Vector3(0f, fromOffsetY, 0f));
+        tr.InsertKeyFrame(1f, Vector3.Zero, ease);
+        tr.Duration = dur;
+
+        var sc = c.CreateVector3KeyFrameAnimation();
+        sc.InsertKeyFrame(0f, new Vector3(fromScale, fromScale, 1f));
+        sc.InsertKeyFrame(1f, Vector3.One, ease);
+        sc.Duration = dur;
+
+        v.StartAnimation("Opacity", op);
+        v.StartAnimation("Translation", tr);
+        v.StartAnimation("Scale", sc);
+    }
+
+    /// <summary>
+    /// Crisp M3 accelerated convergence exit for window Minimize, Minimize-to-Tray, and Exit.
+    /// </summary>
+    public static void AnimateWindowContentExit(FrameworkElement rootShell, float targetScale = 0.955f, float targetOffsetX = 0f, float targetOffsetY = 20f, int durationMs = 155)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(rootShell);
+        ElementCompositionPreview.SetIsTranslationEnabled(rootShell, true);
+        float cx = (float)(rootShell.ActualWidth > 0 ? rootShell.ActualWidth / 2.0 : 680.0);
+        float cy = (float)(rootShell.ActualHeight > 0 ? rootShell.ActualHeight / 2.0 : 420.0);
+        v.CenterPoint = new Vector3(cx, cy, 0f);
+
+        if (!AnimationsEnabled) return;
+
+        var c = v.Compositor;
+        var dur = GetDuration(MotionTier.T3CrispExit, durationMs);
+        var ease = CreateEasing(c, MotionTier.T3CrispExit);
+
+        var op = c.CreateScalarKeyFrameAnimation();
+        op.InsertKeyFrame(1f, 0f, ease);
+        op.Duration = dur;
+
+        var tr = c.CreateVector3KeyFrameAnimation();
+        tr.InsertKeyFrame(1f, new Vector3(targetOffsetX, targetOffsetY, 0f), ease);
+        tr.Duration = dur;
+
+        var sc = c.CreateVector3KeyFrameAnimation();
+        sc.InsertKeyFrame(1f, new Vector3(targetScale, targetScale, 1f), ease);
+        sc.Duration = dur;
+
+        v.StartAnimation("Opacity", op);
+        v.StartAnimation("Translation", tr);
+        v.StartAnimation("Scale", sc);
+    }
+
+    /// <summary>
+    /// Resets shell transform immediately after SW_MINIMIZE so taskbar restore starts clean.
+    /// </summary>
+    public static void ResetWindowContentTransform(FrameworkElement rootShell)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(rootShell);
+        ElementCompositionPreview.SetIsTranslationEnabled(rootShell, true);
+        v.StopAnimation("Opacity");
+        v.StopAnimation("Translation");
+        v.StopAnimation("Scale");
+        v.Opacity = 1f;
+        v.Scale = Vector3.One;
+        v.Properties.InsertVector3("Translation", Vector3.Zero);
     }
 
     // Legacy compatibility shims

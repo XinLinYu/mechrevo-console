@@ -116,21 +116,21 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         CheckUpdateBtn.IsEnabled = true;
         if (snap.Stage == UpdateStage.ReadyToInstall && snap.Release is not null)
         {
-            var amber = ThemeBrushHelper.Get("AccentAmberBrush", light);
+            var teal = ThemeBrushHelper.Get("AccentTealBrush", light);
             CheckUpdateLabel.Text = $"升级至 {snap.Release.Version.ToDisplayString()}";
-            CheckUpdateIco.Glyph = LucideGlyph.ArrowUpCircle;
-            CheckUpdateIco.Foreground = amber;
-            CheckUpdateBtn.BorderBrush = amber;
+            CheckUpdateIco.Glyph = LucideGlyph.ArrowUp;
+            CheckUpdateIco.Foreground = teal;
+            CheckUpdateBtn.BorderBrush = teal;
         }
         else if (snap.HasActiveUpdate && snap.Release is not null)
         {
-            var amber = ThemeBrushHelper.Get("AccentAmberBrush", light);
+            var teal = ThemeBrushHelper.Get("AccentTealBrush", light);
             CheckUpdateLabel.Text = snap.Stage == UpdateStage.Downloading
                 ? $"下载中 {snap.DownloadProgressPercent:0}%"
                 : $"发现 {snap.Release.Version.ToDisplayString()}";
-            CheckUpdateIco.Glyph = LucideGlyph.Download;
-            CheckUpdateIco.Foreground = amber;
-            CheckUpdateBtn.BorderBrush = amber;
+            CheckUpdateIco.Glyph = LucideGlyph.ArrowDown;
+            CheckUpdateIco.Foreground = teal;
+            CheckUpdateBtn.BorderBrush = teal;
         }
         else
         {

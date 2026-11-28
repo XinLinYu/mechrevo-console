@@ -37,6 +37,13 @@ public sealed partial class MainWindow : Window
     private bool _railCollapsed;
     private bool _isCustomMaximized;
     private RectInt32 _restoreBounds;
+    private RectInt32 _preMinimizeBounds;
+    private CancellationTokenSource? _windowBoundsAnimCts;
+    private bool _isMinimizedTransitionActive;
+    private bool _isMinimizedHidden;
+    private bool _isClosingTransitionActive;
+    private bool _hasPlayedStartupEnter;
+    private int _badgeAmbientMode; // 0=none, 1=downloading, 2=ready
     private bool _allowRealClose;
     private bool _borderStripVerifiedOnActivate;
     private bool _suppressRailAutoStart;
@@ -100,9 +107,18 @@ public sealed partial class MainWindow : Window
         // Attach signature micro-interactions
         BezierMotionSystem.AttachUnderlineExpand(CommandSearchButton, SearchHoverUnderline);
         BezierMotionSystem.AttachFlatButtonMotion(CollapseRailBtn);
-        BezierMotionSystem.AttachFlatButtonMotion(TitleUpgradeBtn, TitleUpgradeIcon, hoverNudgeX: 0f, hoverNudgeY: -1.5f);
+        BezierMotionSystem.AttachFlatButtonMotion(TitleUpgradeBtn, pressScale: 0.90f);
+        BezierMotionSystem.AttachWindowCaptionMotion(WinMinBtn, WinMinIco, "min");
+        BezierMotionSystem.AttachWindowCaptionMotion(WinMaxBtn, WinMaxIco, "max");
+        BezierMotionSystem.AttachWindowCaptionMotion(WinCloseBtn, WinCloseIco, "close");
         BezierMotionSystem.StartBreathingPulse(LiveDotHalo);
-        BezierMotionSystem.StartBreathingPulse(TitleUpgradeHalo);
+
+        RootShell.Loaded += (_, _) =>
+        {
+            if (_hasPlayedStartupEnter) return;
+            _hasPlayedStartupEnter = true;
+            BezierMotionSystem.AnimateWindowContentEnter(RootShell, fromOffsetY: 10f, fromScale: 0.985f);
+        };
 
         ThemeSwitchGrid.SizeChanged += (_, _) => UpdateThemeSwitcherVisuals(animate: false);
 
@@ -137,6 +153,9 @@ public sealed partial class MainWindow : Window
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     private static readonly UIntPtr SubclassId = new(0x4D435256);
+    private const uint WM_SIZE = 0x0005;
+    private const int SIZE_RESTORED = 0;
+    private const int SIZE_MINIMIZED = 1;
     private const uint WM_STYLECHANGING = 0x007C;
     private const uint WM_NCCALCSIZE = 0x0083;
     private const uint WM_NCPAINT = 0x0085;
@@ -218,6 +237,29 @@ public sealed partial class MainWindow : Window
     {
         switch (uMsg)
         {
+            case WM_SIZE:
+                int sizeType = unchecked((int)wParam.ToInt64());
+                if (sizeType == SIZE_MINIMIZED)
+                {
+                    _isMinimizedHidden = true;
+                }
+                else if (sizeType == SIZE_RESTORED && _isMinimizedHidden)
+                {
+                    _isMinimizedHidden = false;
+                    var targetRestore = _preMinimizeBounds;
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        BezierMotionSystem.ResetWindowContentTransform(RootShell);
+                        BezierMotionSystem.AnimateWindowContentEnter(RootShell, fromOffsetY: 16f, fromScale: 0.968f);
+                        if (targetRestore.Width > 0 && targetRestore.Height > 0)
+                        {
+                            var cur = new RectInt32(_appWindow.Position.X, _appWindow.Position.Y, _appWindow.Size.Width, _appWindow.Size.Height);
+                            _ = AnimateWindowBoundsAsync(cur, targetRestore, MotionTier.T2ExpressiveEnter, 190);
+                        }
+                    });
+                }
+                break;
+
             case WM_NCCALCSIZE:
                 // Returning 0 makes the client area fill 100% of WindowRect (Top=0, Left=0, Right=0, Bottom=0)
                 return IntPtr.Zero;
@@ -327,6 +369,7 @@ public sealed partial class MainWindow : Window
         _lastTitleClickPt = curPt;
 
         // If dragging while maximized, smoothly restore under cursor before moving
+        CancelWindowBoundsAnimation();
         if (_isCustomMaximized)
         {
             double fracX = Math.Clamp((curPt.X - _appWindow.Position.X) / (double)Math.Max(1, _appWindow.Size.Width), 0.15, 0.85);
@@ -380,21 +423,105 @@ public sealed partial class MainWindow : Window
         return false;
     }
 
+    private void CancelWindowBoundsAnimation()
+    {
+        if (_windowBoundsAnimCts is not null)
+        {
+            try { _windowBoundsAnimCts.Cancel(); } catch { }
+            _windowBoundsAnimCts.Dispose();
+            _windowBoundsAnimCts = null;
+        }
+    }
+
+    /// <summary>
+    /// Drives VSync-locked Win32 window position/size morphing along an exact Cubic-Bezier tier curve
+    /// (CompositionTarget.Rendering + Stopwatch), cancelling cleanly if interrupted by user drag or toggle.
+    /// </summary>
+    private Task<bool> AnimateWindowBoundsAsync(RectInt32 from, RectInt32 to, MotionTier tier, int durationMs)
+    {
+        CancelWindowBoundsAnimation();
+
+        if (!BezierMotionSystem.AnimationsEnabled || durationMs <= 0 || _hwnd == IntPtr.Zero)
+        {
+            _appWindow.MoveAndResize(to);
+            return Task.FromResult(true);
+        }
+
+        var cts = new CancellationTokenSource();
+        _windowBoundsAnimCts = cts;
+        var token = cts.Token;
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        double totalMs = Math.Max(40.0, durationMs * BezierMotionSystem.DurationMultiplier);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        EventHandler<object>? onFrame = null;
+        void Detach(bool completed)
+        {
+            if (onFrame is not null)
+            {
+                CompositionTarget.Rendering -= onFrame;
+                onFrame = null;
+            }
+            if (ReferenceEquals(_windowBoundsAnimCts, cts))
+            {
+                _windowBoundsAnimCts = null;
+            }
+            tcs.TrySetResult(completed);
+        }
+
+        token.Register(() => DispatcherQueue.TryEnqueue(() => Detach(false)));
+
+        onFrame = (_, _) =>
+        {
+            if (token.IsCancellationRequested || _hwnd == IntPtr.Zero)
+            {
+                Detach(false);
+                return;
+            }
+
+            double linear = Math.Clamp(sw.Elapsed.TotalMilliseconds / totalMs, 0.0, 1.0);
+            double eased = BezierMotionSystem.EvaluateTier(tier, linear);
+
+            int x = (int)Math.Round(from.X + (to.X - from.X) * eased);
+            int y = (int)Math.Round(from.Y + (to.Y - from.Y) * eased);
+            int w = Math.Max(200, (int)Math.Round(from.Width + (to.Width - from.Width) * eased));
+            int h = Math.Max(140, (int)Math.Round(from.Height + (to.Height - from.Height) * eased));
+
+            SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+
+            if (linear >= 1.0)
+            {
+                SetWindowPos(_hwnd, IntPtr.Zero, to.X, to.Y, to.Width, to.Height, SWP_NOZORDER | SWP_NOACTIVATE);
+                Detach(true);
+            }
+        };
+
+        CompositionTarget.Rendering += onFrame;
+        return tcs.Task;
+    }
+
     private void ToggleMaximizeRestore()
     {
         var area = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+        var current = new RectInt32(_appWindow.Position.X, _appWindow.Position.Y, _appWindow.Size.Width, _appWindow.Size.Height);
+
         if (!_isCustomMaximized)
         {
-            _restoreBounds = new RectInt32(_appWindow.Position.X, _appWindow.Position.Y, _appWindow.Size.Width, _appWindow.Size.Height);
-            _appWindow.MoveAndResize(area.WorkArea);
+            // Preserve valid non-maximized restore bounds even if user double-clicked mid-animation
+            if (_windowBoundsAnimCts is null)
+                _restoreBounds = current;
+
             _isCustomMaximized = true;
             ApplyMaximizedChromeVisuals(true);
+            BezierMotionSystem.AnimateCaptionGlyphSwap(WinMaxIco);
+            _ = AnimateWindowBoundsAsync(current, area.WorkArea, MotionTier.T2ExpressiveEnter, 220);
         }
         else
         {
-            _appWindow.MoveAndResize(_restoreBounds);
             _isCustomMaximized = false;
             ApplyMaximizedChromeVisuals(false);
+            BezierMotionSystem.AnimateCaptionGlyphSwap(WinMaxIco);
+            _ = AnimateWindowBoundsAsync(current, _restoreBounds, MotionTier.T2ExpressiveEnter, 200);
         }
     }
 
@@ -461,12 +588,42 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void WinMinBtn_Click(object sender, RoutedEventArgs e)
+    private async void WinMinBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_hwnd != IntPtr.Zero)
-            ShowWindow(_hwnd, SW_MINIMIZE);
-        else if (_appWindow.Presenter is OverlappedPresenter op)
-            op.Minimize();
+        if (_isMinimizedTransitionActive || _isClosingTransitionActive) return;
+        _isMinimizedTransitionActive = true;
+        try
+        {
+            CancelWindowBoundsAnimation();
+            var cur = new RectInt32(_appWindow.Position.X, _appWindow.Position.Y, _appWindow.Size.Width, _appWindow.Size.Height);
+            _preMinimizeBounds = cur;
+
+            if (BezierMotionSystem.AnimationsEnabled && _hwnd != IntPtr.Zero)
+            {
+                int shrinkW = Math.Max(420, (int)Math.Round(cur.Width * 0.94));
+                int shrinkH = Math.Max(280, (int)Math.Round(cur.Height * 0.94));
+                var minTarget = new RectInt32(
+                    cur.X + (cur.Width - shrinkW) / 2,
+                    cur.Y + (cur.Height - shrinkH) / 2 + 40,
+                    shrinkW,
+                    shrinkH);
+
+                BezierMotionSystem.AnimateWindowContentExit(RootShell, targetScale: 0.955f, targetOffsetX: 0f, targetOffsetY: 20f, durationMs: 155);
+                await AnimateWindowBoundsAsync(cur, minTarget, MotionTier.T3CrispExit, 155);
+            }
+
+            _isMinimizedHidden = true;
+            if (_hwnd != IntPtr.Zero)
+                ShowWindow(_hwnd, SW_MINIMIZE);
+            else if (_appWindow.Presenter is OverlappedPresenter op)
+                op.Minimize();
+
+            BezierMotionSystem.ResetWindowContentTransform(RootShell);
+        }
+        finally
+        {
+            _isMinimizedTransitionActive = false;
+        }
     }
 
     private void WinMaxBtn_Click(object sender, RoutedEventArgs e) => ToggleMaximizeRestore();
@@ -547,19 +704,55 @@ public sealed partial class MainWindow : Window
         ExecuteExitCompletely();
     }
 
-    private void ExecuteMinimizeToTrayDaemon()
+    private async void ExecuteMinimizeToTrayDaemon()
     {
-        // Hide window immediately for 0ms snappy feedback, then launch/verify TrayOsd and exit cleanly
+        if (_isClosingTransitionActive) return;
+        _isClosingTransitionActive = true;
+        await PlayWindowCloseExitAnimationAsync(towardTray: true);
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
         OemTakeoverManager.EnsureTrayOsdRunning();
         ShutdownProcessCleanly();
     }
 
-    private void ExecuteExitCompletely()
+    private async void ExecuteExitCompletely()
     {
+        if (_isClosingTransitionActive) return;
+        _isClosingTransitionActive = true;
+        await PlayWindowCloseExitAnimationAsync(towardTray: false);
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
         OemTakeoverManager.StopTrayOsd();
         ShutdownProcessCleanly();
+    }
+
+    private async Task PlayWindowCloseExitAnimationAsync(bool towardTray)
+    {
+        CancelWindowBoundsAnimation();
+        if (!BezierMotionSystem.AnimationsEnabled || _hwnd == IntPtr.Zero) return;
+
+        try
+        {
+            var cur = new RectInt32(_appWindow.Position.X, _appWindow.Position.Y, _appWindow.Size.Width, _appWindow.Size.Height);
+            double ratio = towardTray ? 0.945 : 0.96;
+            int nextW = Math.Max(420, (int)Math.Round(cur.Width * ratio));
+            int nextH = Math.Max(280, (int)Math.Round(cur.Height * ratio));
+            int dx = towardTray ? 34 : 0;
+            int dy = towardTray ? 28 : 10;
+
+            var target = new RectInt32(
+                cur.X + (cur.Width - nextW) / 2 + dx,
+                cur.Y + (cur.Height - nextH) / 2 + dy,
+                nextW,
+                nextH);
+
+            BezierMotionSystem.AnimateWindowContentExit(
+                RootShell,
+                targetScale: 0.955f,
+                targetOffsetX: towardTray ? 18f : 0f,
+                targetOffsetY: towardTray ? 18f : 8f,
+                durationMs: 155);
+            await AnimateWindowBoundsAsync(cur, target, MotionTier.T3CrispExit, 155);
+        }
+        catch { }
     }
 
     private void ShutdownProcessCleanly()
@@ -609,7 +802,8 @@ public sealed partial class MainWindow : Window
 
             if (previewUpdateUi)
             {
-                ApplyPreviewUpdateState();
+                bool previewDownloading = cliArgs.Any(a => string.Equals(a, "--preview-downloading", StringComparison.OrdinalIgnoreCase));
+                ApplyPreviewUpdateState(previewDownloading);
             }
             else if (!skipUpdateCheck)
             {
@@ -1082,21 +1276,23 @@ public sealed partial class MainWindow : Window
 
     private UpdateStateSnapshot EffectiveUpdateState => _previewUpdateState ?? ViewModel.UpdateState;
 
-    private void ApplyPreviewUpdateState()
+    private void ApplyPreviewUpdateState(bool downloading = false)
     {
         _previewUpdateState = new UpdateStateSnapshot
         {
-            Stage = UpdateStage.ReadyToInstall,
+            Stage = downloading ? UpdateStage.Downloading : UpdateStage.ReadyToInstall,
             CurrentVersion = AppVersionInfo.CurrentSemVersion,
-            DownloadProgressPercent = 100,
-            StatusMessage = "新版本 v1.1.0 已下载就绪，点击即可升级",
+            DownloadProgressPercent = downloading ? 62 : 100,
+            DownloadedBytes = downloading ? 89_000_000 : 143_548_109,
+            TotalBytes = 143_548_109,
+            StatusMessage = downloading ? "正在后台下载 v1.1.0 (62%)..." : "新版本 v1.1.0 已下载就绪，点击即可升级",
             Release = new UpdateReleaseInfo
             {
                 TagName = "v1.1.0",
                 Version = new SemVersion(1, 1, 0),
                 Title = "机械革命控制台 v1.1.0",
                 InstallerAssetName = "MechrevoConsole-Setup-v1.1.0-x64.exe",
-                ReleaseNotes = "- 新增启动自动检查更新与后台预下载校验\n- 支持覆盖安装与条件式卸载重装安全提醒\n- 优化收起侧边栏视觉对齐与版本信息展示"
+                ReleaseNotes = "- 全新翡翠青极简圆形 Lucide 升级微标与柔和空心波纹动效\n- 窗口最大化、还原缩小、最小化与关闭全链路接入 GPU 贝塞尔动效\n- 支持覆盖安装与条件式卸载重装安全提醒"
             }
         };
         OnUpdateStateChanged(_previewUpdateState);
@@ -1112,23 +1308,43 @@ public sealed partial class MainWindow : Window
     private void UpdateUpgradeBadgeVisuals(UpdateStateSnapshot snap)
     {
         bool show = snap.HasActiveUpdate;
-        TitleUpgradeBtn.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!show) return;
+        bool wasHidden = TitleUpgradeHost.Visibility != Visibility.Visible;
+        TitleUpgradeHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show)
+        {
+            if (_badgeAmbientMode != 0)
+            {
+                _badgeAmbientMode = 0;
+                BezierMotionSystem.StopUpdateBadgeAmbientMotion(TitleUpgradeSonarRing, TitleUpgradeIcon);
+            }
+            return;
+        }
 
         bool light = ViewModel.IsLightTheme;
         bool ready = snap.Stage == UpdateStage.ReadyToInstall;
-        var amber = ThemeBrushHelper.Get("AccentAmberBrush", light);
-        var amberWash = ThemeBrushHelper.Get("AccentAmberWashBrush", light);
-        var rose = ThemeBrushHelper.Get("AccentRoseBrush", light);
         var teal = ThemeBrushHelper.Get("AccentTealBrush", light);
+        var tealWash = ThemeBrushHelper.Get("AccentTealWashBrush", light);
+        var tealWashStrong = ThemeBrushHelper.Get("AccentTealWashStrongBrush", light);
+        var chromeBg = ThemeBrushHelper.Get("SurfaceChromeBrush", light);
 
-        TitleUpgradeBtn.Background = amberWash;
-        TitleUpgradeBtn.BorderBrush = amber;
-        TitleUpgradeIcon.Foreground = amber;
-        TitleUpgradeHalo.Fill = amber;
-        TitleUpgradeDot.Fill = ready ? rose : teal;
-        TitleUpgradeIcon.Glyph = ready ? LucideGlyph.ArrowUpCircle : LucideGlyph.Download;
-        TitleUpgradeBtn.Opacity = ready ? 1.0 : 0.92;
+        TitleUpgradeBtn.Background = ready ? tealWashStrong : tealWash;
+        TitleUpgradeBtn.BorderBrush = teal;
+        TitleUpgradeIcon.Foreground = teal;
+        TitleUpgradeSonarRing.Stroke = teal;
+        TitleUpgradeDotCutout.Background = chromeBg;
+        TitleUpgradeDot.Fill = teal;
+        TitleUpgradeIcon.Glyph = ready ? LucideGlyph.ArrowUp : LucideGlyph.ArrowDown;
+        TitleUpgradeBtn.Opacity = 1.0;
+
+        if (wasHidden)
+            BezierMotionSystem.AnimateUpdateBadgeEnter(TitleUpgradeHost);
+
+        int desiredMode = ready ? 2 : 1;
+        if (_badgeAmbientMode != desiredMode)
+        {
+            _badgeAmbientMode = desiredMode;
+            BezierMotionSystem.StartUpdateBadgeAmbientMotion(TitleUpgradeSonarRing, TitleUpgradeIcon, isDownloading: !ready);
+        }
 
         string targetVer = snap.Release?.Version.ToDisplayString() ?? "";
         string tip = snap.Stage switch
@@ -1143,7 +1359,7 @@ public sealed partial class MainWindow : Window
 
     private void TitleUpgradeBtn_Click(object sender, RoutedEventArgs e)
     {
-        BezierMotionSystem.TriggerIconImpulse(TitleUpgradeIcon, impulseY: -2f, scalePeak: 1.15f);
+        BezierMotionSystem.TriggerIconImpulse(TitleUpgradeBtn, scalePeak: 1.12f);
         OpenUpdateModal();
     }
 
