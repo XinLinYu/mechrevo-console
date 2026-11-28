@@ -437,6 +437,15 @@ public static class BezierMotionSystem
 
         if (halo.IsLoaded) Start();
         else halo.Loaded += (_, _) => Start();
+
+        halo.SizeChanged += (_, _) =>
+        {
+            if (halo.ActualWidth > 0 && halo.ActualHeight > 0)
+            {
+                var v = ElementCompositionPreview.GetElementVisual(halo);
+                v.CenterPoint = new Vector3((float)(halo.ActualWidth / 2.0), (float)(halo.ActualHeight / 2.0), 0f);
+            }
+        };
     }
 
     /// <summary>

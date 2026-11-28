@@ -219,6 +219,51 @@ public class AppUpdateServiceTests : IDisposable
         Assert.Contains("SHA-256", res.ErrorMessage);
     }
 
+    [Fact]
+    public async Task CheckAndAutoDownload_AcceptsGitHubNativeAssetDigestWithoutSumsFile()
+    {
+        byte[] fakeExe = Encoding.UTF8.GetBytes("GITHUB-NATIVE-DIGEST-PAYLOAD-V1.5.0");
+        string expectedSha = Convert.ToHexString(SHA256.HashData(fakeExe)).ToLowerInvariant();
+        string installerName = "MechrevoConsole-Setup-v1.5.0-x64.exe";
+        string releaseJson = JsonSerializer.Serialize(new
+        {
+            tag_name = "v1.5.0",
+            name = "Mechrevo Console v1.5.0",
+            body = "Native digest verification test",
+            html_url = "https://github.com/XinLinYu/mechrevo-console/releases/tag/v1.5.0",
+            draft = false,
+            prerelease = false,
+            assets = new object[]
+            {
+                new
+                {
+                    name = installerName,
+                    size = fakeExe.Length,
+                    digest = $"sha256:{expectedSha}",
+                    browser_download_url = $"https://github.com/XinLinYu/mechrevo-console/releases/download/v1.5.0/{installerName}"
+                }
+            }
+        });
+
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url.EndsWith("/releases/latest"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(releaseJson, Encoding.UTF8, "application/json") };
+            if (url.EndsWith(installerName))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeExe) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler);
+        using var updater = new GitHubReleaseUpdater(http, new SemVersion(1, 0, 0), updatesDirectoryProvider: () => _tempDir);
+
+        var res = await updater.CheckAndAutoDownloadAsync();
+        Assert.Equal(UpdateStage.ReadyToInstall, res.Stage);
+        Assert.Equal(expectedSha, res.Release!.ExpectedSha256);
+        Assert.True(File.Exists(res.VerifiedInstallerPath));
+    }
+
     private static string BuildReleaseJson(string tag, string exeName, long exeSize, bool includeSums)
     {
         var assets = new List<object>

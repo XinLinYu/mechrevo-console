@@ -594,6 +594,7 @@ public sealed partial class MainWindow : Window
             var cliArgs = Environment.GetCommandLineArgs();
             bool skipOemPrompt = cliArgs.Any(a => string.Equals(a, "--skip-oem-check", StringComparison.OrdinalIgnoreCase));
             bool skipUpdateCheck = cliArgs.Any(a => string.Equals(a, "--no-update-check", StringComparison.OrdinalIgnoreCase));
+            bool previewUpdateUi = cliArgs.Any(a => string.Equals(a, "--preview-update-ui", StringComparison.OrdinalIgnoreCase));
             foreach (var a in cliArgs)
             {
                 if (a.StartsWith("--page=", StringComparison.OrdinalIgnoreCase))
@@ -606,7 +607,11 @@ public sealed partial class MainWindow : Window
                     ToggleMaximizeRestore();
             }
 
-            if (!skipUpdateCheck)
+            if (previewUpdateUi)
+            {
+                ApplyPreviewUpdateState();
+            }
+            else if (!skipUpdateCheck)
             {
                 _ = ViewModel.CheckForUpdatesAsync(isManual: false);
             }
@@ -816,7 +821,7 @@ public sealed partial class MainWindow : Window
 
         UpdateThemeSwitcherVisuals(animate);
         RailAutoStartSwitch.IsLightTheme = isLight;
-        UpdateUpgradeBadgeVisuals(ViewModel.UpdateState);
+        UpdateUpgradeBadgeVisuals(EffectiveUpdateState);
         UpdateNavHighlight(ViewModel.CurrentPageKey, animate: false);
         RefreshTelemetryHeader(ViewModel.State.Telemetry);
 
@@ -1073,6 +1078,29 @@ public sealed partial class MainWindow : Window
     #region Auto-Update Badge & Summary Modal
 
     private bool _launchingUpdateInstaller;
+    private UpdateStateSnapshot? _previewUpdateState;
+
+    private UpdateStateSnapshot EffectiveUpdateState => _previewUpdateState ?? ViewModel.UpdateState;
+
+    private void ApplyPreviewUpdateState()
+    {
+        _previewUpdateState = new UpdateStateSnapshot
+        {
+            Stage = UpdateStage.ReadyToInstall,
+            CurrentVersion = AppVersionInfo.CurrentSemVersion,
+            DownloadProgressPercent = 100,
+            StatusMessage = "新版本 v1.1.0 已下载就绪，点击即可升级",
+            Release = new UpdateReleaseInfo
+            {
+                TagName = "v1.1.0",
+                Version = new SemVersion(1, 1, 0),
+                Title = "机械革命控制台 v1.1.0",
+                InstallerAssetName = "MechrevoConsole-Setup-v1.1.0-x64.exe",
+                ReleaseNotes = "- 新增启动自动检查更新与后台预下载校验\n- 支持覆盖安装与条件式卸载重装安全提醒\n- 优化收起侧边栏视觉对齐与版本信息展示"
+            }
+        };
+        OnUpdateStateChanged(_previewUpdateState);
+    }
 
     private void OnUpdateStateChanged(UpdateStateSnapshot snap)
     {
@@ -1121,7 +1149,7 @@ public sealed partial class MainWindow : Window
 
     private void OpenUpdateModal()
     {
-        var snap = ViewModel.UpdateState;
+        var snap = EffectiveUpdateState;
         if (snap.Release is null) return;
 
         RefreshUpdateModalContent(snap);

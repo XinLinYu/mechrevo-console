@@ -122,6 +122,7 @@ var
   GWasServiceInstalled: Boolean;
   GWasServiceRunning: Boolean;
   GWasTrayRunning: Boolean;
+  GWasAutoStartEnabled: Boolean;
   GCleanLegacyService: Boolean;
   GDidReinstallCleanup: Boolean;
 
@@ -347,6 +348,7 @@ begin
   GDidReinstallCleanup := False;
 
   GWasTrayRunning := IsProcessRunning('Mechrevo.TrayOsd.exe');
+  GWasAutoStartEnabled := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MechrevoTrayOsd');
   GWasServiceInstalled := QueryExistingServiceImagePath(SvcPath);
   GWasServiceRunning := GWasServiceInstalled and IsServiceRunning('{#MyServiceName}');
 
@@ -479,6 +481,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   PsScript: String;
   Args: String;
+  RegAutoStartFlag: String;
   Rc: Integer;
 begin
   if CurStep = ssPostInstall then
@@ -489,9 +492,15 @@ begin
       PsScript := ExpandConstant('{app}\tools\Install-Takeover.ps1');
       if FileExists(PsScript) then
       begin
+        // Preserve existing autostart preference during upgrades; enable by default on fresh takeover install
+        if (GExistingInstalled or GWasServiceInstalled) and (not GWasAutoStartEnabled) then
+          RegAutoStartFlag := '0'
+        else
+          RegAutoStartFlag := '1';
+
         // LaunchTrayNow=0 here because TrayOsd is launched via [Run] with runasoriginaluser (non-elevated Session 1)
         Args := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + PsScript +
-                '" -PauseOriginalGcuBridge 1 -DisableLegacyStartupTask 1 -RegisterTrayAutoStart 1 -LaunchTrayNow 0';
+                '" -PauseOriginalGcuBridge 1 -DisableLegacyStartupTask 1 -RegisterTrayAutoStart ' + RegAutoStartFlag + ' -LaunchTrayNow 0';
         Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc);
       end;
     end;
