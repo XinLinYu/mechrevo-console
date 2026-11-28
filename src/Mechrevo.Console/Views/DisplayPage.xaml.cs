@@ -14,6 +14,7 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
 {
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
+    private readonly CoalescedHardwareCommitter _sliderCommitter;
     private bool _suppress = true;
     private bool _hasShown;
 
@@ -22,6 +23,12 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
         _vm = vm;
         _navigate = navigate;
         InitializeComponent();
+
+        _sliderCommitter = new CoalescedHardwareCommitter(
+            DispatcherQueue,
+            CommitDisplaySlidersAsync,
+            onSyncVisualChanged: SetDisplaySyncBusy,
+            debounceMs: 140);
 
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(ResetColorBtn);
@@ -34,6 +41,20 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
                 BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandBanner, PresetStrip, BandBottom });
             _hasShown = true;
         };
+    }
+
+    private void SetDisplaySyncBusy(bool busy)
+    {
+        if (busy)
+        {
+            DisplaySyncBadge.Visibility = Visibility.Visible;
+            BezierMotionSystem.StartSpinnerRotation(DisplaySyncSpin);
+        }
+        else
+        {
+            BezierMotionSystem.StopSpinnerRotation(DisplaySyncSpin);
+            DisplaySyncBadge.Visibility = Visibility.Collapsed;
+        }
     }
 
     public void RefreshFromState(ConsoleFullState st)
@@ -74,21 +95,24 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             FlushStripHelper.StyleFlushSegment(b, l, null, d.Preset == m && !d.FactoryCalibrationActive, light);
         UpdatePresetRail(animate: _hasShown);
 
-        KelvinSlider.Value = Math.Clamp(d.ColorTempKelvin, 4000, 9500);
-        KelvinText.Text = $"{d.ColorTempKelvin} K";
-        VibranceSlider.Value = Math.Clamp(d.Vibrance, 0.6, 1.6);
-        VibranceText.Text = $"{(int)Math.Round(d.Vibrance * 100)}%";
-        ContrastSlider.Value = Math.Clamp(d.Contrast, 0.7, 1.4);
-        ContrastText.Text = $"{(int)Math.Round(d.Contrast * 100)}%";
-        GammaSlider.Value = Math.Clamp(d.Gamma, 0.7, 1.5);
-        GammaText.Text = $"{d.Gamma:0.00}";
+        if (!_sliderCommitter.IsEditingOrSyncing)
+        {
+            KelvinSlider.Value = Math.Clamp(d.ColorTempKelvin, 4000, 9500);
+            KelvinText.Text = $"{d.ColorTempKelvin} K";
+            VibranceSlider.Value = Math.Clamp(d.Vibrance, 0.6, 1.6);
+            VibranceText.Text = $"{(int)Math.Round(d.Vibrance * 100)}%";
+            ContrastSlider.Value = Math.Clamp(d.Contrast, 0.7, 1.4);
+            ContrastText.Text = $"{(int)Math.Round(d.Contrast * 100)}%";
+            GammaSlider.Value = Math.Clamp(d.Gamma, 0.7, 1.5);
+            GammaText.Text = $"{d.Gamma:0.00}";
 
-        RedGainSlider.Value = Math.Clamp(d.RedGain, 70, 180);
-        RedGainText.Text = $"{(int)Math.Round(d.RedGain / 1.28)}%";
-        GreenGainSlider.Value = Math.Clamp(d.GreenGain, 70, 180);
-        GreenGainText.Text = $"{(int)Math.Round(d.GreenGain / 1.28)}%";
-        BlueGainSlider.Value = Math.Clamp(d.BlueGain, 70, 180);
-        BlueGainText.Text = $"{(int)Math.Round(d.BlueGain / 1.28)}%";
+            RedGainSlider.Value = Math.Clamp(d.RedGain, 70, 180);
+            RedGainText.Text = $"{(int)Math.Round(d.RedGain / 1.28)}%";
+            GreenGainSlider.Value = Math.Clamp(d.GreenGain, 70, 180);
+            GreenGainText.Text = $"{(int)Math.Round(d.GreenGain / 1.28)}%";
+            BlueGainSlider.Value = Math.Clamp(d.BlueGain, 70, 180);
+            BlueGainText.Text = $"{(int)Math.Round(d.BlueGain / 1.28)}%";
+        }
 
         RebuildIccList(d.AvailableIccProfiles, d.FactoryCalibrationActive ? d.ActiveIccProfile : "", light);
         _suppress = false;
@@ -197,9 +221,18 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             btn.Click += async (_, _) =>
             {
                 if (!string.IsNullOrEmpty(targetFile))
-                    await _vm.ApplyIccProfileAsync(targetFile);
+                {
+                    await UiAsyncHelper.RunBusyControlsAsync(
+                        DispatcherQueue,
+                        new Control[] { btn },
+                        () => _vm.ApplyIccProfileAsync(targetFile),
+                        onDelayedBusyStart: () => SetDisplaySyncBusy(true),
+                        onDelayedBusyEnd: () => SetDisplaySyncBusy(false));
+                }
                 else
+                {
                     _vm.TriggerOsd(new HardwareOsdEvent { Title = "色彩方案已应用", Subtitle = item.Title });
+                }
             };
             row.Children.Add(btn);
 
@@ -213,21 +246,46 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
     private async void ColorFeatureSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
-        await _vm.UpdateDisplayAsync(_vm.State.Display with { ColorFeatureEnabled = ColorFeatureSwitch.IsOn });
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { ColorFeatureSwitch },
+            () => _vm.UpdateDisplayAsync(_vm.State.Display with { ColorFeatureEnabled = ColorFeatureSwitch.IsOn }),
+            onDelayedBusyStart: () => SetDisplaySyncBusy(true),
+            onDelayedBusyEnd: () => SetDisplaySyncBusy(false));
     }
 
     private async void Preset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string s } && Enum.TryParse<DisplayPresetMode>(s, out var mode))
         {
+            _sliderCommitter.CancelPending();
             var preset = DisplayColorEngine.CreatePreset(mode, _vm.State.Display) with { ColorFeatureEnabled = true };
-            await _vm.UpdateDisplayAsync(preset);
+            Control[] presetBtns = { PreStandard, PreVibrant, PreInternet, PreVideo, PreLowBlue, PreCinema, PrePhoto };
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                presetBtns,
+                () => _vm.UpdateDisplayAsync(preset),
+                shimmerRail: PresetRail,
+                onDelayedBusyStart: () => SetDisplaySyncBusy(true),
+                onDelayedBusyEnd: () => SetDisplaySyncBusy(false));
         }
     }
 
-    private async void DisplaySlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    private void DisplaySlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppress) return;
+        KelvinText.Text = $"{(int)KelvinSlider.Value} K";
+        VibranceText.Text = $"{(int)Math.Round(VibranceSlider.Value * 100)}%";
+        ContrastText.Text = $"{(int)Math.Round(ContrastSlider.Value * 100)}%";
+        GammaText.Text = $"{GammaSlider.Value:0.00}";
+        RedGainText.Text = $"{(int)Math.Round(RedGainSlider.Value / 1.28)}%";
+        GreenGainText.Text = $"{(int)Math.Round(GreenGainSlider.Value / 1.28)}%";
+        BlueGainText.Text = $"{(int)Math.Round(BlueGainSlider.Value / 1.28)}%";
+        _sliderCommitter.Schedule();
+    }
+
+    private async Task CommitDisplaySlidersAsync()
+    {
         var next = _vm.State.Display with
         {
             ColorFeatureEnabled = true,
@@ -245,7 +303,12 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
 
     private async void ResetColor_Click(object sender, RoutedEventArgs e)
     {
+        _sliderCommitter.CancelPending();
         BezierMotionSystem.TriggerIconImpulse(ResetColorIco, scalePeak: 1.15f);
-        await _vm.ResetDisplayColorAsync();
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { ResetColorBtn },
+            () => _vm.ResetDisplayColorAsync(),
+            iconToSpin: ResetColorIco);
     }
 }

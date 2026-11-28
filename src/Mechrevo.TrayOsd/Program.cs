@@ -189,7 +189,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         string hex = mode switch
         {
             OperatingMode.Office => "#38BDF8",
-            OperatingMode.Turbo => "#F59E0B",
+            OperatingMode.Turbo => "#14B8A6",
             OperatingMode.Custom => "#14B8A6",
             _ => "#14B8A6"
         };
@@ -199,7 +199,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
             {
                 Title = resp is { Success: false } ? "模式切换受保护" : $"已切换至{title}",
                 Subtitle = resp is { Success: false } ? (resp.Error ?? "当前状态不允许切换") : "运行模式已生效",
-                AccentHex = resp is { Success: false } ? "#F59E0B" : hex
+                AccentHex = resp is { Success: false } ? "#F43F5E" : hex
             });
         }
     }
@@ -221,7 +221,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
             {
                 Title = resp is { Success: false } ? "强冷切换失败" : (next ? "一键强冷已开启" : "一键强冷已关闭"),
                 Subtitle = resp is { Success: false } ? (resp.Error ?? "EC 通道未就绪") : (next ? "双风扇全速散热降温" : "已恢复智能温控调速"),
-                AccentHex = resp is { Success: false } ? "#F43F5E" : (next ? "#F59E0B" : "#14B8A6")
+                AccentHex = resp is { Success: false } ? "#F43F5E" : "#14B8A6"
             });
         }
     }

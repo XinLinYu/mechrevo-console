@@ -25,6 +25,10 @@
       </StackPanel>
 
       <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" HorizontalAlignment="Right">
+        <StackPanel x:Name="PerfModeSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Visibility="Collapsed">
+          <ctrl:LucideIcon x:Name="PerfModeSyncSpin" Glyph="Loader" IconSize="12.5" Foreground="{ThemeResource AccentTealBrush}" />
+          <TextBlock x:Name="PerfModeSyncText" Text="应用硬件配置中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+        </StackPanel>
         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
           <ctrl:LucideIcon Glyph="Shield" IconSize="14" Foreground="{ThemeResource AccentGreenBrush}" />
           <TextBlock Text="安全护航已开启" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" />
@@ -167,6 +171,10 @@
             <ctrl:LucideIcon Glyph="Fan" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
             <TextBlock Text="自定义风扇转速曲线" FontSize="13.5" FontWeight="SemiBold" />
             <TextBlock Text="拖动节点实时调节，85°C 以上自动保障最低散热转速" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <StackPanel x:Name="FanCurveSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="6,0,0,0" Visibility="Collapsed">
+              <ctrl:LucideIcon x:Name="FanCurveSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="写入曲线中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+            </StackPanel>
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
             <Button x:Name="FanIndependentBtn" Click="FanIndependent_Click" Style="{StaticResource FlatActionButtonStyle}" Content="双风扇联动" ToolTipService.ToolTip="切换 CPU 与 GPU 独立调节或双风扇联动" />

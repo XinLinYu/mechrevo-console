@@ -3,7 +3,6 @@ using Mechrevo.Contracts;
 using Mechrevo.Hardware.Core;
 using Mechrevo.Motion;
 using Microsoft.UI;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -15,7 +14,9 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 {
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
-    private readonly DispatcherQueueTimer _sliderDebounceTimer;
+    private readonly CoalescedHardwareCommitter _sliderCommitter;
+    private readonly CoalescedHardwareCommitter _fanCurveCommitter;
+    private FanCurveTable? _pendingFanCurve;
     private bool _suppress = true;
     private bool _hasShown;
 
@@ -25,10 +26,17 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         _navigate = navigate;
         InitializeComponent();
 
-        _sliderDebounceTimer = DispatcherQueue.CreateTimer();
-        _sliderDebounceTimer.Interval = TimeSpan.FromMilliseconds(180);
-        _sliderDebounceTimer.IsRepeating = false;
-        _sliderDebounceTimer.Tick += async (_, _) => await CommitSlidersAsync();
+        _sliderCommitter = new CoalescedHardwareCommitter(
+            DispatcherQueue,
+            CommitSlidersAsync,
+            onSyncVisualChanged: busy => SetHeaderSyncBusy(busy, "同步功耗与显卡参数中"),
+            debounceMs: 180);
+
+        _fanCurveCommitter = new CoalescedHardwareCommitter(
+            DispatcherQueue,
+            CommitPendingFanCurveAsync,
+            onSyncVisualChanged: SetFanCurveSyncBusy,
+            debounceMs: 120);
 
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(PerfBoostBtn);
@@ -37,15 +45,15 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
         PerfModeStrip.SizeChanged += (_, _) => UpdateModeRail(animate: false);
 
-        // Commit fan curve cleanly on pointer release so EC isn't flooded per pixel drag!
-        FanCurveEditor.CurveCommitted += async (pts, isGpu) =>
+        // Commit fan curve cleanly on pointer release through serialized latest-value coalescing queue
+        FanCurveEditor.CurveCommitted += (pts, isGpu) =>
         {
-            var fc = _vm.State.Performance.FanCurve;
-            // CRITICAL FIX: Editing GPU curve automatically enables IndependentControl so EC won't overwrite GPU with CPU!
-            var nextFc = isGpu
+            var fc = _pendingFanCurve ?? _vm.State.Performance.FanCurve;
+            // Editing GPU curve automatically enables IndependentControl so EC won't overwrite GPU with CPU
+            _pendingFanCurve = isGpu
                 ? fc with { IndependentControl = true, GpuPoints = pts }
                 : (fc.IndependentControl ? fc with { CpuPoints = pts } : fc with { CpuPoints = pts, GpuPoints = pts });
-            await _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = nextFc });
+            _fanCurveCommitter.CommitImmediately();
         };
 
         Loaded += (_, _) =>
@@ -55,6 +63,35 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
                 BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, PerfModeStrip, BandSliders, BandCurve });
             _hasShown = true;
         };
+    }
+
+    private void SetHeaderSyncBusy(bool busy, string label)
+    {
+        if (busy)
+        {
+            PerfModeSyncText.Text = label;
+            PerfModeSyncBadge.Visibility = Visibility.Visible;
+            BezierMotionSystem.StartSpinnerRotation(PerfModeSyncSpin);
+        }
+        else
+        {
+            BezierMotionSystem.StopSpinnerRotation(PerfModeSyncSpin);
+            PerfModeSyncBadge.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SetFanCurveSyncBusy(bool busy)
+    {
+        if (busy)
+        {
+            FanCurveSyncBadge.Visibility = Visibility.Visible;
+            BezierMotionSystem.StartSpinnerRotation(FanCurveSyncSpin);
+        }
+        else
+        {
+            BezierMotionSystem.StopSpinnerRotation(FanCurveSyncSpin);
+            FanCurveSyncBadge.Visibility = Visibility.Collapsed;
+        }
     }
 
     public void RefreshFromState(ConsoleFullState st)
@@ -69,28 +106,33 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, ModeS_Custom, p.Mode == OperatingMode.Custom, light);
         UpdateModeRail(animate: _hasShown);
 
+        // Unified Emerald Teal accent for FanBoost active state
         bool boost = p.FanBoostEnabled;
-        PerfBoostBtn.Background = boost ? ThemeBrushHelper.Get("AccentAmberWashBrush", light) : new SolidColorBrush(Colors.Transparent);
-        PerfBoostBtn.BorderBrush = ThemeBrushHelper.Get(boost ? "AccentAmberBrush" : "HairlineStrongBrush", light);
-        PerfBoostText.Foreground = ThemeBrushHelper.Get(boost ? "AccentAmberBrush" : "TextPrimaryBrush", light);
-        PerfBoostIco.Foreground = ThemeBrushHelper.Get(boost ? "AccentAmberBrush" : "TextPrimaryBrush", light);
+        PerfBoostBtn.Background = boost ? ThemeBrushHelper.Get("AccentTealWashStrongBrush", light) : new SolidColorBrush(Colors.Transparent);
+        PerfBoostBtn.BorderBrush = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "HairlineStrongBrush", light);
+        PerfBoostText.Foreground = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "TextPrimaryBrush", light);
+        PerfBoostIco.Foreground = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "TextPrimaryBrush", light);
         PerfBoostText.Text = boost ? "强冷运行中" : "一键强冷";
 
-        Pl1Slider.Value = Math.Clamp(p.CpuPl1Watts, 25, 140);
-        Pl1ValText.Text = $"{p.CpuPl1Watts} W";
-        Pl2Slider.Value = Math.Clamp(p.CpuPl2Watts, 35, 165);
-        Pl2ValText.Text = $"{p.CpuPl2Watts} W";
-        TccSlider.Value = Math.Clamp(p.CpuTccOffsetC, 0, 20);
-        TccValText.Text = $"{100 - p.CpuTccOffsetC} °C 上限";
-        VoltSlider.Value = Math.Clamp(p.CpuVoltageOffsetMv, -100, 0);
-        VoltValText.Text = $"{p.CpuVoltageOffsetMv} mV";
+        // Do not snap sliders backwards while the user is actively dragging or waiting for their latest drag to commit
+        if (!_sliderCommitter.IsEditingOrSyncing)
+        {
+            Pl1Slider.Value = Math.Clamp(p.CpuPl1Watts, 25, 140);
+            Pl1ValText.Text = $"{p.CpuPl1Watts} W";
+            Pl2Slider.Value = Math.Clamp(p.CpuPl2Watts, 35, 165);
+            Pl2ValText.Text = $"{p.CpuPl2Watts} W";
+            TccSlider.Value = Math.Clamp(p.CpuTccOffsetC, 0, 20);
+            TccValText.Text = $"{100 - p.CpuTccOffsetC} °C 上限";
+            VoltSlider.Value = Math.Clamp(p.CpuVoltageOffsetMv, -100, 0);
+            VoltValText.Text = $"{p.CpuVoltageOffsetMv} mV";
 
-        GpuCoreSlider.Value = Math.Clamp(p.GpuCoreClockOffsetMhz, 0, 200);
-        GpuCoreValText.Text = $"+{p.GpuCoreClockOffsetMhz} MHz";
-        GpuMemSlider.Value = Math.Clamp(p.GpuMemClockOffsetMhz, 0, 500);
-        GpuMemValText.Text = $"+{p.GpuMemClockOffsetMhz} MHz";
-        GpuDbSlider.Value = Math.Clamp(p.GpuDynamicBoostWatts, 0, 25);
-        GpuDbValText.Text = $"总上限 {p.GpuConfigurableTgpWatts + p.GpuDynamicBoostWatts} W";
+            GpuCoreSlider.Value = Math.Clamp(p.GpuCoreClockOffsetMhz, 0, 200);
+            GpuCoreValText.Text = $"+{p.GpuCoreClockOffsetMhz} MHz";
+            GpuMemSlider.Value = Math.Clamp(p.GpuMemClockOffsetMhz, 0, 500);
+            GpuMemValText.Text = $"+{p.GpuMemClockOffsetMhz} MHz";
+            GpuDbSlider.Value = Math.Clamp(p.GpuDynamicBoostWatts, 0, 25);
+            GpuDbValText.Text = $"总上限 {p.GpuConfigurableTgpWatts + p.GpuDynamicBoostWatts} W";
+        }
 
         WhisperSwitch.IsLightTheme = light;
         WhisperSwitch.SetStateSilently(p.WhisperModeEnabled);
@@ -107,7 +149,8 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
         FanCurveEditor.IsLightTheme = light;
         FanCurveEditor.SafetyFloorEnabled = p.FanCurve.SafetyFloorEnabled;
-        FanCurveEditor.SetCurves(p.FanCurve.CpuPoints, p.FanCurve.GpuPoints);
+        if (!_fanCurveCommitter.IsEditingOrSyncing)
+            FanCurveEditor.SetCurves(p.FanCurve.CpuPoints, p.FanCurve.GpuPoints);
         FanIndependentBtn.Content = p.FanCurve.IndependentControl ? "独立温控" : "双风扇联动";
         StyleActiveFlatBtn(FanIndependentBtn, p.FanCurve.IndependentControl);
         StyleActiveFlatBtn(FanEditCpuBtn, !FanCurveEditor.EditGpu);
@@ -160,13 +203,30 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
     private async void ModeCard_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag } && Enum.TryParse<OperatingMode>(tag, out var m))
-            await _vm.SetOperatingModeAsync(m);
+        {
+            _sliderCommitter.CancelPending();
+            _fanCurveCommitter.CancelPending();
+            _pendingFanCurve = null;
+
+            Control[] modeBtns = { ModeBtn_Office, ModeBtn_Balanced, ModeBtn_Turbo, ModeBtn_Custom };
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                modeBtns,
+                () => _vm.SetOperatingModeAsync(m),
+                shimmerRail: PerfModeRail,
+                onDelayedBusyStart: () => SetHeaderSyncBusy(true, "切换运行模式中"),
+                onDelayedBusyEnd: () => SetHeaderSyncBusy(false, ""));
+        }
     }
 
     private async void FanBoostBtn_Click(object sender, RoutedEventArgs e)
     {
         BezierMotionSystem.TriggerIconImpulse(PerfBoostIco, impulseX: 4.5f, impulseY: 0f, scalePeak: 1.14f);
-        await _vm.ToggleFanBoostAsync();
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { PerfBoostBtn },
+            () => _vm.ToggleFanBoostAsync(),
+            iconToSpin: PerfBoostIco);
     }
 
     private void PerfSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -182,8 +242,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         GpuMemValText.Text = $"+{(int)GpuMemSlider.Value} MHz";
         GpuDbValText.Text = $"总上限 {_vm.State.Performance.GpuConfigurableTgpWatts + (int)GpuDbSlider.Value} W";
 
-        _sliderDebounceTimer.Stop();
-        _sliderDebounceTimer.Start();
+        _sliderCommitter.Schedule();
     }
 
     private async Task CommitSlidersAsync()
@@ -204,10 +263,23 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         await _vm.UpdatePerformanceAsync(updated);
     }
 
+    private async Task CommitPendingFanCurveAsync()
+    {
+        var curve = _pendingFanCurve;
+        if (curve is null) return;
+        _pendingFanCurve = null;
+        await _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = curve });
+    }
+
     private async void WhisperSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
-        await _vm.UpdatePerformanceAsync(_vm.State.Performance with { WhisperModeEnabled = WhisperSwitch.IsOn });
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { WhisperSwitch, WhisperFpsBtn },
+            () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { WhisperModeEnabled = WhisperSwitch.IsOn }),
+            onDelayedBusyStart: () => SetHeaderSyncBusy(true, "同步静音帧率中"),
+            onDelayedBusyEnd: () => SetHeaderSyncBusy(false, ""));
     }
 
     private async void CycleWhisperFps_Click(object sender, RoutedEventArgs e)
@@ -218,7 +290,12 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
             40 => 60,
             _ => 30
         };
-        await _vm.UpdatePerformanceAsync(_vm.State.Performance with { WhisperModeEnabled = true, WhisperTargetFps = nextFps });
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { WhisperSwitch, WhisperFpsBtn },
+            () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { WhisperModeEnabled = true, WhisperTargetFps = nextFps }),
+            onDelayedBusyStart: () => SetHeaderSyncBusy(true, "同步静音帧率中"),
+            onDelayedBusyEnd: () => SetHeaderSyncBusy(false, ""));
     }
 
     private async void FanIndependent_Click(object sender, RoutedEventArgs e)
@@ -228,7 +305,13 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         var nextFc = nextInd
             ? fc with { IndependentControl = true }
             : fc with { IndependentControl = false, GpuPoints = fc.CpuPoints.ToList() };
-        await _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = nextFc });
+
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { FanIndependentBtn, FanPresetQuiet, FanPresetBal, FanPresetCool },
+            () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = nextFc }),
+            onDelayedBusyStart: () => SetFanCurveSyncBusy(true),
+            onDelayedBusyEnd: () => SetFanCurveSyncBusy(false));
     }
 
     private void FanEditTarget_Click(object sender, RoutedEventArgs e)
@@ -246,13 +329,22 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
     {
         if (sender is Button { Tag: string s } && Enum.TryParse<OperatingMode>(s, out var mode))
         {
+            _fanCurveCommitter.CancelPending();
+            _pendingFanCurve = null;
+
             var presetCurve = PerformanceEngine.CreateDefaultCurve(mode) with
             {
                 IndependentControl = _vm.State.Performance.FanCurve.IndependentControl,
                 SafetyFloorEnabled = true,
                 SmoothSwitchMs = _vm.State.Performance.FanCurve.SmoothSwitchMs
             };
-            await _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = presetCurve });
+
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                new Control[] { FanIndependentBtn, FanPresetQuiet, FanPresetBal, FanPresetCool },
+                () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = presetCurve }),
+                onDelayedBusyStart: () => SetFanCurveSyncBusy(true),
+                onDelayedBusyEnd: () => SetFanCurveSyncBusy(false));
         }
     }
 }

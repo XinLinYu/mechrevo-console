@@ -16,6 +16,7 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
     private readonly Func<MuxDisplayMode, Task> _showMuxDialog;
+    private readonly CoalescedHardwareCommitter _brightnessCommitter;
     private bool _suppress = true;
     private bool _hasShown;
 
@@ -25,6 +26,12 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         _navigate = navigate;
         _showMuxDialog = showMuxDialog;
         InitializeComponent();
+
+        _brightnessCommitter = new CoalescedHardwareCommitter(
+            DispatcherQueue,
+            CommitBrightnessAsync,
+            onSyncVisualChanged: SetRightSyncBusy,
+            debounceMs: 180);
 
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         MuxStrip.SizeChanged += (_, _) => UpdateMuxRail(animate: false);
@@ -36,6 +43,34 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
                 BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, MuxStrip, BandLists });
             _hasShown = true;
         };
+    }
+
+    private void SetLeftSyncBusy(bool busy)
+    {
+        if (busy)
+        {
+            GenLeftSyncBadge.Visibility = Visibility.Visible;
+            BezierMotionSystem.StartSpinnerRotation(GenLeftSyncSpin);
+        }
+        else
+        {
+            BezierMotionSystem.StopSpinnerRotation(GenLeftSyncSpin);
+            GenLeftSyncBadge.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SetRightSyncBusy(bool busy)
+    {
+        if (busy)
+        {
+            GenRightSyncBadge.Visibility = Visibility.Visible;
+            BezierMotionSystem.StartSpinnerRotation(GenRightSyncSpin);
+        }
+        else
+        {
+            BezierMotionSystem.StopSpinnerRotation(GenRightSyncSpin);
+            GenRightSyncBadge.Visibility = Visibility.Collapsed;
+        }
     }
 
     public void RefreshFromState(ConsoleFullState st)
@@ -74,8 +109,11 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         TglBluetooth.SetStateSilently(g.BluetoothEnabled);
         TglWebcam.SetStateSilently(g.WebcamEnabled);
 
-        BrightnessSlider.Value = g.ScreenBrightnessPercent;
-        BrightnessValText.Text = $"{g.ScreenBrightnessPercent}%";
+        if (!_brightnessCommitter.IsEditingOrSyncing)
+        {
+            BrightnessSlider.Value = g.ScreenBrightnessPercent;
+            BrightnessValText.Text = $"{g.ScreenBrightnessPercent}%";
+        }
         KbSleepCombo.SelectedIndex = g.KeyboardSleepMinutes switch { 1 => 1, 3 => 2, 5 => 3, 15 => 4, _ => 0 };
         _suppress = false;
     }
@@ -96,6 +134,7 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
     private async void GeneralToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
+        bool isRightCol = ReferenceEquals(sender, TglWifi) || ReferenceEquals(sender, TglBluetooth) || ReferenceEquals(sender, TglWebcam);
         var next = _vm.State.General with
         {
             WinKeyLocked = TglWinKey.IsOn,
@@ -108,14 +147,27 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
             BluetoothEnabled = TglBluetooth.IsOn,
             WebcamEnabled = TglWebcam.IsOn
         };
-        await _vm.UpdateGeneralAsync(next, new HardwareOsdEvent { Title = "设置已生效", Subtitle = "硬件快捷状态已实时同步" });
+
+        Control[] locked = sender is Control c ? new[] { c } : Array.Empty<Control>();
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            locked,
+            () => _vm.UpdateGeneralAsync(next, new HardwareOsdEvent { Title = "设置已生效", Subtitle = "硬件快捷状态已实时同步" }),
+            onDelayedBusyStart: () => { if (isRightCol) SetRightSyncBusy(true); else SetLeftSyncBusy(true); },
+            onDelayedBusyEnd: () => { if (isRightCol) SetRightSyncBusy(false); else SetLeftSyncBusy(false); });
     }
 
-    private async void BrightnessSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    private void BrightnessSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppress) return;
         int val = (int)BrightnessSlider.Value;
         BrightnessValText.Text = $"{val}%";
+        _brightnessCommitter.Schedule();
+    }
+
+    private async Task CommitBrightnessAsync()
+    {
+        int val = (int)BrightnessSlider.Value;
         await _vm.UpdateGeneralAsync(_vm.State.General with { ScreenBrightnessPercent = val });
     }
 
@@ -123,9 +175,14 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
     {
         if (_suppress) return;
         int mins = (KbSleepCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && int.TryParse(s, out int m) ? m : 0;
-        await _vm.UpdateGeneralAsync(
-            _vm.State.General with { KeyboardSleepMinutes = mins },
-            new HardwareOsdEvent { Title = "键盘自动熄灯已更新", Subtitle = mins == 0 ? "键盘背光将保持常亮" : $"无操作 {mins} 分钟后自动关闭键盘背光" });
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { KbSleepCombo },
+            () => _vm.UpdateGeneralAsync(
+                _vm.State.General with { KeyboardSleepMinutes = mins },
+                new HardwareOsdEvent { Title = "键盘自动熄灯已更新", Subtitle = mins == 0 ? "键盘背光将保持常亮" : $"无操作 {mins} 分钟后自动关闭键盘背光" }),
+            onDelayedBusyStart: () => SetRightSyncBusy(true),
+            onDelayedBusyEnd: () => SetRightSyncBusy(false));
     }
 
     private async void DisplayOffBtn_Click(object sender, RoutedEventArgs e)

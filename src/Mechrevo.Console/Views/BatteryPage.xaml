@@ -105,6 +105,10 @@
             <TextBlock Text="充电上限保护方案" FontSize="13.5" FontWeight="SemiBold" />
             <TextBlock Text="长期插电时控制充电上限可有效延长电池寿命" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
           </StackPanel>
+          <StackPanel x:Name="BatSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
+            <ctrl:LucideIcon x:Name="BatSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="写入电池策略中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+          </StackPanel>
         </Grid>
 
         <!-- Flush 4-Strategy Strip with Sliding 2px Bottom Rail (Case 1) -->

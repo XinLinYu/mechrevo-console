@@ -89,9 +89,13 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-            <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentAmberBrush}" />
+            <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
             <TextBlock Text="画面色温与观感微调" FontSize="13.5" FontWeight="SemiBold" />
             <TextBlock Text="实时生效" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+          </StackPanel>
+          <StackPanel x:Name="DisplaySyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
+            <ctrl:LucideIcon x:Name="DisplaySyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="同步中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
           </StackPanel>
         </Grid>
 

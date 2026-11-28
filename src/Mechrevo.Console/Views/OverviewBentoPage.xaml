@@ -58,6 +58,10 @@
               <ctrl:LucideIcon Glyph="Gauge" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
               <TextBlock Text="性能模式与温度" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
               <TextBlock Text="按需切换运行档位" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+              <StackPanel x:Name="OvModeSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="6,0,0,0" Visibility="Collapsed">
+                <ctrl:LucideIcon x:Name="OvModeSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+                <TextBlock Text="应用档位中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+              </StackPanel>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
               <Button x:Name="OvBoostBtn" Click="FanBoost_Click" Style="{StaticResource FlatActionButtonStyle}">
@@ -303,6 +307,10 @@
               <ctrl:LucideIcon Glyph="Battery" IconSize="16" Foreground="{ThemeResource AccentGreenBrush}" />
               <TextBlock Text="电池养护" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
               <TextBlock x:Name="OvBatNote" Text="上限 80%" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+              <StackPanel x:Name="OvBatSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="4,0,0,0" Visibility="Collapsed">
+                <ctrl:LucideIcon x:Name="OvBatSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+                <TextBlock Text="写入中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+              </StackPanel>
             </StackPanel>
             <Button x:Name="LinkBat" Tag="battery" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
               <StackPanel Orientation="Horizontal" Spacing="4">
@@ -347,7 +355,7 @@
 
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <ctrl:LucideIcon Glyph="Monitor" IconSize="16" Foreground="{ThemeResource AccentAmberBrush}" />
+              <ctrl:LucideIcon Glyph="Monitor" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
               <TextBlock Text="显示与显卡" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
             <Button x:Name="LinkDisp" Tag="display" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">

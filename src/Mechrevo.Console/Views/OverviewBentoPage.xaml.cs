@@ -63,12 +63,12 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, ModeS_Custom, st.Performance.Mode == OperatingMode.Custom, light);
         UpdateModeStripRail(animate: _hasInitialLayout);
 
-        // Fan Boost Button
+        // Fan Boost Button (unified Emerald Teal accent)
         bool boost = st.Performance.FanBoostEnabled;
-        OvBoostBtn.Background = boost ? ThemeBrushHelper.Get("AccentAmberWashBrush", light) : new SolidColorBrush(Colors.Transparent);
-        OvBoostBtn.BorderBrush = ThemeBrushHelper.Get(boost ? "AccentAmberBrush" : "HairlineStrongBrush", light);
-        OvBoostText.Foreground = ThemeBrushHelper.Get(boost ? "AccentAmberBrush" : "TextPrimaryBrush", light);
-        OvBoostIcon.Foreground = ThemeBrushHelper.Get(boost ? "AccentAmberBrush" : "TextPrimaryBrush", light);
+        OvBoostBtn.Background = boost ? ThemeBrushHelper.Get("AccentTealWashStrongBrush", light) : new SolidColorBrush(Colors.Transparent);
+        OvBoostBtn.BorderBrush = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "HairlineStrongBrush", light);
+        OvBoostText.Foreground = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "TextPrimaryBrush", light);
+        OvBoostIcon.Foreground = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "TextPrimaryBrush", light);
         OvBoostText.Text = boost ? "强冷运行中" : "一键强冷";
 
         MiniFanCurve.SetCurve(st.Performance.FanCurve.CpuPoints);
@@ -140,12 +140,12 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         bool light = _vm.IsLightTheme;
         var teal = ThemeBrushHelper.GetColor("AccentTealBrush", light);
         var sky = ThemeBrushHelper.GetColor("AccentSkyBrush", light);
-        var amber = ThemeBrushHelper.GetColor("AccentAmberBrush", light);
+        var rose = ThemeBrushHelper.GetColor("AccentRoseBrush", light);
         var green = ThemeBrushHelper.GetColor("AccentGreenBrush", light);
 
-        CpuRingGauge.SetGauge(Math.Clamp(tel.CpuTempC / 100.0, 0.08, 1.0), tel.CpuTempC > 0 ? $"{tel.CpuTempC:0}°" : "—", "处理器", tel.CpuTempC >= 85 ? amber : teal, 68);
-        GpuRingGauge.SetGauge(Math.Clamp(tel.GpuTempC / 95.0, 0.08, 1.0), tel.GpuTempC > 0 ? $"{tel.GpuTempC:0}°" : "—", "独立显卡", tel.GpuTempC >= 82 ? amber : sky, 68);
-        BatteryRingGauge.SetGauge(tel.BatteryPercent / 100.0, $"{tel.BatteryPercent}%", _vm.EffectiveOnBattery ? "使用电池" : (tel.BatteryPercent >= 99 ? "已充满" : "充电中"), green, 74);
+        CpuRingGauge.SetGauge(Math.Clamp(tel.CpuTempC / 100.0, 0.08, 1.0), tel.CpuTempC > 0 ? $"{tel.CpuTempC:0}°" : "—", "处理器", tel.CpuTempC >= 85 ? rose : teal, 68);
+        GpuRingGauge.SetGauge(Math.Clamp(tel.GpuTempC / 95.0, 0.08, 1.0), tel.GpuTempC > 0 ? $"{tel.GpuTempC:0}°" : "—", "独立显卡", tel.GpuTempC >= 82 ? rose : sky, 68);
+        BatteryRingGauge.SetGauge(tel.BatteryPercent / 100.0, $"{tel.BatteryPercent}%", _vm.EffectiveOnBattery ? "使用电池" : (tel.BatteryPercent >= 99 ? "已充满" : "充电中"), _vm.EffectiveOnBattery ? sky : green, 74);
 
         CpuLoadText.Text = $"负载 {tel.CpuLoadPercent:0}%";
         CpuPowerText.Text = tel.CpuPowerWatts >= 0 ? $"{tel.CpuPowerWatts:0.0} W" : "—";
@@ -155,9 +155,8 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         GpuPowerText.Text = tel.GpuPowerWatts > 0 ? $"{tel.GpuPowerWatts:0.0} W" : "—";
         GpuClockText.Text = tel.GpuCoreClockMhz > 0 ? $"{tel.GpuCoreClockMhz} MHz" : "—";
 
-        bool boost = _vm.State.Performance.FanBoostEnabled;
-        CpuTurbineSpinner.SetTelemetry(Math.Max(0, tel.CpuFanRpm), boost ? amber : teal);
-        GpuTurbineSpinner.SetTelemetry(Math.Max(0, tel.GpuFanRpm), boost ? amber : sky);
+        CpuTurbineSpinner.SetTelemetry(Math.Max(0, tel.CpuFanRpm), teal);
+        GpuTurbineSpinner.SetTelemetry(Math.Max(0, tel.GpuFanRpm), sky);
         CpuRpmText.Text = tel.CpuFanRpm >= 0 ? $"{tel.CpuFanRpm}" : "—";
         CpuDutyText.Text = tel.CpuFanDutyPercent >= 0 ? $"转速比例 {tel.CpuFanDutyPercent}%" : "转速比例 —";
         GpuRpmText.Text = tel.GpuFanRpm >= 0 ? $"{tel.GpuFanRpm}" : "—";
@@ -231,20 +230,44 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
     private async void ModeBtn_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag } && Enum.TryParse<OperatingMode>(tag, out var m))
-            await _vm.SetOperatingModeAsync(m);
+        {
+            Control[] modeBtns = { ModeBtn_Office, ModeBtn_Balanced, ModeBtn_Turbo, ModeBtn_Custom };
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                modeBtns,
+                () => _vm.SetOperatingModeAsync(m),
+                shimmerRail: OvModeRail,
+                onDelayedBusyStart: () =>
+                {
+                    OvModeSyncBadge.Visibility = Visibility.Visible;
+                    BezierMotionSystem.StartSpinnerRotation(OvModeSyncSpin);
+                },
+                onDelayedBusyEnd: () =>
+                {
+                    BezierMotionSystem.StopSpinnerRotation(OvModeSyncSpin);
+                    OvModeSyncBadge.Visibility = Visibility.Collapsed;
+                });
+        }
     }
 
     private async void FanBoost_Click(object sender, RoutedEventArgs e)
     {
         // Signature Motion Case 3: Wind gust impulse on Boost toggle
         BezierMotionSystem.TriggerIconImpulse(OvBoostIcon, impulseX: 4.5f, impulseY: 0f, scalePeak: 1.14f);
-        await _vm.ToggleFanBoostAsync();
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { OvBoostBtn },
+            () => _vm.ToggleFanBoostAsync(),
+            iconToSpin: OvBoostIcon);
     }
 
     private async void OvLightSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressToggle) return;
-        await _vm.UpdateLightingAsync(_vm.State.Lighting with { PowerOn = OvLightSwitch.IsOn });
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { OvLightSwitch },
+            () => _vm.UpdateLightingAsync(_vm.State.Lighting with { PowerOn = OvLightSwitch.IsOn }));
     }
 
     private async void QuickRgbSwatch_Click(object sender, RoutedEventArgs e)
@@ -253,7 +276,11 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         {
             hex = hex.TrimStart('#');
             byte r = Convert.ToByte(hex[..2], 16), g = Convert.ToByte(hex[2..4], 16), b = Convert.ToByte(hex[4..6], 16);
-            await _vm.UpdateLightingAsync(_vm.State.Lighting with { PowerOn = true, Effect = KeyboardEffectMode.Static, Red = r, Green = g, Blue = b });
+            Control[] swatches = { Sw1, Sw2, Sw3, Sw4, Sw5, Sw6 };
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                swatches,
+                () => _vm.UpdateLightingAsync(_vm.State.Lighting with { PowerOn = true, Effect = KeyboardEffectMode.Static, Red = r, Green = g, Blue = b }));
         }
     }
 
@@ -267,7 +294,22 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
                 "60"  => new BatterySettings { HealthMode = BatteryHealthMode.Healthy60, ChargeUpLimitPercent = 60, ChargeDownLimitPercent = 50 },
                 _     => new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 }
             };
-            await _vm.UpdateBatteryAsync(next);
+            Control[] batBtns = { BatBtn100, BatBtn80, BatBtn60 };
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                batBtns,
+                () => _vm.UpdateBatteryAsync(next),
+                shimmerRail: OvBatRail,
+                onDelayedBusyStart: () =>
+                {
+                    OvBatSyncBadge.Visibility = Visibility.Visible;
+                    BezierMotionSystem.StartSpinnerRotation(OvBatSyncSpin);
+                },
+                onDelayedBusyEnd: () =>
+                {
+                    BezierMotionSystem.StopSpinnerRotation(OvBatSyncSpin);
+                    OvBatSyncBadge.Visibility = Visibility.Collapsed;
+                });
         }
     }
 
@@ -281,7 +323,7 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
 
     private async void QuickToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string id }) return;
+        if (sender is not Button { Tag: string id } tileBtn) return;
 
         // Tactile icon pop impulse on every quick toggle cell
         LucideIcon ico = id switch
@@ -305,6 +347,11 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
             "Webcam" => (g with { WebcamEnabled = !g.WebcamEnabled }, new HardwareOsdEvent { Title = "摄像头", Subtitle = !g.WebcamEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
             _ => (g with { FnKeyLocked = !g.FnKeyLocked }, new HardwareOsdEvent { Title = "Fn 功能锁定", Subtitle = !g.FnKeyLocked ? "已切换为：已锁定" : "已切换为：未锁定" })
         };
-        await _vm.UpdateGeneralAsync(next, osd);
+
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { tileBtn },
+            () => _vm.UpdateGeneralAsync(next, osd),
+            iconToSpin: ico);
     }
 }

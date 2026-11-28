@@ -11,6 +11,7 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
 {
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
+    private readonly CoalescedHardwareCommitter _sliderCommitter;
     private bool _suppress = true;
     private bool _hasShown;
 
@@ -19,6 +20,12 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         _vm = vm;
         _navigate = navigate;
         InitializeComponent();
+
+        _sliderCommitter = new CoalescedHardwareCommitter(
+            DispatcherQueue,
+            CommitBatterySlidersAsync,
+            onSyncVisualChanged: SetBatSyncBusy,
+            debounceMs: 180);
 
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BatModeStrip.SizeChanged += (_, _) => UpdateBatModeRail(animate: false);
@@ -30,6 +37,20 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
                 BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandHero, BandStrategies });
             _hasShown = true;
         };
+    }
+
+    private void SetBatSyncBusy(bool busy)
+    {
+        if (busy)
+        {
+            BatSyncBadge.Visibility = Visibility.Visible;
+            BezierMotionSystem.StartSpinnerRotation(BatSyncSpin);
+        }
+        else
+        {
+            BezierMotionSystem.StopSpinnerRotation(BatSyncSpin);
+            BatSyncBadge.Visibility = Visibility.Collapsed;
+        }
     }
 
     public void RefreshFromState(ConsoleFullState st)
@@ -44,10 +65,13 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         FlushStripHelper.StyleFlushSegment(BatMode_Custom, BatT_Custom, BatD_Custom, b.HealthMode == BatteryHealthMode.Custom, light);
         UpdateBatModeRail(animate: _hasShown);
 
-        BatUpSlider.Value = Math.Clamp(b.ChargeUpLimitPercent, 50, 100);
-        BatUpText.Text = $"{b.ChargeUpLimitPercent}%";
-        BatDownSlider.Value = Math.Clamp(b.ChargeDownLimitPercent, 40, 95);
-        BatDownText.Text = $"{b.ChargeDownLimitPercent}%";
+        if (!_sliderCommitter.IsEditingOrSyncing)
+        {
+            BatUpSlider.Value = Math.Clamp(b.ChargeUpLimitPercent, 50, 100);
+            BatUpText.Text = $"{b.ChargeUpLimitPercent}%";
+            BatDownSlider.Value = Math.Clamp(b.ChargeDownLimitPercent, 40, 95);
+            BatDownText.Text = $"{b.ChargeDownLimitPercent}%";
+        }
 
         RefreshTelemetry(st.Telemetry);
         _suppress = false;
@@ -57,10 +81,10 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
     {
         bool light = _vm.IsLightTheme;
         var green = ThemeBrushHelper.GetColor("AccentGreenBrush", light);
-        var amber = ThemeBrushHelper.GetColor("AccentAmberBrush", light);
+        var sky = ThemeBrushHelper.GetColor("AccentSkyBrush", light);
 
         HeroBatteryRing.IsLightTheme = light;
-        HeroBatteryRing.SetGauge(tel.BatteryPercent / 100.0, $"{tel.BatteryPercent}%", _vm.EffectiveOnBattery ? "电池放电" : "电源供电中", _vm.EffectiveOnBattery ? amber : green, 108);
+        HeroBatteryRing.SetGauge(tel.BatteryPercent / 100.0, $"{tel.BatteryPercent}%", _vm.EffectiveOnBattery ? "电池放电" : "电源供电中", _vm.EffectiveOnBattery ? sky : green, 108);
 
         BatHealthStatusTag.Text = tel.BatteryAbnormal ? "建议检查电池状态" : "电池状态健康";
         BatHealthBig.Text = $"{tel.BatteryHealthPercent:0}%";
@@ -95,6 +119,7 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
     {
         if (sender is Button { Tag: string tag } && Enum.TryParse<BatteryHealthMode>(tag, out var mode))
         {
+            _sliderCommitter.CancelPending();
             var next = mode switch
             {
                 BatteryHealthMode.Performance100 => new BatterySettings { HealthMode = mode, ChargeUpLimitPercent = 100, ChargeDownLimitPercent = 95 },
@@ -102,15 +127,36 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
                 BatteryHealthMode.Healthy60      => new BatterySettings { HealthMode = mode, ChargeUpLimitPercent = 60, ChargeDownLimitPercent = 50 },
                 _                                => _vm.State.Battery with { HealthMode = BatteryHealthMode.Custom }
             };
-            await _vm.UpdateBatteryAsync(next);
+            Control[] batBtns = { BatMode_100, BatMode_80, BatMode_60, BatMode_Custom };
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                batBtns,
+                () => _vm.UpdateBatteryAsync(next),
+                shimmerRail: BatModeRail,
+                onDelayedBusyStart: () => SetBatSyncBusy(true),
+                onDelayedBusyEnd: () => SetBatSyncBusy(false));
         }
     }
 
-    private async void BatSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    private void BatSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppress) return;
         int up = (int)BatUpSlider.Value;
-        int dn = Math.Min((int)BatDownSlider.Value, up - 5);
-        await _vm.UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Custom, ChargeUpLimitPercent = up, ChargeDownLimitPercent = Math.Max(40, dn) });
+        int dn = Math.Max(40, Math.Min((int)BatDownSlider.Value, up - 5));
+        BatUpText.Text = $"{up}%";
+        BatDownText.Text = $"{dn}%";
+        _sliderCommitter.Schedule();
+    }
+
+    private async Task CommitBatterySlidersAsync()
+    {
+        int up = (int)BatUpSlider.Value;
+        int dn = Math.Max(40, Math.Min((int)BatDownSlider.Value, up - 5));
+        await _vm.UpdateBatteryAsync(new BatterySettings
+        {
+            HealthMode = BatteryHealthMode.Custom,
+            ChargeUpLimitPercent = up,
+            ChargeDownLimitPercent = dn
+        });
     }
 }

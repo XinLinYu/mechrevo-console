@@ -393,7 +393,7 @@
             </Grid.RowDefinitions>
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <ctrl:LucideIcon Glyph="Monitor" IconSize="18" Foreground="{ThemeResource AccentAmberBrush}" />
+                <ctrl:LucideIcon Glyph="Monitor" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
                 <StackPanel Spacing="1">
                   <TextBlock x:Name="MuxModalTitle" Text="切换至独显直连模式" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   <TextBlock Text="更改显卡输出模式需要重新启动电脑" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
@@ -485,7 +485,7 @@
       <Grid x:Name="OemConflictBackdrop" Grid.RowSpan="2" Visibility="Collapsed"
             Background="{ThemeResource OverlayBackdropBrush}">
         <Border x:Name="OemConflictPanel" Width="480" VerticalAlignment="Center"
-                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentAmberBrush}" BorderThickness="1">
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto" />
@@ -495,7 +495,7 @@
 
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="20" Foreground="{ThemeResource AccentAmberBrush}" />
+                <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="20" Foreground="{ThemeResource AccentTealBrush}" />
                 <StackPanel Spacing="1">
                   <TextBlock Text="检测到原厂控制中心正在运行" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   <TextBlock Text="两个控制台同时运行会导致强冷弹窗重复、风扇与功耗指令冲突" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
@@ -508,7 +508,7 @@
                          Text="为确保稳定顺畅的硬件控制，建议彻底关闭原厂控制台服务与后台常驻进程并切换至本控制台。此操作仅停用服务与自启，绝不会卸载或删除原厂程序，随时可在「我的设备」中一键恢复。" />
               <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="12,9">
                 <TextBlock x:Name="OemConflictDetailList" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
-                           Foreground="{ThemeResource AccentAmberBrush}" TextWrapping="Wrap" Text="正在运行：GCUBridge / GCUService" />
+                           Foreground="{ThemeResource AccentTealBrush}" TextWrapping="Wrap" Text="正在运行：GCUBridge / GCUService" />
               </Border>
               <TextBlock x:Name="OemConflictBusyText" Visibility="Collapsed" FontSize="12" Foreground="{ThemeResource AccentTealBrush}"
                          Text="正在请求管理员授权并安全接管硬件通道，请稍候..." />

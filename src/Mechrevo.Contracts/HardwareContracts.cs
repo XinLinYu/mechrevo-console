@@ -123,6 +123,7 @@ public sealed record AppProfileBindingRule
     public string AppName { get; init; } = "";
     public string ProcessName { get; init; } = "";
     public string ExecutablePath { get; init; } = "";
+    public string SourcePlatform { get; init; } = "";
     public OperatingMode TargetMode { get; init; } = OperatingMode.Turbo;
     public bool EnableFanBoost { get; init; }
     public bool Enabled { get; init; } = true;

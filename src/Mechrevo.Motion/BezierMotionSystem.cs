@@ -917,6 +917,72 @@ public static class BezierMotionSystem
         v.Properties.InsertVector3("Translation", Vector3.Zero);
     }
 
+    /// <summary>
+    /// GPU DirectComposition 240Hz continuous spinner rotation (runs independently on composition thread,
+    /// immune to main-thread pauses and respecting reduced-motion preferences).
+    /// </summary>
+    public static void StartSpinnerRotation(FrameworkElement spinner, int periodMs = 780)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(spinner);
+        float w = (float)(spinner.ActualWidth > 0 ? spinner.ActualWidth : (double.IsNaN(spinner.Width) ? 14.0 : spinner.Width));
+        float h = (float)(spinner.ActualHeight > 0 ? spinner.ActualHeight : (double.IsNaN(spinner.Height) ? 14.0 : spinner.Height));
+        v.CenterPoint = new Vector3(w / 2f, h / 2f, 0f);
+        v.StopAnimation("RotationAngleInDegrees");
+
+        if (!AnimationsEnabled)
+        {
+            v.RotationAngleInDegrees = 0f;
+            return;
+        }
+
+        var c = v.Compositor;
+        var linear = c.CreateLinearEasingFunction();
+        var rot = c.CreateScalarKeyFrameAnimation();
+        rot.InsertKeyFrame(0f, 0f);
+        rot.InsertKeyFrame(1f, 360f, linear);
+        rot.Duration = TimeSpan.FromMilliseconds(Math.Max(320, periodMs * DurationMultiplier));
+        rot.IterationBehavior = AnimationIterationBehavior.Forever;
+        v.StartAnimation("RotationAngleInDegrees", rot);
+    }
+
+    public static void StopSpinnerRotation(FrameworkElement spinner)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(spinner);
+        v.StopAnimation("RotationAngleInDegrees");
+        v.RotationAngleInDegrees = 0f;
+    }
+
+    /// <summary>
+    /// Subtle GPU opacity pulse on a 2px segmented-strip rail bar while an asynchronous hardware write is in flight.
+    /// </summary>
+    public static void StartRailShimmerPulse(FrameworkElement railBar)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(railBar);
+        v.StopAnimation("Opacity");
+        if (!AnimationsEnabled)
+        {
+            v.Opacity = 0.72f;
+            return;
+        }
+
+        var c = v.Compositor;
+        var ease = CreateEasing(c, MotionTier.T5OrganicBreathing);
+        var op = c.CreateScalarKeyFrameAnimation();
+        op.InsertKeyFrame(0f, 1.0f);
+        op.InsertKeyFrame(0.5f, 0.34f, ease);
+        op.InsertKeyFrame(1f, 1.0f, ease);
+        op.Duration = TimeSpan.FromMilliseconds(760);
+        op.IterationBehavior = AnimationIterationBehavior.Forever;
+        v.StartAnimation("Opacity", op);
+    }
+
+    public static void StopRailShimmerPulse(FrameworkElement railBar)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(railBar);
+        v.StopAnimation("Opacity");
+        v.Opacity = 1.0f;
+    }
+
     // Legacy compatibility shims
     public static void AnimateBentoCascade(IReadOnlyList<UIElement> items) => AnimateArchitecturalReveal(items);
     public static void AttachTactileCardBehavior(FrameworkElement element, float hoverLiftY = 0f, float pressScale = 0.985f)

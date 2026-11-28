@@ -738,7 +738,7 @@ public sealed class HardwareOrchestrator : IDisposable
                     Title = enabled ? "一键强冷已开启" : "一键强冷已关闭",
                     Subtitle = enabled ? "双风扇全速散热降温" : "已恢复智能温控调速",
                     IconGlyph = "\uE9CA",
-                    AccentHex = enabled ? "#F59E0B" : "#14B8A6"
+                    AccentHex = "#14B8A6"
                 });
             }
             return (true, enabled ? "一键强冷已开启" : "一键强冷已关闭", _state);
@@ -749,6 +749,7 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            var prev = _state.Performance;
             bool onBattery = !_state.Telemetry.AcOnline && _state.Preferences.BatteryAutoSaveEnabled;
             var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(updated.CpuPl1Watts, updated.CpuPl2Watts, updated.CpuPl4Watts);
             var safeCurve = updated.FanCurve with
@@ -757,9 +758,46 @@ public sealed class HardwareOrchestrator : IDisposable
                 GpuPoints = SafetyGuardrails.SanitizeFanCurve(updated.FanCurve.GpuPoints, updated.FanCurve.SafetyFloorEnabled)
             };
             var clean = updated with { CpuPl1Watts = pl1, CpuPl2Watts = pl2, CpuPl4Watts = pl4, FanCurve = safeCurve };
-            _lastSelfModeWriteUtc = DateTime.UtcNow;
-            _lastSelfFanBoostWriteUtc = DateTime.UtcNow;
-            _perf.ApplyModeAndSettings(clean, onBattery);
+
+            bool modeOrBoostChanged = prev.Mode != clean.Mode || prev.FanBoostEnabled != clean.FanBoostEnabled;
+            bool voltageChanged = prev.CpuVoltageOffsetMv != clean.CpuVoltageOffsetMv;
+            bool powerOrGpuChanged =
+                prev.CpuPl1Watts != clean.CpuPl1Watts ||
+                prev.CpuPl2Watts != clean.CpuPl2Watts ||
+                prev.CpuPl4Watts != clean.CpuPl4Watts ||
+                prev.CpuTccOffsetC != clean.CpuTccOffsetC ||
+                voltageChanged ||
+                prev.GpuCoreClockOffsetMhz != clean.GpuCoreClockOffsetMhz ||
+                prev.GpuMemClockOffsetMhz != clean.GpuMemClockOffsetMhz ||
+                prev.GpuConfigurableTgpWatts != clean.GpuConfigurableTgpWatts ||
+                prev.GpuDynamicBoostWatts != clean.GpuDynamicBoostWatts ||
+                prev.GpuTempLimitC != clean.GpuTempLimitC;
+            bool whisperChanged =
+                prev.WhisperModeEnabled != clean.WhisperModeEnabled ||
+                prev.WhisperTargetFps != clean.WhisperTargetFps;
+            bool fanCurveChanged = !AreFanCurvesEqual(prev.FanCurve, clean.FanCurve);
+
+            // ADR-0006 safety boundary: ANY mode/boost transition runs full OEM ApplyModeAndSettings;
+            // only strictly isolated same-mode sub-operations skip unrelated hardware domains.
+            if (modeOrBoostChanged || (powerOrGpuChanged && fanCurveChanged))
+            {
+                _lastSelfModeWriteUtc = DateTime.UtcNow;
+                _lastSelfFanBoostWriteUtc = DateTime.UtcNow;
+                _perf.ApplyModeAndSettings(clean, onBattery);
+            }
+            else if (whisperChanged && !powerOrGpuChanged && !fanCurveChanged)
+            {
+                _perf.ApplyWhisperModeOnly(clean);
+            }
+            else if (fanCurveChanged && !powerOrGpuChanged && !whisperChanged)
+            {
+                _perf.ApplyFanCurveOnly(clean.FanCurve);
+            }
+            else if ((powerOrGpuChanged || whisperChanged) && !fanCurveChanged)
+            {
+                _perf.ApplyPowerAndGpuTuningOnly(clean, onBattery, voltageChanged);
+            }
+
             _state = _state with
             {
                 Performance = clean,
@@ -768,6 +806,26 @@ public sealed class HardwareOrchestrator : IDisposable
             SaveState();
             return _state;
         }
+    }
+
+    private static bool AreFanCurvesEqual(FanCurveTable a, FanCurveTable b)
+    {
+        if (a.IndependentControl != b.IndependentControl ||
+            a.SmoothSwitchMs != b.SmoothSwitchMs ||
+            a.SafetyFloorEnabled != b.SafetyFloorEnabled ||
+            a.CpuPoints.Count != b.CpuPoints.Count ||
+            a.GpuPoints.Count != b.GpuPoints.Count)
+            return false;
+
+        for (int i = 0; i < a.CpuPoints.Count; i++)
+        {
+            if (a.CpuPoints[i] != b.CpuPoints[i]) return false;
+        }
+        for (int i = 0; i < a.GpuPoints.Count; i++)
+        {
+            if (a.GpuPoints[i] != b.GpuPoints[i]) return false;
+        }
+        return true;
     }
 
     public (bool Success, string Message, ConsoleFullState State) UpdateGeneral(GeneralSettings updated)
@@ -960,7 +1018,7 @@ public sealed class HardwareOrchestrator : IDisposable
         var (title, sub, hex) = mode switch
         {
             OperatingMode.Office   => ("办公静音", "低噪节能 · 适合办公与长续航", "#38BDF8"),
-            OperatingMode.Turbo    => ("狂暴性能", "双核满血释放 · 高刷游戏首选", "#F59E0B"),
+            OperatingMode.Turbo    => ("狂暴性能", "双核满血释放 · 高刷游戏首选", "#14B8A6"),
             OperatingMode.Custom   => ("自定义模式", "应用自定义功耗与风扇曲线", "#14B8A6"),
             _                      => ("智能均衡", "性能与温控自动平衡", "#14B8A6")
         };
@@ -1106,7 +1164,7 @@ public sealed class HardwareOrchestrator : IDisposable
                     Title = actualBoost ? "一键强冷已开启" : "一键强冷已关闭",
                     Subtitle = actualBoost ? "双风扇全速散热降温" : "已恢复智能温控调速",
                     IconGlyph = "\uE9CA",
-                    AccentHex = actualBoost ? "#F59E0B" : "#14B8A6"
+                    AccentHex = "#14B8A6"
                 });
                 break;
 
@@ -1183,17 +1241,35 @@ public sealed class HardwareOrchestrator : IDisposable
     }
 }
 
+public readonly record struct IpcCallResult(bool PipeConnected, IpcResponse? Response);
+
 public sealed class ConsoleIpcClient
 {
     public async Task<IpcResponse?> SendAsync(string command, object? payload = null, int timeoutMs = 1500, CancellationToken ct = default)
     {
+        int connectMs = Math.Min(timeoutMs, 600);
+        int totalMs = Math.Max(timeoutMs, 1500);
+        var res = await SendDetailedAsync(command, payload, connectMs, totalMs, ct);
+        return res.Response;
+    }
+
+    public async Task<IpcCallResult> SendDetailedAsync(
+        string command,
+        object? payload = null,
+        int connectTimeoutMs = 450,
+        int totalTimeoutMs = 6000,
+        CancellationToken ct = default)
+    {
+        bool connected = false;
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            linkedCts.CancelAfter(Math.Max(timeoutMs, 1500));
+            linkedCts.CancelAfter(Math.Max(totalTimeoutMs, connectTimeoutMs + 500));
 
             using var pipe = new NamedPipeClientStream(".", IpcConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-            await pipe.ConnectAsync(timeoutMs, linkedCts.Token);
+            await pipe.ConnectAsync(connectTimeoutMs, linkedCts.Token).ConfigureAwait(false);
+            connected = true;
+
             var req = new IpcRequest
             {
                 Command = command,
@@ -1201,13 +1277,14 @@ public sealed class ConsoleIpcClient
             };
             using var writer = new StreamWriter(pipe, Encoding.UTF8, leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-            await writer.WriteLineAsync(JsonSerializer.Serialize(req).AsMemory(), linkedCts.Token);
-            string? respLine = await reader.ReadLineAsync(linkedCts.Token);
-            return string.IsNullOrWhiteSpace(respLine) ? null : JsonSerializer.Deserialize<IpcResponse>(respLine);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(req).AsMemory(), linkedCts.Token).ConfigureAwait(false);
+            string? respLine = await reader.ReadLineAsync(linkedCts.Token).ConfigureAwait(false);
+            var parsed = string.IsNullOrWhiteSpace(respLine) ? null : JsonSerializer.Deserialize<IpcResponse>(respLine);
+            return new IpcCallResult(true, parsed);
         }
         catch
         {
-            return null;
+            return new IpcCallResult(connected, null);
         }
     }
 }

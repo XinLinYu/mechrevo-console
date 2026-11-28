@@ -1161,14 +1161,17 @@ public sealed partial class MainWindow : Window
     private async void RailAutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressRailAutoStart) return;
-        await ViewModel.SetAutoStartAsync(RailAutoStartSwitch.IsOn);
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { RailAutoStartSwitch },
+            () => ViewModel.SetAutoStartAsync(RailAutoStartSwitch.IsOn));
     }
 
     private void RefreshTelemetryHeader(TelemetrySnapshot tel)
     {
         bool onBat = ViewModel.EffectiveOnBattery;
         TopPowerText.Text = onBat ? $"电池供电 · {tel.BatteryPercent}%" : $"电源已接通 · {tel.BatteryPercent}%";
-        TopPowerIcon.Foreground = ThemeBrushHelper.Get(onBat ? "AccentAmberBrush" : "AccentGreenBrush", ViewModel.IsLightTheme);
+        TopPowerIcon.Foreground = ThemeBrushHelper.Get(onBat ? "AccentSkyBrush" : "AccentGreenBrush", ViewModel.IsLightTheme);
 
         // #3 FIX: Sidebar "电池养护" right badge displays REAL current battery level %
         NavMeta_battery.Text = $"{tel.BatteryPercent}%";
@@ -1483,7 +1486,7 @@ public sealed partial class MainWindow : Window
             {
                 Title = cancelledUac ? "已取消安装更新" : "无法启动升级程序",
                 Subtitle = msg,
-                AccentHex = "#F59E0B"
+                AccentHex = cancelledUac ? "#14B8A6" : "#F43F5E"
             });
             return;
         }
@@ -1503,7 +1506,7 @@ public sealed partial class MainWindow : Window
             {
                 Title = "安装程序已退出",
                 Subtitle = "如需继续升级，可随时再次点击左上角升级图标",
-                AccentHex = "#F59E0B"
+                AccentHex = "#14B8A6"
             });
         }
         catch

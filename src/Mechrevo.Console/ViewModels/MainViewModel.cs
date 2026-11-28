@@ -103,7 +103,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     Title = "检查更新未完成",
                     Subtitle = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "请稍后检查网络连接后重试" : result.ErrorMessage,
-                    AccentHex = "#F59E0B"
+                    AccentHex = "#F43F5E"
                 });
             }
         }
@@ -184,7 +184,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     Title = "已切换至智能均衡",
                     Subtitle = "检测到拔掉电源，已开启电池节能保护",
-                    AccentHex = "#F59E0B"
+                    AccentHex = "#14B8A6"
                 });
             }
             _lastAcOnline = snap.AcOnline;
@@ -203,9 +203,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _guardianBusy = true;
         try
         {
-            // When TrayOsd is alive, TrayOsd owns background idle-sleep & app-binding evaluation;
-            // we still keep UI badges refreshed!
-            if (OemTakeoverManager.IsTrayOsdRunning())
+            // Run process check off the UI thread to prevent micro-stutters every 2 seconds!
+            bool trayRunning = await Task.Run(OemTakeoverManager.IsTrayOsdRunning);
+            if (trayRunning)
             {
                 var running = await Task.Run(ShellShortcutHelper.SnapshotNormalizedRunningProcesses);
                 _localBindingEvaluator.Evaluate(
@@ -301,7 +301,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 Title = "当前使用电池供电",
                 Subtitle = "已启用电池节能保护，接入电源后可开启高性能模式",
-                AccentHex = "#F59E0B"
+                AccentHex = "#14B8A6"
             });
             return;
         }
@@ -313,7 +313,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var (t, s, hex) = mode switch
             {
                 OperatingMode.Office => ("已切换至办公静音", "低噪运行，适合办公与外出续航", "#38BDF8"),
-                OperatingMode.Turbo  => ("已切换至狂暴性能", "满血释放整机性能，高刷大型游戏首选", "#F59E0B"),
+                OperatingMode.Turbo  => ("已切换至狂暴性能", "满血释放整机性能，高刷大型游戏首选", "#14B8A6"),
                 OperatingMode.Custom => ("已切换至自定义模式", "应用您的自定义功耗与风扇曲线", "#14B8A6"),
                 _                    => ("已切换至智能均衡", "性能与温控自动平衡，日常推荐", "#14B8A6")
             };
@@ -321,7 +321,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         else
         {
-            TriggerOsd(new HardwareOsdEvent { Title = "模式切换受保护", Subtitle = msg, AccentHex = "#F59E0B" });
+            TriggerOsd(new HardwareOsdEvent { Title = "模式切换受保护", Subtitle = msg, AccentHex = "#F43F5E" });
         }
     }
 
@@ -335,7 +335,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             Title = ok ? (next ? "一键强冷已开启" : "一键强冷已关闭") : "一键强冷切换失败",
             Subtitle = ok ? (next ? "双风扇全速散热降温" : "已恢复智能温控调速") : msg,
-            AccentHex = ok ? (next ? "#F59E0B" : "#14B8A6") : "#F43F5E"
+            AccentHex = ok ? "#14B8A6" : "#F43F5E"
         });
     }
 
@@ -373,7 +373,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             Title = ok ? "显卡输出模式已保存" : "需要后台硬件服务权限",
             Subtitle = ok ? "重新启动电脑后即可切换生效" : msg,
-            AccentHex = ok ? "#14B8A6" : "#F59E0B"
+            AccentHex = ok ? "#14B8A6" : "#F43F5E"
         });
         return (ok, msg);
     }
@@ -478,7 +478,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     Title = "未启用开机自启",
                     Subtitle = $"需要管理员权限屏蔽原厂控制台自启：{tkMsg}",
-                    AccentHex = "#F59E0B"
+                    AccentHex = "#F43F5E"
                 });
                 return (false, tkMsg);
             }
@@ -509,7 +509,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         new("go-overview", "前往：首页总览", "查看核心温度、双风扇转速与快捷开关", "页面", LucideGlyph.Grid, "overview", () => NavigateRequested?.Invoke("overview")),
         new("go-general", "前往：常规与显卡", "独显直连、Win 键锁定、触控板与摄像头开关", "页面", LucideGlyph.Sliders, "general", () => NavigateRequested?.Invoke("general")),
         new("go-perf", "前往：性能与散热", "四档运行模式、功耗调节与自定义风扇曲线", "页面", LucideGlyph.Gauge, "performance", () => NavigateRequested?.Invoke("performance")),
-        new("go-bindings", "前往：应用绑定", "打开软件或游戏时自动切换性能模式并弹出系统通知", "页面", LucideGlyph.Layers, "bindings", () => NavigateRequested?.Invoke("bindings")),
+        new("go-bindings", "前往：应用绑定", "打开软件或游戏时自动切换性能模式，支持一键导入平台游戏", "页面", LucideGlyph.Layers, "bindings", () => NavigateRequested?.Invoke("bindings")),
         new("go-light", "前往：键盘背光", "自定义键盘灯光色彩、动态灯效与亮度", "页面", LucideGlyph.Keyboard, "lighting", () => NavigateRequested?.Invoke("lighting")),
         new("go-bat", "前往：电池养护", "设置 100% / 80% / 60% 充电保护上限", "页面", LucideGlyph.Battery, "battery", () => NavigateRequested?.Invoke("battery")),
         new("go-disp", "前往：显示与色彩", "护眼低蓝光、色温调节与出厂专业校色", "页面", LucideGlyph.Monitor, "display", () => NavigateRequested?.Invoke("display")),

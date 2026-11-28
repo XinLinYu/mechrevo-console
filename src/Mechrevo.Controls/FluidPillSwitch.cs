@@ -81,6 +81,11 @@ public sealed class FluidPillSwitch : UserControl
             AnimateThumbPosition(animate: false);
         };
 
+        IsEnabledChanged += (_, _) =>
+        {
+            _track.Opacity = IsEnabled ? 1.0 : 0.55;
+        };
+
         PointerEntered += (_, _) => { _hovered = true; UpdateColors(); };
         PointerExited += (_, _) => { _hovered = false; _pressed = false; AnimateThumbStretch(false); UpdateColors(); };
         PointerPressed += (_, e) =>

@@ -107,12 +107,14 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         {
             CheckUpdateBtn.IsEnabled = false;
             CheckUpdateLabel.Text = "检查中...";
-            CheckUpdateIco.Glyph = LucideGlyph.RefreshCw;
-            CheckUpdateIco.Foreground = ThemeBrushHelper.Get("TextSecondaryBrush", light);
-            CheckUpdateBtn.BorderBrush = ThemeBrushHelper.Get("HairlineStrongBrush", light);
+            CheckUpdateIco.Glyph = LucideGlyph.Loader;
+            CheckUpdateIco.Foreground = ThemeBrushHelper.Get("AccentTealBrush", light);
+            CheckUpdateBtn.BorderBrush = ThemeBrushHelper.Get("AccentTealBrush", light);
+            BezierMotionSystem.StartSpinnerRotation(CheckUpdateIco);
             return;
         }
 
+        BezierMotionSystem.StopSpinnerRotation(CheckUpdateIco);
         CheckUpdateBtn.IsEnabled = true;
         if (snap.Stage == UpdateStage.ReadyToInstall && snap.Release is not null)
         {
@@ -153,7 +155,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
     {
         if (_suppress) return;
         if ((StartupModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && Enum.TryParse<OperatingMode>(s, out var mode))
-            await _vm.SetStartupModeAsync(mode);
+            await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { StartupModeCombo }, () => _vm.SetStartupModeAsync(mode));
     }
 
     private async void CloseBehaviorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -161,78 +163,97 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         if (_suppress) return;
         if ((CloseBehaviorCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && Enum.TryParse<CloseWindowBehavior>(s, out var behavior))
         {
-            await _vm.UpdatePreferencesAsync(_vm.State.Preferences with { CloseBehavior = behavior }, new HardwareOsdEvent
-            {
-                Title = "关闭窗口偏好已保存",
-                Subtitle = behavior switch
+            await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { CloseBehaviorCombo }, () =>
+                _vm.UpdatePreferencesAsync(_vm.State.Preferences with { CloseBehavior = behavior }, new HardwareOsdEvent
                 {
-                    CloseWindowBehavior.MinimizeToTray => "点击关闭按钮时将自动最小化到系统托盘",
-                    CloseWindowBehavior.ExitCompletely => "点击关闭按钮时将直接彻底退出程序",
-                    _ => "每次点击关闭按钮时将弹出确认选择"
-                }
-            });
+                    Title = "关闭窗口偏好已保存",
+                    Subtitle = behavior switch
+                    {
+                        CloseWindowBehavior.MinimizeToTray => "点击关闭按钮时将自动最小化到系统托盘",
+                        CloseWindowBehavior.ExitCompletely => "点击关闭按钮时将直接彻底退出程序",
+                        _ => "每次点击关闭按钮时将弹出确认选择"
+                    }
+                }));
         }
     }
 
     private async void AutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
-        await _vm.SetAutoStartAsync(TrayAutoStartSwitch.IsOn);
+        await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { TrayAutoStartSwitch }, () => _vm.SetAutoStartAsync(TrayAutoStartSwitch.IsOn));
     }
 
     private async void BatAutoSaveSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
         bool on = BatAutoSaveSwitch.IsOn;
-        await _vm.UpdatePreferencesAsync(_vm.State.Preferences with { BatteryAutoSaveEnabled = on }, new HardwareOsdEvent
-        {
-            Title = on ? "电池自动节能保护已开启" : "电池自动节能保护已关闭",
-            Subtitle = on ? "离电时将自动限制狂暴与超频模式以保护电池" : "离电时将允许自由切换全部性能模式"
-        });
+        await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { BatAutoSaveSwitch }, () =>
+            _vm.UpdatePreferencesAsync(_vm.State.Preferences with { BatteryAutoSaveEnabled = on }, new HardwareOsdEvent
+            {
+                Title = on ? "电池自动节能保护已开启" : "电池自动节能保护已关闭",
+                Subtitle = on ? "离电时将自动限制狂暴与超频模式以保护电池" : "离电时将允许自由切换全部性能模式"
+            }));
     }
 
     private async void AutoRestoreSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
         bool on = AutoRestoreSwitch.IsOn;
-        await _vm.UpdatePreferencesAsync(_vm.State.Preferences with { AutoRestoreOnCrashEnabled = on }, new HardwareOsdEvent
-        {
-            Title = on ? "异常重启自动恢复已开启" : "异常重启自动恢复已关闭",
-            Subtitle = on ? "检测到意外重启或蓝屏时将自动重置超频与风扇曲线" : "意外重启后将保留当前自定义参数"
-        });
+        await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { AutoRestoreSwitch }, () =>
+            _vm.UpdatePreferencesAsync(_vm.State.Preferences with { AutoRestoreOnCrashEnabled = on }, new HardwareOsdEvent
+            {
+                Title = on ? "异常重启自动恢复已开启" : "异常重启自动恢复已关闭",
+                Subtitle = on ? "检测到意外重启或蓝屏时将自动重置超频与风扇曲线" : "意外重启后将保留当前自定义参数"
+            }));
     }
 
     private async void TakeoverAction_Click(object sender, RoutedEventArgs e)
     {
         TakeoverActionBtn.IsEnabled = false;
-        var (ok, msg) = await OemTakeoverManager.RunElevatedTakeoverAsync(_vm.State.Preferences.AutoStartEnabled);
-        TakeoverActionBtn.IsEnabled = true;
-        if (ok)
+        TakeoverActionBtn.Content = "接管处理中...";
+        try
         {
-            await Task.Delay(400);
-            await _vm.ReconnectBackendAsync();
-            OemTakeoverManager.EnsureTrayOsdRunning();
-            _vm.TriggerOsd(new HardwareOsdEvent { Title = "无损接管已完成", Subtitle = "原厂服务已停止，全部硬件通道已激活", AccentHex = "#14B8A6" });
+            var (ok, msg) = await OemTakeoverManager.RunElevatedTakeoverAsync(_vm.State.Preferences.AutoStartEnabled);
+            if (ok)
+            {
+                await Task.Delay(400);
+                await _vm.ReconnectBackendAsync();
+                OemTakeoverManager.EnsureTrayOsdRunning();
+                _vm.TriggerOsd(new HardwareOsdEvent { Title = "无损接管已完成", Subtitle = "原厂服务已停止，全部硬件通道已激活", AccentHex = "#14B8A6" });
+            }
+            else
+            {
+                _vm.TriggerOsd(new HardwareOsdEvent { Title = "接管未完成", Subtitle = msg, AccentHex = "#F43F5E" });
+            }
         }
-        else
+        finally
         {
-            _vm.TriggerOsd(new HardwareOsdEvent { Title = "接管未完成", Subtitle = msg, AccentHex = "#F59E0B" });
+            TakeoverActionBtn.Content = "启用独立接管";
+            TakeoverActionBtn.IsEnabled = true;
         }
     }
 
     private async void RestoreOem_Click(object sender, RoutedEventArgs e)
     {
         RestoreOemBtn.IsEnabled = false;
-        var (ok, msg) = await OemTakeoverManager.RunElevatedRestoreOriginalAsync();
-        RestoreOemBtn.IsEnabled = true;
-        if (ok)
+        RestoreOemBtn.Content = "正在恢复原厂...";
+        try
         {
-            _vm.TriggerOsd(new HardwareOsdEvent { Title = "已恢复原厂控制台", Subtitle = "原厂服务与开机自启已 100% 还原", AccentHex = "#22C55E" });
-            await _vm.ReconnectBackendAsync();
+            var (ok, msg) = await OemTakeoverManager.RunElevatedRestoreOriginalAsync();
+            if (ok)
+            {
+                _vm.TriggerOsd(new HardwareOsdEvent { Title = "已恢复原厂控制台", Subtitle = "原厂服务与开机自启已 100% 还原", AccentHex = "#22C55E" });
+                await _vm.ReconnectBackendAsync();
+            }
+            else
+            {
+                _vm.TriggerOsd(new HardwareOsdEvent { Title = "恢复原厂未完成", Subtitle = msg, AccentHex = "#F43F5E" });
+            }
         }
-        else
+        finally
         {
-            _vm.TriggerOsd(new HardwareOsdEvent { Title = "恢复原厂未完成", Subtitle = msg, AccentHex = "#F59E0B" });
+            RestoreOemBtn.Content = "恢复原厂控制台";
+            RestoreOemBtn.IsEnabled = true;
         }
     }
 

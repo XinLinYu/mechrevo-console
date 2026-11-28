@@ -131,7 +131,53 @@ public sealed class PerformanceEngine
             _ec.TryWriteByte(EcRegisterMap.ApOemByte3, b1957);
         }
 
-        // 4. CPU PL1 / PL2 / PL4 & TCC offset
+        // 4..7. CPU power limits, GPU cTGP/DB & NVAPI
+        ApplyPowerAndGpuRegisters(settings, onBattery);
+
+        // 5. Fan switch smooth speed (EC 1927) & 8. Complete RAM Fan 1.5 16-point curves
+        ApplyFanCurveOnly(settings.FanCurve);
+
+        // 9. Persist PowerMode & CPU Voltage Offset in UEFI NVRAM if available
+        WriteUefiPowerAndVoltage(settings, onBattery, writePowerMode: true);
+    }
+
+    /// <summary>
+    /// Isolated same-mode update: WhisperMode 2.0 only (zero EC / UEFI overhead).
+    /// </summary>
+    public void ApplyWhisperModeOnly(PerformanceSettings settings)
+    {
+        try
+        {
+            int wmSetting = settings.WhisperTargetFps <= 30 ? 0 : settings.WhisperTargetFps <= 40 ? 1 : 2;
+            NativeBridge.McNvSetWhisperMode(settings.WhisperModeEnabled ? 1 : 0, wmSetting, settings.WhisperTargetFps);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Isolated same-mode update: writes smooth-switch rate + complete 2-channel RAM Fan 1.5 table.
+    /// </summary>
+    public void ApplyFanCurveOnly(FanCurveTable fanCurve)
+    {
+        int steps100ms = Math.Clamp(fanCurve.SmoothSwitchMs / 100, 1, 127);
+        _ec.TryWriteByte(EcRegisterMap.FanSwitchSpeed100ms, (byte)(steps100ms | 0x80));
+        WriteRamFan1p5Table(fanCurve);
+    }
+
+    /// <summary>
+    /// Isolated same-mode update: CPU PL/TCC, GPU cTGP/DB, NVAPI OC/Thermal/Whisper &amp; UEFI voltage
+    /// without rewriting an unchanged RAM Fan 1.5 curve table.
+    /// </summary>
+    public void ApplyPowerAndGpuTuningOnly(PerformanceSettings settings, bool onBattery, bool voltageChanged)
+    {
+        ApplyPowerAndGpuRegisters(settings, onBattery);
+        if (voltageChanged)
+            WriteUefiPowerAndVoltage(settings, onBattery, writePowerMode: false);
+    }
+
+    private void ApplyPowerAndGpuRegisters(PerformanceSettings settings, bool onBattery)
+    {
+        // CPU PL1 / PL2 / PL4 & TCC offset
         var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(settings.CpuPl1Watts, settings.CpuPl2Watts, settings.CpuPl4Watts);
         if (onBattery)
         {
@@ -143,11 +189,7 @@ public sealed class PerformanceEngine
         _ec.TryWriteByte(EcRegisterMap.Pl4Setting, (byte)pl4);
         _ec.TryWriteByte(EcRegisterMap.CpuTccOffset, (byte)(Math.Clamp(settings.CpuTccOffsetC, 0, 30) | 0x80));
 
-        // 5. Fan switch smooth speed (EC 1927)
-        int steps100ms = Math.Clamp(settings.FanCurve.SmoothSwitchMs / 100, 1, 127);
-        _ec.TryWriteByte(EcRegisterMap.FanSwitchSpeed100ms, (byte)(steps100ms | 0x80));
-
-        // 6. GPU cTGP & Dynamic Boost (EC 1859..1862)
+        // GPU cTGP & Dynamic Boost (EC 1859..1862)
         if (_ec.TryReadByte(EcRegisterMap.GpuCtgpDbCtrl, out byte b1859))
         {
             bool allowDb = !onBattery && settings.GpuDynamicBoostWatts > 0;
@@ -159,7 +201,7 @@ public sealed class PerformanceEngine
         _ec.TryWriteByte(EcRegisterMap.GpuDbTotalPower, 255);
         _ec.TryWriteByte(EcRegisterMap.GpuDbMaxBoost, (byte)(onBattery ? 0 : Math.Clamp(settings.GpuDynamicBoostWatts, 0, 25)));
 
-        // 7. NVAPI Core/Mem OC, Thermal Limit & WhisperMode 2.0
+        // NVAPI Core/Mem OC, Thermal Limit & WhisperMode 2.0
         try
         {
             int coreOc = onBattery ? 0 : Math.Clamp(settings.GpuCoreClockOffsetMhz, 0, 250);
@@ -171,15 +213,17 @@ public sealed class PerformanceEngine
             NativeBridge.McNvSetWhisperMode(settings.WhisperModeEnabled ? 1 : 0, wmSetting, settings.WhisperTargetFps);
         }
         catch { }
+    }
 
-        // 8. RAM Fan 1.5 16-point curves
-        WriteRamFan1p5Table(settings.FanCurve);
-
-        // 9. Persist PowerMode & CPU Voltage Offset in UEFI NVRAM if available
+    private void WriteUefiPowerAndVoltage(PerformanceSettings settings, bool onBattery, bool writePowerMode)
+    {
         if (_uefi.TryReadStruct(out var nvram, out int rawSize))
         {
-            nvram.PowerMode = (byte)settings.Mode;
-            nvram.ApExistFlag = 1;
+            if (writePowerMode)
+            {
+                nvram.PowerMode = (byte)settings.Mode;
+                nvram.ApExistFlag = 1;
+            }
             if (!onBattery && settings.CpuVoltageOffsetMv < 0)
             {
                 nvram.ICpuCoreVoltageOffsetValue = 0;

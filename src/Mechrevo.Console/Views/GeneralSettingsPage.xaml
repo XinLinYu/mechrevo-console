@@ -92,6 +92,10 @@
             <TextBlock Text="快捷功能开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             <TextBlock Text="与机身快捷键实时同步" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
           </StackPanel>
+          <StackPanel x:Name="GenLeftSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
+            <ctrl:LucideIcon x:Name="GenLeftSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="同步中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+          </StackPanel>
         </Grid>
 
         <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
@@ -160,6 +164,10 @@
             <ctrl:LucideIcon Glyph="Laptop" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
             <TextBlock Text="系统设备与电源" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             <TextBlock Text="无线连接、隐私设备与屏幕亮度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+          </StackPanel>
+          <StackPanel x:Name="GenRightSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
+            <ctrl:LucideIcon x:Name="GenRightSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="同步中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
           </StackPanel>
         </Grid>
 

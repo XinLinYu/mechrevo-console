@@ -14,7 +14,7 @@ public enum LucideGlyph
     Touchpad, Usb, Bell, Camera, Wifi, Bluetooth, Activity, Shield,
     Copy, RotateCcw, Power, Sparkles, Laptop, Zap, Check, Close, SlidersHorizontal,
     Minus, Maximize, Restore, Layers, Plus, Trash, FolderOpen, AlertTriangle, AutoTheme,
-    ArrowUpCircle, ArrowUp, ArrowDown, Download, RefreshCw, ExternalLink
+    ArrowUpCircle, ArrowUp, ArrowDown, Download, RefreshCw, ExternalLink, Loader, Gamepad
 }
 
 /// <summary>
@@ -387,6 +387,16 @@ public sealed class LucideIcon : UserControl
                 AddPath("M15 3 L21 3 L21 9");
                 AddLine(10, 14, 21, 3);
                 AddPath("M18 13 L18 19 A2 2 0 0 1 16 21 L5 21 A2 2 0 0 1 3 19 L3 8 A2 2 0 0 1 5 6 L11 6");
+                break;
+            case LucideGlyph.Loader:
+                AddPath("M21 12 A9 9 0 1 1 12 3");
+                break;
+            case LucideGlyph.Gamepad:
+                AddRect(2, 6, 20, 12, 3);
+                AddLine(6, 12, 10, 12);
+                AddLine(8, 10, 8, 14);
+                AddLine(15, 13, 15.05, 13);
+                AddLine(18, 11, 18.05, 11);
                 break;
         }
     }

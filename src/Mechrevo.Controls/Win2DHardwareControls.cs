@@ -298,7 +298,10 @@ public sealed class FanCurveEditorControl : UserControl
         {
             float liveX = TempToX(_displayTempC, p);
             using var liveDash = new CanvasStrokeStyle { CustomDashStyle = new[] { 3f, 3f } };
-            ds.DrawLine(liveX, p.T, liveX, p.T + p.H, Color.FromArgb(165, 245, 158, 11), 1.3f, liveDash);
+            var liveCol = _editGpu
+                ? (_isLightTheme ? Color.FromArgb(190, 2, 132, 199) : Color.FromArgb(185, 56, 189, 248))
+                : (_isLightTheme ? Color.FromArgb(190, 13, 148, 136) : Color.FromArgb(185, 20, 184, 166));
+            ds.DrawLine(liveX, p.T, liveX, p.T + p.H, liveCol, 1.3f, liveDash);
         }
 
         // Draggable nodes
