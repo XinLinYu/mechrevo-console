@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Mechrevo.Console.Services;
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Contracts;
 using Mechrevo.Controls;
@@ -161,7 +162,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // 1. App monogram badge
+            // 1. App real executable icon (instant monogram fallback -> async native .exe icon)
             var badge = new Border
             {
                 Width = 34,
@@ -182,6 +183,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            AppIconHelper.ApplyExecutableIconAsync(badge, rule.ExecutablePath, 22, DispatcherQueue);
             Grid.SetColumn(badge, 0);
             row.Children.Add(badge);
 
@@ -553,6 +555,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                 ColumnSpacing = 12
             };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -568,6 +571,26 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
             cb.Unchecked += (_, _) => { captured.Selected = false; UpdateImportSummaryAndConfirmButton(); };
             Grid.SetColumn(cb, 0);
             row.Children.Add(cb);
+
+            // Real game executable icon (Gamepad outline fallback -> async .exe icon, updates on candidate change)
+            var gameIconBox = new Border
+            {
+                Width = 34,
+                Height = 34,
+                Background = subtleBg,
+                BorderBrush = hairlineStrong,
+                BorderThickness = new Thickness(1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new LucideIcon
+                {
+                    Glyph = LucideGlyph.Gamepad,
+                    IconSize = 16,
+                    Foreground = mutedFg
+                }
+            };
+            AppIconHelper.ApplyExecutableIconAsync(gameIconBox, activeCand.FullPath, 24, DispatcherQueue);
+            Grid.SetColumn(gameIconBox, 1);
+            row.Children.Add(gameIconBox);
 
             // Title + Platform pill + Bound tag + Process path
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
@@ -619,7 +642,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             info.Children.Add(subText);
-            Grid.SetColumn(info, 1);
+            Grid.SetColumn(info, 2);
             row.Children.Add(info);
 
             // Multi-exe candidate selector when >1 candidate exists for an unbound game
@@ -656,9 +679,11 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                         cb.IsEnabled = true;
                     }
                     subText.Text = $"{nextCand.FileName}  ·  {captured.Game.InstallDirectory}";
+                    gameIconBox.Child = new LucideIcon { Glyph = LucideGlyph.Gamepad, IconSize = 16, Foreground = mutedFg };
+                    AppIconHelper.ApplyExecutableIconAsync(gameIconBox, nextCand.FullPath, 24, DispatcherQueue);
                     UpdateImportSummaryAndConfirmButton();
                 };
-                Grid.SetColumn(exeCombo, 2);
+                Grid.SetColumn(exeCombo, 3);
                 row.Children.Add(exeCombo);
             }
             else if (item.AlreadyBound)
@@ -670,7 +695,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                     Foreground = mutedFg,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                Grid.SetColumn(boundLbl, 2);
+                Grid.SetColumn(boundLbl, 3);
                 row.Children.Add(boundLbl);
             }
 
@@ -1006,24 +1031,54 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
         }
         else
         {
+            var hairlineStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
+            var subtleBg = ThemeBrushHelper.Get("SurfaceSubtleBrush", light);
             foreach (var app in apps)
             {
                 var row = new Grid
                 {
-                    Padding = new Thickness(20, 12, 20, 12),
+                    Padding = new Thickness(20, 11, 20, 11),
                     BorderBrush = hairline,
-                    BorderThickness = new Thickness(0, 0, 0, 1)
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    ColumnSpacing = 12
                 };
-                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2, Margin = new Thickness(0, 0, 84, 0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var appIconBox = new Border
+                {
+                    Width = 32,
+                    Height = 32,
+                    Background = subtleBg,
+                    BorderBrush = hairlineStrong,
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(app.AppName) ? "A" : app.AppName.Trim()[..1].ToUpperInvariant(),
+                        FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
+                        FontSize = 13,
+                        FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                        Foreground = primaryFg,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                AppIconHelper.ApplyExecutableIconAsync(appIconBox, app.ExecutablePath, 22, DispatcherQueue);
+                Grid.SetColumn(appIconBox, 0);
+                row.Children.Add(appIconBox);
+
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
                 info.Children.Add(new TextBlock { Text = app.AppName, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = primaryFg, TextTrimming = TextTrimming.CharacterEllipsis });
                 info.Children.Add(new TextBlock { Text = app.ProcessName, FontFamily = (FontFamily)Application.Current.Resources["MonoFont"], FontSize = 11, Foreground = mutedFg });
+                Grid.SetColumn(info, 1);
                 row.Children.Add(info);
 
                 var addBtn = new Button
                 {
                     Content = "添加",
                     Style = (Style)Application.Current.Resources["FlatActionButtonStyle"],
-                    HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Center,
                     Foreground = tealFg,
                     BorderBrush = tealFg
@@ -1034,6 +1089,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                     CloseRunningPicker();
                     await AddDiscoveredAppAsync(captured);
                 };
+                Grid.SetColumn(addBtn, 2);
                 row.Children.Add(addBtn);
                 RunningAppsListPanel.Children.Add(row);
             }

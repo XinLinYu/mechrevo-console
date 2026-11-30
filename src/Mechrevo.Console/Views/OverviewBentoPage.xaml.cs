@@ -1,6 +1,7 @@
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Contracts;
 using Mechrevo.Controls;
+using Mechrevo.Hardware.Core;
 using Mechrevo.Motion;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -54,6 +55,14 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
     public void RefreshFromState(ConsoleFullState st)
     {
         bool light = _vm.IsLightTheme;
+        var caps = st.Capabilities;
+        string shortCpu = HardwareCompatibilityEvaluator.FormatShortCpuName(caps.CpuName);
+        string shortGpu = HardwareCompatibilityEvaluator.FormatShortGpuName(caps.DGpuName);
+        HeroCpuBadge.Text = shortCpu;
+        HeroGpuBadge.Text = shortGpu;
+        HeroPanelBadge.Text = string.IsNullOrWhiteSpace(caps.DisplaySummary) ? "—" : caps.DisplaySummary;
+        CpuModelTitle.Text = shortCpu;
+        GpuModelTitle.Text = shortGpu;
         HeroModeLbl.Text = MainViewModel.GetModeFullTitle(st.Performance.Mode);
 
         // Flush 4-Mode Strip + Sliding Rail (Case 1)

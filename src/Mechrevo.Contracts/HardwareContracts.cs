@@ -61,15 +61,22 @@ public enum CloseWindowBehavior
 
 public sealed record HardwareCapabilities
 {
-    public string DeviceModel { get; init; } = "MECHREVO 旷世 16 Pro (GM6PQ7X)";
-    public string CpuName { get; init; } = "13th Gen Intel(R) Core(TM) i9-13900HX";
-    public string DGpuName { get; init; } = "NVIDIA GeForce RTX 4070 Laptop GPU";
-    public string IGpuName { get; init; } = "Intel(R) UHD Graphics";
-    public string PanelModel { get; init; } = "BOE0A3B (2560×1600 @ 240Hz)";
+    public string DeviceModel { get; init; } = "";
+    public string ShortModelName { get; init; } = "";
+    public string SystemManufacturer { get; init; } = "";
+    public string BaseBoardProduct { get; init; } = "";
+    public string CpuName { get; init; } = "";
+    public string DGpuName { get; init; } = "";
+    public string IGpuName { get; init; } = "";
+    public string PanelModel { get; init; } = "";
+    public string DisplaySummary { get; init; } = "";
     public string BiosVersion { get; init; } = "";
-    public string EcVersion { get; init; } = "1.23";
-    public int ProjectId { get; init; } = 16;
-    public int AdapterWatts { get; init; } = 240;
+    public string EcVersion { get; init; } = "";
+    public int ProjectId { get; init; }
+    public int AdapterWatts { get; init; }
+    public bool IsHardwareCompatible { get; init; } = true;
+    public bool IsCompatibilityEvaluated { get; init; }
+    public string CompatibilityNotice { get; init; } = "";
     public bool SupportsRamFan1p5 { get; init; } = true;
     public bool SupportsTurboMode { get; init; } = true;
     public bool SupportsOcSettings { get; init; } = true;
@@ -144,6 +151,7 @@ public sealed record AppPreferences
     public bool BatteryAutoSaveEnabled { get; init; } = true;
     public bool AutoRestoreOnCrashEnabled { get; init; } = true;
     public bool SleepAutoOffBacklightEnabled { get; init; } = true;
+    public TaskbarBluetoothSettings TaskbarBluetooth { get; init; } = new();
 }
 
 public sealed record GeneralSettings
@@ -350,6 +358,8 @@ public static class IpcConstants
 [JsonSerializable(typeof(AppBindingConfig))]
 [JsonSerializable(typeof(AppProfileBindingRule))]
 [JsonSerializable(typeof(AppPreferences))]
+[JsonSerializable(typeof(TaskbarBluetoothSettings))]
+[JsonSerializable(typeof(TaskbarBluetoothBatteryStyle))]
 [JsonSerializable(typeof(HardwareOsdEvent))]
 [JsonSerializable(typeof(IpcRequest))]
 [JsonSerializable(typeof(IpcResponse))]

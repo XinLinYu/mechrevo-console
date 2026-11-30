@@ -98,6 +98,8 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
     {
         _suppress = true;
         bool light = _vm.IsLightTheme;
+        PerfCpuModelLabel.Text = HardwareCompatibilityEvaluator.FormatShortCpuName(st.Capabilities.CpuName);
+        PerfGpuModelLabel.Text = HardwareCompatibilityEvaluator.FormatShortGpuName(st.Capabilities.DGpuName);
         var p = st.Performance;
 
         FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, ModeS_Office, p.Mode == OperatingMode.Office, light);

@@ -48,16 +48,16 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         bool light = _vm.IsLightTheme;
         var c = st.Capabilities;
 
-        SpecModel.Text = "机械革命 旷世 16 Pro";
-        SpecCpu.Text = string.IsNullOrWhiteSpace(c.CpuName) ? "第 13 代英特尔 酷睿 i9-13900HX" : c.CpuName;
-        SpecDGpu.Text = string.IsNullOrWhiteSpace(c.DGpuName) ? "NVIDIA GeForce RTX 4070 Laptop GPU" : c.DGpuName;
-        SpecPanel.Text = "16 英寸 2560 × 1600 · 240Hz 高刷屏";
-        SpecRam.Text = $"{st.Telemetry.RamTotalGb:0} GB DDR5 高速内存";
+        SpecModel.Text = string.IsNullOrWhiteSpace(c.DeviceModel) ? "当前电脑" : c.DeviceModel;
+        SpecCpu.Text = string.IsNullOrWhiteSpace(c.CpuName) ? "—" : c.CpuName;
+        SpecDGpu.Text = string.IsNullOrWhiteSpace(c.DGpuName) ? "—" : c.DGpuName;
+        SpecPanel.Text = string.IsNullOrWhiteSpace(c.PanelModel) ? "—" : c.PanelModel;
+        SpecRam.Text = st.Telemetry.RamTotalGb > 0 ? $"{st.Telemetry.RamTotalGb:0} GB 内存" : "—";
         string diskHealth = st.Telemetry.PrimaryDiskHealthPercent >= 0 ? $"（健康度 {st.Telemetry.PrimaryDiskHealthPercent}%）" : "";
         SpecDisk.Text = string.IsNullOrWhiteSpace(st.Telemetry.PrimaryDiskModel)
-            ? $"高速 NVMe 固态硬盘{diskHealth}"
+            ? $"固态硬盘{diskHealth}"
             : $"{st.Telemetry.PrimaryDiskModel}{diskHealth}";
-        SpecAdapter.Text = $"{(c.AdapterWatts > 0 ? c.AdapterWatts : 230)}W 原装电源适配器";
+        SpecAdapter.Text = c.AdapterWatts > 0 ? $"{c.AdapterWatts}W 电源适配器" : "—";
 
         StartupModeCombo.SelectedIndex = Math.Clamp((int)st.Takeover.ConfiguredStartupMode, 0, 3);
         CloseBehaviorCombo.SelectedIndex = Math.Clamp((int)st.Preferences.CloseBehavior, 0, 2);
@@ -260,7 +260,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
     private void CopySpecs_Click(object sender, RoutedEventArgs e)
     {
         BezierMotionSystem.TriggerIconImpulse(CopySpecsIco, scalePeak: 1.16f);
-        string text = $"机械革命 旷世 16 Pro\n处理器：{SpecCpu.Text}\n独立显卡：{SpecDGpu.Text}\n屏幕：{SpecPanel.Text}\n内存：{SpecRam.Text}\n硬盘：{SpecDisk.Text}\n电源：{SpecAdapter.Text}";
+        string text = $"{SpecModel.Text}\n处理器：{SpecCpu.Text}\n显卡：{SpecDGpu.Text}\n屏幕：{SpecPanel.Text}\n内存：{SpecRam.Text}\n硬盘：{SpecDisk.Text}\n电源：{SpecAdapter.Text}";
         var dp = new DataPackage();
         dp.SetText(text);
         Clipboard.SetContent(dp);

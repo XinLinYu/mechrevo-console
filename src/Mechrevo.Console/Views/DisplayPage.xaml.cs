@@ -80,6 +80,9 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
         DisplayTitleBanner.Text = d.FactoryCalibrationActive
             ? "出厂专业校色 · 精准色彩还原"
             : $"{presetCn}模式 · {d.ColorTempKelvin}K 自然白点";
+        DisplaySubBanner.Text = !string.IsNullOrWhiteSpace(st.Capabilities.DisplaySummary)
+            ? $"{st.Capabilities.DisplaySummary} · 实时色彩管理与专业校色"
+            : "实时色彩管理与护眼调校，支持加载专业校色文件";
 
         (Button Btn, TextBlock Lbl, DisplayPresetMode Mode)[] presets =
         {

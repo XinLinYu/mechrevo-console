@@ -28,7 +28,7 @@ public sealed partial class MainWindow : Window
 
     private readonly Dictionary<string, UserControl> _pageCache = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _toastHideTimer;
-    private readonly List<string> _navOrder = new() { "overview", "general", "performance", "bindings", "lighting", "battery", "display", "device" };
+    private readonly List<string> _navOrder = new() { "overview", "general", "performance", "bindings", "lighting", "battery", "display", "bluetooth", "device" };
     private readonly UISettings _uiSettings = new();
     private List<CommandPaletteItem> _allCommands = new();
 
@@ -69,9 +69,22 @@ public sealed partial class MainWindow : Window
         ViewModel.StateRefreshed += OnStateRefreshed;
         ViewModel.TelemetrySampled += OnTelemetrySampled;
         ViewModel.OsdRequested += ShowToast;
-        ViewModel.NavigateRequested += key => NavigateTo(key, animate: true);
+        ViewModel.NavigateRequested += key =>
+        {
+            if (string.Equals(key, "bluetooth:taskbar", StringComparison.OrdinalIgnoreCase))
+            {
+                NavigateTo("bluetooth", animate: true);
+                if (_pageCache.TryGetValue("bluetooth", out var p) && p is BluetoothPage bp)
+                    bp.OpenTaskbarSettingsModal();
+            }
+            else
+            {
+                NavigateTo(key, animate: true);
+            }
+        };
         ViewModel.UpdateStateChanged += OnUpdateStateChanged;
         ViewModel.UpdateModalRequested += OpenUpdateModal;
+        ViewModel.BluetoothSummaryChanged += OnBluetoothSummaryChanged;
 
         _toastHideTimer = DispatcherQueue.CreateTimer();
         _toastHideTimer.Interval = TimeSpan.FromMilliseconds(2200);
@@ -144,6 +157,8 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessageW(string lpString);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -153,9 +168,11 @@ public sealed partial class MainWindow : Window
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     private static readonly UIntPtr SubclassId = new(0x4D435256);
+    private static readonly uint WmMechrevoNavigatePage = RegisterWindowMessageW("Mechrevo.Console.NavigatePage");
     private const uint WM_SIZE = 0x0005;
     private const int SIZE_RESTORED = 0;
     private const int SIZE_MINIMIZED = 1;
+    private const int SW_RESTORE = 9;
     private const uint WM_STYLECHANGING = 0x007C;
     private const uint WM_NCCALCSIZE = 0x0083;
     private const uint WM_NCPAINT = 0x0085;
@@ -235,6 +252,22 @@ public sealed partial class MainWindow : Window
 
     private IntPtr FramelessWndProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, IntPtr dwRefData)
     {
+        if (WmMechrevoNavigatePage != 0 && uMsg == WmMechrevoNavigatePage)
+        {
+            int targetCode = unchecked((int)wParam.ToInt64());
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hwnd != IntPtr.Zero)
+                {
+                    ShowWindow(_hwnd, SW_RESTORE);
+                    SetForegroundWindow(_hwnd);
+                }
+                if (targetCode == 1 && !ViewModel.IsHardwareLocked)
+                    NavigateTo("bluetooth", animate: true);
+            });
+            return IntPtr.Zero;
+        }
+
         switch (uMsg)
         {
             case WM_SIZE:
@@ -645,6 +678,12 @@ public sealed partial class MainWindow : Window
 
     private void HandleWindowCloseRequest()
     {
+        if (ViewModel.IsHardwareLocked)
+        {
+            ExecuteExitCompletely();
+            return;
+        }
+
         var pref = ViewModel.State.Preferences.CloseBehavior;
         if (pref == CloseWindowBehavior.MinimizeToTray)
         {
@@ -777,6 +816,9 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            var cliArgs = Environment.GetCommandLineArgs();
+            ViewModel.ForceCompatibleOverride = cliArgs.Any(a => string.Equals(a, "--force-compatible", StringComparison.OrdinalIgnoreCase));
+
             await ViewModel.InitializeAsync();
             _allCommands = ViewModel.BuildCommandCatalog();
 
@@ -784,13 +826,13 @@ public sealed partial class MainWindow : Window
             ApplyThemePreference(ViewModel.State.Preferences.Theme, animate: false, showToast: false, persist: false);
             RefreshShellBindings(ViewModel.State);
 
-            var cliArgs = Environment.GetCommandLineArgs();
             bool skipOemPrompt = cliArgs.Any(a => string.Equals(a, "--skip-oem-check", StringComparison.OrdinalIgnoreCase));
             bool skipUpdateCheck = cliArgs.Any(a => string.Equals(a, "--no-update-check", StringComparison.OrdinalIgnoreCase));
             bool previewUpdateUi = cliArgs.Any(a => string.Equals(a, "--preview-update-ui", StringComparison.OrdinalIgnoreCase));
+            bool previewTaskbarSettings = cliArgs.Any(a => string.Equals(a, "--preview-taskbar-settings", StringComparison.OrdinalIgnoreCase));
             foreach (var a in cliArgs)
             {
-                if (a.StartsWith("--page=", StringComparison.OrdinalIgnoreCase))
+                if (a.StartsWith("--page=", StringComparison.OrdinalIgnoreCase) && !ViewModel.IsHardwareLocked)
                     NavigateTo(a["--page=".Length..].Trim().ToLowerInvariant(), animate: false);
                 else if (string.Equals(a, "--theme=light", StringComparison.OrdinalIgnoreCase))
                     ApplyThemePreference(ThemePreference.Light, animate: false, showToast: false, persist: false);
@@ -798,6 +840,27 @@ public sealed partial class MainWindow : Window
                     ApplyThemePreference(ThemePreference.Dark, animate: false, showToast: false, persist: false);
                 else if (string.Equals(a, "--maximize", StringComparison.OrdinalIgnoreCase))
                     ToggleMaximizeRestore();
+            }
+
+            // Hardware Compatibility Gate (ADR-0007): lock all feature modules & prompt immediately on unadapted PCs
+            if (ViewModel.IsHardwareLocked)
+            {
+                ApplyUnadaptedHardwareLockout(ViewModel.State.Capabilities);
+                OpenUnsupportedModal();
+                return;
+            }
+
+            if (previewTaskbarSettings)
+            {
+                NavigateTo("bluetooth", animate: false);
+                if (_pageCache.TryGetValue("bluetooth", out var btObj) && btObj is BluetoothPage btPage)
+                    btPage.OpenTaskbarSettingsModal();
+            }
+
+            // Ensure background TrayOsd is running when taskbar Bluetooth battery display is enabled on compatible hardware
+            if (!ViewModel.ForceCompatibleOverride && (ViewModel.State.Preferences.TaskbarBluetooth?.Enabled ?? true))
+            {
+                _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
             }
 
             if (previewUpdateUi)
@@ -831,6 +894,67 @@ public sealed partial class MainWindow : Window
             catch { }
         }
     }
+
+    private void ApplyUnadaptedHardwareLockout(HardwareCapabilities caps)
+    {
+        string model = string.IsNullOrWhiteSpace(caps.DeviceModel)
+            ? (string.IsNullOrWhiteSpace(caps.ShortModelName) ? "当前电脑" : caps.ShortModelName)
+            : caps.DeviceModel;
+
+        UnsupportedModelValue.Text = model;
+        UnsupportedBannerText.Text = $"当前电脑（{model}）暂未适配，为保护硬件已自动停用全部功能";
+        TopUnsupportedPill.Visibility = Visibility.Visible;
+        UnsupportedTopBanner.Visibility = Visibility.Visible;
+
+        // Disable all feature pages, navigation, search, switches, and interactive buttons
+        PageContentLockHost.IsEnabled = false;
+        PageContentLockHost.Opacity = 0.44;
+        CommandSearchButton.IsEnabled = false;
+        CommandSearchButton.Opacity = 0.45;
+        CollapseRailBtn.IsEnabled = false;
+        RailAutoStartSwitch.IsEnabled = false;
+        BtnDayMode.IsEnabled = false;
+        BtnDarkMode.IsEnabled = false;
+        BtnAutoMode.IsEnabled = false;
+        TitleUpgradeBtn.IsEnabled = false;
+        TitleUpgradeHost.Visibility = Visibility.Collapsed;
+
+        Button[] navButtons =
+        {
+            NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings,
+            NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_bluetooth, NavBtn_device
+        };
+        foreach (var b in navButtons)
+            b.IsEnabled = false;
+
+        var rose = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
+        LiveDotCore.Fill = rose;
+        LiveDotHalo.Fill = rose;
+        RailStatusPrimary.Text = "当前电脑暂未适配";
+        RailStatusSub.Text = "功能已自动停用";
+        ToolTipService.SetToolTip(RailStatusFooter, $"当前电脑（{model}）暂未适配，控制功能已停用");
+    }
+
+    private void OpenUnsupportedModal()
+    {
+        UnsupportedCompatBackdrop.Visibility = Visibility.Visible;
+        BezierMotionSystem.AnimateModalVisibility(UnsupportedCompatBackdrop, UnsupportedCompatPanel, show: true);
+    }
+
+    private void OpenUnsupportedModal_Click(object sender, RoutedEventArgs e) => OpenUnsupportedModal();
+
+    private void UnsupportedCancel_Click(object sender, RoutedEventArgs e)
+    {
+        if (UnsupportedCompatBackdrop.Visibility != Visibility.Visible) return;
+        BezierMotionSystem.AnimateModalVisibility(UnsupportedCompatBackdrop, UnsupportedCompatPanel, show: false);
+        var t = DispatcherQueue.CreateTimer();
+        t.Interval = TimeSpan.FromMilliseconds(160);
+        t.IsRepeating = false;
+        t.Tick += (_, _) => UnsupportedCompatBackdrop.Visibility = Visibility.Collapsed;
+        t.Start();
+    }
+
+    private void UnsupportedExit_Click(object sender, RoutedEventArgs e) => ExecuteExitCompletely();
 
     private void OemKeepOriginal_Click(object sender, RoutedEventArgs e)
     {
@@ -882,6 +1006,7 @@ public sealed partial class MainWindow : Window
 
     public void NavigateTo(string pageKey, bool animate = true)
     {
+        if (ViewModel.IsHardwareLocked) return;
         ViewModel.CurrentPageKey = pageKey;
         UserControl view = GetOrCreatePage(pageKey);
         PageContentHost.Content = view;
@@ -909,6 +1034,7 @@ public sealed partial class MainWindow : Window
             "lighting"    => new LightingPage(ViewModel, k => NavigateTo(k, true)),
             "battery"     => new BatteryPage(ViewModel, k => NavigateTo(k, true)),
             "display"     => new DisplayPage(ViewModel, k => NavigateTo(k, true)),
+            "bluetooth"   => new BluetoothPage(ViewModel, k => NavigateTo(k, true)),
             "device"      => new DeviceInfoPage(ViewModel, k => NavigateTo(k, true)),
             _             => new OverviewBentoPage(ViewModel, k => NavigateTo(k, true), OpenMuxConfirmModal)
         };
@@ -932,10 +1058,10 @@ public sealed partial class MainWindow : Window
         var mutedFg = ThemeBrushHelper.Get("TextMutedBrush", light);
         var transparent = new SolidColorBrush(Colors.Transparent);
 
-        Button[] buttons = { NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings, NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_device };
-        LucideIcon[] icons = { NavIco_overview, NavIco_general, NavIco_performance, NavIco_bindings, NavIco_lighting, NavIco_battery, NavIco_display, NavIco_device };
-        TextBlock[] labels = { NavLbl_overview, NavLbl_general, NavLbl_performance, NavLbl_bindings, NavLbl_lighting, NavLbl_battery, NavLbl_display, NavLbl_device };
-        TextBlock?[] metas = { null, NavMeta_general, NavMeta_performance, NavMeta_bindings, NavMeta_lighting, NavMeta_battery, NavMeta_display, null };
+        Button[] buttons = { NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings, NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_bluetooth, NavBtn_device };
+        LucideIcon[] icons = { NavIco_overview, NavIco_general, NavIco_performance, NavIco_bindings, NavIco_lighting, NavIco_battery, NavIco_display, NavIco_bluetooth, NavIco_device };
+        TextBlock[] labels = { NavLbl_overview, NavLbl_general, NavLbl_performance, NavLbl_bindings, NavLbl_lighting, NavLbl_battery, NavLbl_display, NavLbl_bluetooth, NavLbl_device };
+        TextBlock?[] metas = { null, NavMeta_general, NavMeta_performance, NavMeta_bindings, NavMeta_lighting, NavMeta_battery, NavMeta_display, NavMeta_bluetooth, null };
 
         for (int i = 0; i < buttons.Length; i++)
         {
@@ -1134,22 +1260,43 @@ public sealed partial class MainWindow : Window
             mv.RefreshTelemetry(snap);
     }
 
+    private void OnBluetoothSummaryChanged(int connectedCount, bool isEnabled)
+    {
+        NavMeta_bluetooth.Text = !isEnabled ? "已关闭" : (connectedCount > 0 ? $"{connectedCount} 已连" : "0 已连");
+    }
+
     private void RefreshShellBindings(ConsoleFullState st)
     {
         RefreshTelemetryHeader(st.Telemetry);
+
+        string topModel = !string.IsNullOrWhiteSpace(st.Capabilities.ShortModelName)
+            ? st.Capabilities.ShortModelName
+            : (!string.IsNullOrWhiteSpace(st.Capabilities.DeviceModel) ? st.Capabilities.DeviceModel : "当前电脑");
+        TopModelNameText.Text = topModel;
+        ToolTipService.SetToolTip(TopModelNameText, string.IsNullOrWhiteSpace(st.Capabilities.DeviceModel) ? topModel : st.Capabilities.DeviceModel);
+
         NavMeta_general.Text = st.General.CurrentMuxMode == MuxDisplayMode.DiscreteOnly ? "独显" : "混合";
         NavMeta_performance.Text = MainViewModel.GetModeShortTitle(st.Performance.Mode);
         NavMeta_lighting.Text = st.Lighting.PowerOn ? "开启" : "关闭";
+
+        if (!string.IsNullOrWhiteSpace(st.Capabilities.DisplaySummary))
+        {
+            int hzIdx = st.Capabilities.DisplaySummary.LastIndexOf("·", StringComparison.Ordinal);
+            NavMeta_display.Text = hzIdx >= 0 ? st.Capabilities.DisplaySummary[(hzIdx + 1)..].Trim() : "标准";
+        }
 
         int enabledRules = st.AppBinding.Rules.Count(r => r.Enabled);
         NavMeta_bindings.Text = !st.AppBinding.GlobalEnabled
             ? "暂停"
             : (!string.IsNullOrEmpty(ViewModel.ActiveBindingRuleId) ? "生效中" : $"{enabledRules} 条");
 
-        bool svcUp = ViewModel.IsConnectedToElevatedService;
-        RailStatusPrimary.Text = svcUp ? "硬件服务已就绪" : "硬件控制正常运行";
-        RailStatusSub.Text = svcUp ? "完整硬件通道已接管" : "基础直通模式 · 传感器在线";
-        ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
+        if (!ViewModel.IsHardwareLocked)
+        {
+            bool svcUp = ViewModel.IsConnectedToElevatedService;
+            RailStatusPrimary.Text = svcUp ? "硬件服务已就绪" : "硬件控制正常运行";
+            RailStatusSub.Text = svcUp ? "完整硬件通道已接管" : "基础直通模式 · 传感器在线";
+            ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
+        }
 
         // Sync bottom-left quick preference (Autostart)
         _suppressRailAutoStart = true;
@@ -1261,12 +1408,12 @@ public sealed partial class MainWindow : Window
         RailStatusStack.HorizontalAlignment = _railCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         RailStatusStack.Spacing = _railCollapsed ? 0 : 10;
 
-        Button[] navBtns = { NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings, NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_device };
+        Button[] navBtns = { NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings, NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_bluetooth, NavBtn_device };
         var navPad = _railCollapsed ? new Thickness(20.5, 0, 0, 0) : new Thickness(18, 0, 16, 0);
         foreach (var b in navBtns) b.Padding = navPad;
 
-        TextBlock[] lbls = { NavLbl_overview, NavLbl_general, NavLbl_performance, NavLbl_bindings, NavLbl_lighting, NavLbl_battery, NavLbl_display, NavLbl_device };
-        TextBlock[] metas = { NavMeta_general, NavMeta_performance, NavMeta_bindings, NavMeta_lighting, NavMeta_battery, NavMeta_display };
+        TextBlock[] lbls = { NavLbl_overview, NavLbl_general, NavLbl_performance, NavLbl_bindings, NavLbl_lighting, NavLbl_battery, NavLbl_display, NavLbl_bluetooth, NavLbl_device };
+        TextBlock[] metas = { NavMeta_general, NavMeta_performance, NavMeta_bindings, NavMeta_lighting, NavMeta_battery, NavMeta_display, NavMeta_bluetooth };
         foreach (var l in lbls) l.Visibility = vis;
         foreach (var m in metas) m.Visibility = vis;
         UpdateThemeSwitcherVisuals(animate: false);
@@ -1520,6 +1667,16 @@ public sealed partial class MainWindow : Window
 
     private void RootShell_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (ViewModel.IsHardwareLocked)
+        {
+            if (e.Key == VirtualKey.Escape && UnsupportedCompatBackdrop.Visibility == Visibility.Visible)
+            {
+                UnsupportedCancel_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            return;
+        }
+
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
         var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu);
         if (e.Key == VirtualKey.K && ctrl.HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
@@ -1538,12 +1695,14 @@ public sealed partial class MainWindow : Window
                 case VirtualKey.Number5: NavigateTo("lighting"); e.Handled = true; break;
                 case VirtualKey.Number6: NavigateTo("battery"); e.Handled = true; break;
                 case VirtualKey.Number7: NavigateTo("display"); e.Handled = true; break;
-                case VirtualKey.Number8: NavigateTo("device"); e.Handled = true; break;
+                case VirtualKey.Number8: NavigateTo("bluetooth"); e.Handled = true; break;
+                case VirtualKey.Number9: NavigateTo("device"); e.Handled = true; break;
                 case VirtualKey.T: CycleCollapsedTheme(); e.Handled = true; break;
             }
         }
         else if (e.Key == VirtualKey.Escape)
         {
+            if (PageContentHost.Content is BluetoothPage btPage && btPage.TryCloseModalOnEscape()) { e.Handled = true; return; }
             if (CommandPaletteBackdrop.Visibility == Visibility.Visible) CloseCommandPalette();
             if (MuxConfirmBackdrop.Visibility == Visibility.Visible) MuxCancel_Click(this, new RoutedEventArgs());
             if (CloseConfirmBackdrop.Visibility == Visibility.Visible) CloseConfirmCancel_Click(this, new RoutedEventArgs());

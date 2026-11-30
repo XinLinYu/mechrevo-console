@@ -22,10 +22,16 @@ public sealed class TelemetryEngine : IDisposable
     private long _lastTxBytes;
     private DateTime _lastNetTime = DateTime.UtcNow;
     private bool _nvReady;
+    private readonly object _identityLock = new();
+    private bool _identityProbed;
+    private SmbiosIdentity _cachedSmbios = new("", "", "", "", "", "");
     private string _cachedDiskModel = "";
     private string _cachedBiosVersion = "";
-    private string _cachedCpuName = "13th Gen Intel(R) Core(TM) i9-13900HX";
-    private string _cachedGpuName = "NVIDIA GeForce RTX 4070 Laptop GPU";
+    private string _cachedCpuName = "";
+    private string _cachedGpuName = "";
+    private string _cachedIGpuName = "";
+    private string _cachedDisplaySummary = "";
+    private string _cachedPanelModel = "";
     private double _cpuBaseClockMhz = 2200.0;
     private PerformanceCounter? _cpuPerfCounter;
     private double _lastCpuFreqGhz = -1;
@@ -129,25 +135,68 @@ public sealed class TelemetryEngine : IDisposable
         _lastNetTime = DateTime.UtcNow;
     }
 
+    private void EnsureIdentityProbed()
+    {
+        if (_identityProbed) return;
+        lock (_identityLock)
+        {
+            if (_identityProbed) return;
+            _cachedSmbios = HardwareCompatibilityEvaluator.ProbeCurrentSmbiosIdentity();
+            _cachedBiosVersion = _cachedSmbios.BiosVersion;
+
+            try
+            {
+                using var cpu = new ManagementObjectSearcher("SELECT Name, MaxClockSpeed FROM Win32_Processor");
+                foreach (ManagementObject o in cpu.Get())
+                {
+                    string? name = o["Name"]?.ToString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(name))
+                        _cachedCpuName = name;
+                    if (o["MaxClockSpeed"] is not null && double.TryParse(o["MaxClockSpeed"].ToString(), out double mhz) && mhz > 500)
+                        _cpuBaseClockMhz = mhz;
+                    break;
+                }
+            }
+            catch { }
+
+            try
+            {
+                using var gpu = new ManagementObjectSearcher("SELECT Name FROM Win32_VideoController");
+                var allGpus = new List<string>();
+                foreach (ManagementObject o in gpu.Get())
+                {
+                    string? g = o["Name"]?.ToString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(g)) allGpus.Add(g);
+                }
+
+                if (string.IsNullOrWhiteSpace(_cachedGpuName))
+                {
+                    _cachedGpuName = allGpus.FirstOrDefault(g =>
+                        g.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+                        g.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+                        g.Contains("GTX", StringComparison.OrdinalIgnoreCase) ||
+                        g.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase))
+                        ?? allGpus.FirstOrDefault()
+                        ?? "";
+                }
+
+                _cachedIGpuName = allGpus.FirstOrDefault(g =>
+                    !string.Equals(g, _cachedGpuName, StringComparison.OrdinalIgnoreCase) &&
+                    (g.Contains("Intel", StringComparison.OrdinalIgnoreCase) || g.Contains("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase)))
+                    ?? "";
+            }
+            catch { }
+
+            var (resSummary, panelDesc) = HardwareCompatibilityEvaluator.ProbePrimaryDisplayInfo();
+            _cachedDisplaySummary = resSummary;
+            _cachedPanelModel = panelDesc;
+            _identityProbed = true;
+        }
+    }
+
     private void ProbeStaticSmbiosAndCounters()
     {
-        try
-        {
-            using var bios = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
-            foreach (ManagementObject o in bios.Get()) _cachedBiosVersion = o["SMBIOSBIOSVersion"]?.ToString() ?? "";
-        }
-        catch { }
-        try
-        {
-            using var cpu = new ManagementObjectSearcher("SELECT Name, MaxClockSpeed FROM Win32_Processor");
-            foreach (ManagementObject o in cpu.Get())
-            {
-                _cachedCpuName = o["Name"]?.ToString()?.Trim() ?? _cachedCpuName;
-                if (o["MaxClockSpeed"] is not null && double.TryParse(o["MaxClockSpeed"].ToString(), out double mhz) && mhz > 500)
-                    _cpuBaseClockMhz = mhz;
-            }
-        }
-        catch { }
+        EnsureIdentityProbed();
         try
         {
             using var disk = new ManagementObjectSearcher("SELECT Model FROM Win32_DiskDrive");
@@ -191,12 +240,23 @@ public sealed class TelemetryEngine : IDisposable
         catch { }
     }
 
-    public HardwareCapabilities ProbeCapabilities(IUefiTransport uefi)
+    public HardwareCapabilities ProbeCapabilities(IUefiTransport uefi, bool forceCompatible = false)
     {
+        EnsureIdentityProbed();
+
         bool isElevated = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
-        int projectId = _ec.TryReadByte(EcRegisterMap.ProjectId, out byte pid) ? pid : 16;
-        int adapterW = 230;
-        if (_ec.TryReadByte(EcRegisterMap.AdapterWattInfo, out byte adp))
+        int? realProjectId = null;
+        if (_ec.IsAvailable && _ec.TryReadByte(EcRegisterMap.ProjectId, out byte pid))
+            realProjectId = pid;
+
+        var compat = HardwareCompatibilityEvaluator.Evaluate(
+            _cachedSmbios,
+            ecChannelReady: _ec.IsAvailable,
+            ecProjectId: realProjectId,
+            forceCompatible: forceCompatible);
+
+        int adapterW = 0;
+        if (compat.IsCompatible && _ec.IsAvailable && _ec.TryReadByte(EcRegisterMap.AdapterWattInfo, out byte adp))
         {
             adapterW = (adp & 0x78) switch
             {
@@ -213,15 +273,22 @@ public sealed class TelemetryEngine : IDisposable
 
         return new HardwareCapabilities
         {
-            DeviceModel = "MECHREVO 旷世 16 Pro (GM6PQ7X)",
+            DeviceModel = compat.FullModelName,
+            ShortModelName = compat.ShortModelName,
+            SystemManufacturer = _cachedSmbios.SystemManufacturer,
+            BaseBoardProduct = _cachedSmbios.BaseBoardProduct,
             CpuName = _cachedCpuName,
             DGpuName = _cachedGpuName,
-            IGpuName = "Intel(R) UHD Graphics",
-            PanelModel = "BOE0A3B (2560×1600 @ 240Hz)",
-            BiosVersion = string.IsNullOrEmpty(_cachedBiosVersion) ? "N.1.06MRO16" : _cachedBiosVersion,
-            EcVersion = "1.23",
-            ProjectId = projectId,
+            IGpuName = _cachedIGpuName,
+            PanelModel = _cachedPanelModel,
+            DisplaySummary = _cachedDisplaySummary,
+            BiosVersion = _cachedBiosVersion,
+            EcVersion = compat.IsCompatible ? "1.23" : "",
+            ProjectId = realProjectId ?? 0,
             AdapterWatts = adapterW,
+            IsHardwareCompatible = compat.IsCompatible,
+            IsCompatibilityEvaluated = true,
+            CompatibilityNotice = compat.UserNotice,
             IsElevatedBackend = isElevated,
             AcpiDriverReady = _ec.IsAvailable,
             NvApiReady = _nvReady || _lastNvidiaTemp > 0,
@@ -433,6 +500,7 @@ public sealed class HardwareOrchestrator : IDisposable
     private readonly GeneralDevicesEngine _general;
     private readonly TelemetryEngine _telemetry;
     private readonly string _stateFilePath;
+    private readonly bool _enforceCompatibilityGate;
     private readonly object _gate = new();
 
     private ConsoleFullState _state;
@@ -445,11 +513,18 @@ public sealed class HardwareOrchestrator : IDisposable
 
     public event Action<HardwareOsdEvent>? OsdEventRaised;
 
+    private bool IsHardwareWriteBlocked =>
+        _enforceCompatibilityGate &&
+        _state.Capabilities.IsCompatibilityEvaluated &&
+        !_state.Capabilities.IsHardwareCompatible;
+
     public HardwareOrchestrator(
         IEcTransport? ec = null,
         IUefiTransport? uefi = null,
-        string? stateFilePath = null)
+        string? stateFilePath = null,
+        bool? enforceCompatibilityGate = null)
     {
+        _enforceCompatibilityGate = enforceCompatibilityGate ?? (ec is null);
         _ec = ec ?? new NativeAcpiEcTransport();
         _uefi = uefi ?? new NativeUefiTransport();
         _perf = new PerformanceEngine(_ec, _uefi);
@@ -461,8 +536,11 @@ public sealed class HardwareOrchestrator : IDisposable
 
         _stateFilePath = stateFilePath ?? ConsolePaths.StateFilePath;
         _state = LoadOrCreateInitialState();
-        RunBootGuardrails();
-        TryStartWmiScanCodeWatcher();
+        if (!IsHardwareWriteBlocked)
+        {
+            RunBootGuardrails();
+            TryStartWmiScanCodeWatcher();
+        }
     }
 
     private ConsoleFullState LoadOrCreateInitialState()
@@ -683,6 +761,9 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked)
+                return (false, "当前电脑暂未适配，性能模式控制已停用", _state);
+
             bool onBattery = !_state.Telemetry.AcOnline;
             bool guardEnabled = _state.Preferences.BatteryAutoSaveEnabled;
             var (allowed, effectiveMode, notice) = guardEnabled
@@ -713,6 +794,9 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked)
+                return (false, "当前电脑暂未适配，强冷控制已停用", _state);
+
             // Prevent redundant EC writes that trigger extra WMI scan codes
             if (_perf.TryReadCurrentModeAndBoost(out _, out bool hwBoost) && hwBoost == enabled && _state.Performance.FanBoostEnabled == enabled)
             {
@@ -749,6 +833,7 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked) return _state;
             var prev = _state.Performance;
             bool onBattery = !_state.Telemetry.AcOnline && _state.Preferences.BatteryAutoSaveEnabled;
             var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(updated.CpuPl1Watts, updated.CpuPl2Watts, updated.CpuPl4Watts);
@@ -832,6 +917,9 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked)
+                return (false, "当前电脑暂未适配，硬件开关已停用", _state);
+
             var effective = _state.General;
             bool allOk = true;
             var errors = new List<string>();
@@ -898,6 +986,9 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked)
+                return (false, "当前电脑暂未适配，显卡切换已停用", _state);
+
             var (ok, msg) = _general.SetMuxMode(target);
             if (ok)
             {
@@ -914,6 +1005,7 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked) return _state;
             _rgb.Apply(updated, !_state.Telemetry.AcOnline);
             _state = _state with { Lighting = updated };
             SaveState();
@@ -925,6 +1017,7 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked) return;
             _rgb.SetTemporarySleepOff(sleepOff);
         }
     }
@@ -933,6 +1026,9 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            if (IsHardwareWriteBlocked)
+                return (false, "当前电脑暂未适配，电池养护已停用", _state);
+
             bool ok = _battery.Apply(updated);
             if (!ok) return (false, "EC 硬件通道未就绪，电池上限未写入", _state);
             _state = _state with { Battery = updated };

@@ -32,6 +32,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private ThemePreference _themePreference = ThemePreference.System;
     [ObservableProperty] private bool _isBatterySimulated;
     [ObservableProperty] private bool _isConnectedToElevatedService;
+    [ObservableProperty] private bool _isHardwareLocked;
     [ObservableProperty] private string _statusBannerText = "";
     [ObservableProperty] private bool _isStatusBannerVisible;
     [ObservableProperty] private HardwareOsdEvent? _activeOsdEvent;
@@ -42,6 +43,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public event Action<string>? NavigateRequested;
     public event Action<UpdateStateSnapshot>? UpdateStateChanged;
     public event Action? UpdateModalRequested;
+    public event Action<int, bool>? BluetoothSummaryChanged;
+
+    public bool ForceCompatibleOverride { get; set; }
+    public int BluetoothConnectedCount { get; private set; }
+    public bool BluetoothRadioEnabled { get; private set; } = true;
 
     public ConsoleBackendClient Backend => _backend;
     public UpdateStateSnapshot UpdateState => _updater.CurrentState;
@@ -112,15 +118,39 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void RequestOpenUpdateModal() => UpdateModalRequested?.Invoke();
 
+    public void NotifyBluetoothSummary(int connectedCount, bool isEnabled)
+    {
+        BluetoothConnectedCount = connectedCount;
+        BluetoothRadioEnabled = isEnabled;
+        BluetoothSummaryChanged?.Invoke(connectedCount, isEnabled);
+    }
+
+    public async Task RefreshBluetoothBadgeAsync()
+    {
+        if (IsHardwareLocked) return;
+        try
+        {
+            var svc = new BluetoothDeviceService();
+            var snap = await svc.CaptureFastSnapshotAsync();
+            _dispatcher.TryEnqueue(() => NotifyBluetoothSummary(snap.Devices.Count(d => d.IsConnected), snap.IsBluetoothEnabled));
+        }
+        catch { }
+    }
+
     public async Task InitializeAsync()
     {
         var full = await _backend.GetFullStateAsync();
         ThemePreference = full.Preferences.Theme;
         _lastAcOnline = full.Telemetry.AcOnline;
         _acStateInitialized = true;
+        IsHardwareLocked = !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
         ApplyState(full);
-        _pollTimer.Start();
-        _backgroundGuardianTimer.Start();
+        if (!IsHardwareLocked)
+        {
+            _pollTimer.Start();
+            _backgroundGuardianTimer.Start();
+            _ = RefreshBluetoothBadgeAsync();
+        }
     }
 
     public async Task ReconnectBackendAsync()
@@ -129,7 +159,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ApplyState(full);
     }
 
-    private async Task RefreshFullStateSilentAsync()
+    public async Task RefreshFullStateSilentAsync()
     {
         try
         {
@@ -174,7 +204,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             TelemetrySampled?.Invoke(snap);
 
             // Battery Auto-Save active enforcement when unplugging AC adapter
-            if (_acStateInitialized && _lastAcOnline && !snap.AcOnline &&
+            if (!IsHardwareLocked && _acStateInitialized && _lastAcOnline && !snap.AcOnline &&
                 State.Preferences.BatteryAutoSaveEnabled &&
                 (State.Performance.Mode == OperatingMode.Turbo || State.Performance.Mode == OperatingMode.Custom))
             {
@@ -199,7 +229,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     private async Task RunSessionGuardianTickAsync()
     {
-        if (_guardianBusy) return;
+        if (_guardianBusy || IsHardwareLocked) return;
         _guardianBusy = true;
         try
         {
@@ -274,7 +304,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnSystemSuspendChanged(bool suspending)
     {
-        if (!State.Preferences.SleepAutoOffBacklightEnabled) return;
+        if (IsHardwareLocked || !State.Preferences.SleepAutoOffBacklightEnabled) return;
         if (OemTakeoverManager.IsTrayOsdRunning()) return;
         _ = _backend.SetKeyboardTempSleepAsync(suspending);
     }
@@ -448,6 +478,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (toast is not null) TriggerOsd(toast);
     }
 
+    public async Task UpdateTaskbarBluetoothSettingsAsync(TaskbarBluetoothSettings updated, HardwareOsdEvent? toast = null)
+    {
+        var normalized = updated.Normalized();
+        var nextPrefs = (State.Preferences ?? new AppPreferences()) with { TaskbarBluetooth = normalized };
+        var st = await _backend.UpdatePreferencesAsync(nextPrefs);
+        ApplyState(st);
+
+        if (normalized.Enabled && !IsHardwareLocked && !ForceCompatibleOverride)
+            _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
+
+        if (toast is not null) TriggerOsd(toast);
+    }
+
     public async Task UpdateAppBindingsAsync(AppBindingConfig config, HardwareOsdEvent? toast = null)
     {
         var st = await _backend.UpdateAppBindingsAsync(config);
@@ -513,6 +556,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         new("go-light", "前往：键盘背光", "自定义键盘灯光色彩、动态灯效与亮度", "页面", LucideGlyph.Keyboard, "lighting", () => NavigateRequested?.Invoke("lighting")),
         new("go-bat", "前往：电池养护", "设置 100% / 80% / 60% 充电保护上限", "页面", LucideGlyph.Battery, "battery", () => NavigateRequested?.Invoke("battery")),
         new("go-disp", "前往：显示与色彩", "护眼低蓝光、色温调节与出厂专业校色", "页面", LucideGlyph.Monitor, "display", () => NavigateRequested?.Invoke("display")),
+        new("go-bt", "前往：蓝牙设备", "查看已连接与已配对的蓝牙外设及实时电量", "页面", LucideGlyph.Bluetooth, "bluetooth", () => NavigateRequested?.Invoke("bluetooth")),
+        new("go-bt-taskbar", "配置：任务栏蓝牙电量显示", "自定义任务栏右侧电量样式、同屏数量与避让微调", "页面", LucideGlyph.Monitor, "bluetooth", () => NavigateRequested?.Invoke("bluetooth:taskbar")),
         new("go-info", "前往：我的设备", "整机硬件配置清单、开机自启与原厂恢复设置", "页面", LucideGlyph.Cpu, "device", () => NavigateRequested?.Invoke("device")),
         new("mode-office", "切换至：办公静音", "安静低噪，适合会议办公与长续航", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Office)),
         new("mode-bal", "切换至：智能均衡", "日常推荐，自动平衡性能与温控", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Balanced)),

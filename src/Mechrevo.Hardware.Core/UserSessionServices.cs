@@ -524,6 +524,7 @@ public sealed class AppBindingEvaluator
 
     public string? ActiveRuleId { get; private set; }
     public string? ActiveAppName => _hasActiveBinding ? _lastActiveAppName : null;
+    public bool IsManualOverrideActive => _hasActiveBinding && _manualOverrideActive;
 
     public static string NormalizeProcessKey(string processOrPath)
     {
@@ -608,18 +609,13 @@ public sealed class AppBindingEvaluator
             if (!_hasActiveBinding)
                 return new AppBindingAction { ShouldApply = false };
 
-            // All bound apps have exited -> restore baseline (unless user manually overrode? wait: Q12 says restore on exit!)
+            // All bound apps have exited -> ALWAYS restore pre-game baseline (ADR-0007),
+            // even if user manually switched modes during the session. Reset clears binding state
+            // so the next launch of the game will automatically trigger the bound mode again.
             var restoreMode = _baselineMode;
             var restoreBoost = _baselineFanBoost;
             string exitedApp = _lastActiveAppName;
-            bool wasOverridden = _manualOverrideActive;
             Reset();
-
-            if (wasOverridden)
-            {
-                // User manually chose a mode while running; still clear binding state cleanly without jarring switch
-                return new AppBindingAction { ShouldApply = false };
-            }
 
             if (currentMode == restoreMode && currentFanBoost == restoreBoost)
                 return new AppBindingAction { ShouldApply = false };

@@ -4,6 +4,7 @@
     <TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RootNamespace>Mechrevo.TrayOsd</RootNamespace>
     <AssemblyName>Mechrevo.TrayOsd</AssemblyName>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

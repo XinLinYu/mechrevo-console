@@ -19,11 +19,11 @@
       </StackPanel>
 
       <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" HorizontalAlignment="Right">
-        <TextBlock Text="i9-13900HX" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+        <TextBlock x:Name="HeroCpuBadge" Text="处理器" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
         <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="RTX 4070" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+        <TextBlock x:Name="HeroGpuBadge" Text="显卡" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
         <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="2560×1600 · 240Hz" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+        <TextBlock x:Name="HeroPanelBadge" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
         <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
         <TextBlock x:Name="HeroModeLbl" Text="智能均衡" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
       </StackPanel>
@@ -130,7 +130,7 @@
               <ctrl:ThermalRingGaugeControl x:Name="CpuRingGauge" VerticalAlignment="Center" />
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
                 <Grid>
-                  <TextBlock Text="i9-13900HX" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="CpuModelTitle" Text="处理器" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
                   <TextBlock x:Name="CpuLoadText" Text="负载 16%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Right" />
                 </Grid>
                 <Grid ColumnSpacing="12">
@@ -156,7 +156,7 @@
               <ctrl:ThermalRingGaugeControl x:Name="GpuRingGauge" VerticalAlignment="Center" />
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
                 <Grid>
-                  <TextBlock Text="RTX 4070" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="GpuModelTitle" Text="显卡" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
                   <TextBlock x:Name="GpuLoadText" Text="负载 24%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" />
                 </Grid>
                 <Grid ColumnSpacing="12">

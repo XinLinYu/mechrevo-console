@@ -24,6 +24,7 @@
       <SolidColorBrush x:Key="AccentGreenBrush" Color="#FF22C55E" />
       <SolidColorBrush x:Key="AccentGreenWashBrush" Color="#1A22C55E" />
       <SolidColorBrush x:Key="AccentRoseBrush" Color="#FFF43F5E" />
+      <SolidColorBrush x:Key="AccentRoseWashBrush" Color="#1FF43F5E" />
       <SolidColorBrush x:Key="TrackBgBrush" Color="#FF262C37" />
       <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#AD080A0E" />
 
@@ -69,6 +70,7 @@
       <SolidColorBrush x:Key="AccentGreenBrush" Color="#FF16A34A" />
       <SolidColorBrush x:Key="AccentGreenWashBrush" Color="#1516A34A" />
       <SolidColorBrush x:Key="AccentRoseBrush" Color="#FFE11D48" />
+      <SolidColorBrush x:Key="AccentRoseWashBrush" Color="#17E11D48" />
       <SolidColorBrush x:Key="TrackBgBrush" Color="#FFE5E7EB" />
       <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#5C0F172A" />
 

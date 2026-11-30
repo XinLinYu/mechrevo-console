@@ -50,7 +50,7 @@
 
       <StackPanel VerticalAlignment="Center" Spacing="3">
         <TextBlock x:Name="DisplayTitleBanner" Text="标准模式 · 6500K 自然白点" FontSize="16" FontWeight="Bold" Foreground="White" />
-        <TextBlock Text="16 英寸 2.5K 240Hz 广色域高刷屏 · 出厂逐台校色，细腻还原真实色彩层次" FontSize="12" Foreground="#D9FFFFFF" />
+        <TextBlock x:Name="DisplaySubBanner" Text="实时色彩管理与护眼调校，支持加载专业校色文件" FontSize="12" Foreground="#D9FFFFFF" />
       </StackPanel>
 
       <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right">

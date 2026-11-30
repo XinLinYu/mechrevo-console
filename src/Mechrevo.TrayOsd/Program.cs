@@ -13,13 +13,81 @@ namespace Mechrevo.TrayOsd;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        foreach (var arg in args)
+        {
+            if (arg.StartsWith("--export-taskbar-preview=", StringComparison.OrdinalIgnoreCase))
+            {
+                string outDir = arg["--export-taskbar-preview=".Length..].Trim().Trim('"');
+                ExportTaskbarPreviewSheets(outDir);
+                return;
+            }
+        }
+
         using var singleInstance = new Mutex(true, "Global\\Mechrevo.TrayOsd.SingleInstance", out bool created);
         if (!created) return;
 
+        // Hardware Compatibility Gate (ADR-0007 & ADR-0008): never run background tray daemon or taskbar widget on unadapted PCs
+        var smbios = HardwareCompatibilityEvaluator.ProbeCurrentSmbiosIdentity();
+        var compat = HardwareCompatibilityEvaluator.Evaluate(smbios, ecChannelReady: false, ecProjectId: null);
+        if (!compat.IsCompatible)
+        {
+            try
+            {
+                var ec = new NativeAcpiEcTransport();
+                int? pid = ec.IsAvailable && ec.TryReadByte(EcRegisterMap.ProjectId, out byte b) ? b : null;
+                compat = HardwareCompatibilityEvaluator.Evaluate(smbios, ec.IsAvailable, pid);
+            }
+            catch { }
+            if (!compat.IsCompatible) return;
+        }
+
         ApplicationConfiguration.Initialize();
         Application.Run(new TrayOsdApplicationContext());
+    }
+
+    private static void ExportTaskbarPreviewSheets(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        using (var dark = TaskbarBluetoothRenderer.RenderStylePreviewSheet(isLight: false, dpiScale: 1.5f))
+            dark.Save(Path.Combine(outDir, "verify_taskbar_styles_dark.png"), System.Drawing.Imaging.ImageFormat.Png);
+        using (var light = TaskbarBluetoothRenderer.RenderStylePreviewSheet(isLight: true, dpiScale: 1.5f))
+            light.Save(Path.Combine(outDir, "verify_taskbar_styles_light.png"), System.Drawing.Imaging.ImageFormat.Png);
+
+        var sampleDevices = new List<BluetoothDeviceSnapshot>
+        {
+            new() { Id = "1", Name = "WH-1000XM5", Category = BluetoothDeviceCategory.Headphones, CategoryLabel = "头戴式耳机", IsConnected = true, BatteryPercent = 68, IsCharging = true },
+            new() { Id = "2", Name = "Xbox 无线控制器", Category = BluetoothDeviceCategory.Gamepad, CategoryLabel = "游戏手柄", IsConnected = true, BatteryPercent = 50, IsCharging = false },
+            new() { Id = "3", Name = "MX Master 3S", Category = BluetoothDeviceCategory.Mouse, CategoryLabel = "无线鼠标", IsConnected = true, BatteryPercent = 18, IsCharging = false },
+            new()
+            {
+                Id = "4", Name = "AirPods Pro 2", Category = BluetoothDeviceCategory.Earbuds, CategoryLabel = "真无线耳机",
+                IsConnected = true, BatteryPercent = 86, IsCharging = false,
+                BatteryCells = new List<BluetoothBatteryCell>
+                {
+                    new("左耳", 90, false),
+                    new("右耳", 86, false),
+                    new("充电盒", 65, false)
+                }
+            }
+        };
+
+        ExportFlyoutPreview(outDir, "verify_taskbar_flyout_dark.png", sampleDevices, isLight: false);
+        ExportFlyoutPreview(outDir, "verify_taskbar_flyout_light.png", sampleDevices, isLight: true);
+    }
+
+    private static void ExportFlyoutPreview(string outDir, string fileName, IReadOnlyList<BluetoothDeviceSnapshot> devices, bool isLight)
+    {
+        using var flyout = new TaskbarBluetoothFlyoutForm();
+        var mon = new ScreenRect(0, 0, 1920, 1080);
+        var tb = new ScreenRect(0, 1032, 1920, 1080);
+        var clickedIcon = ScreenRect.FromBounds(1450, 1038, 70, 36);
+        flyout.ShowCenteredAboveIcon(0, clickedIcon, tb, mon, devices, new TaskbarBluetoothSettings(), isLight, 1.25f);
+        using var bmp = new Bitmap(flyout.Width, flyout.Height);
+        flyout.DrawToBitmap(bmp, new Rectangle(0, 0, flyout.Width, flyout.Height));
+        bmp.Save(Path.Combine(outDir, fileName), System.Drawing.Imaging.ImageFormat.Png);
+        flyout.Hide();
     }
 }
 
@@ -28,6 +96,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
     private readonly NotifyIcon _trayIcon;
     private readonly ConsoleIpcClient _ipc = new();
     private readonly BezierOsdOverlayForm _osdForm;
+    private readonly TaskbarBluetoothController _taskbarBtController;
     private readonly CancellationTokenSource _cts = new();
     private readonly ToolStripMenuItem _statusItem;
     private readonly AppBindingEvaluator _bindingEvaluator = new();
@@ -41,6 +110,8 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
     {
         WindowsToastNotifier.EnsureRegistered();
         _osdForm = new BezierOsdOverlayForm();
+        _ = _osdForm.Handle;
+        _taskbarBtController = new TaskbarBluetoothController(_ipc, InvokeUi, LaunchMainConsole);
 
         var menu = new ContextMenuStrip
         {
@@ -52,7 +123,8 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         _statusItem = new ToolStripMenuItem("机械革命控制台 · 后台守护中") { Enabled = false };
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("打开机械革命控制台", null, (_, _) => LaunchMainConsole());
+        menu.Items.Add("打开机械革命控制台", null, (_, _) => LaunchMainConsole(null));
+        menu.Items.Add("查看蓝牙设备电量", null, (_, _) => LaunchMainConsole("bluetooth"));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("办公静音", null, async (_, _) => await SendModeAsync(OperatingMode.Office));
         menu.Items.Add("智能均衡", null, async (_, _) => await SendModeAsync(OperatingMode.Balanced));
@@ -71,7 +143,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
             ContextMenuStrip = menu,
             Visible = true
         };
-        _trayIcon.DoubleClick += (_, _) => LaunchMainConsole();
+        _trayIcon.DoubleClick += (_, _) => LaunchMainConsole(null);
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
@@ -107,6 +179,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
                 {
                     _cachedState = st;
                     _osdEnabled = st.General.OsdEnabled;
+                    _taskbarBtController.SyncFullState(st);
 
                     // Update tray tooltip & status text every ~4s
                     if (tick % 2 == 0)
@@ -273,13 +346,36 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         InvokeUi(() => _osdForm.ShowEvent(evt));
     }
 
-    private static void LaunchMainConsole()
+    private static void LaunchMainConsole(string? page)
     {
         try
         {
+            // If Mechrevo.Console is already running, restore & navigate it in-place instead of spawning a duplicate window
+            var existing = Process.GetProcessesByName("Mechrevo.Console");
+            try
+            {
+                foreach (var p in existing)
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero)
+                    {
+                        uint msg = TaskbarProbeHelper.RegisterWindowMessageW("Mechrevo.Console.NavigatePage");
+                        int code = string.Equals(page, "bluetooth", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                        TaskbarProbeHelper.PostMessageW(p.MainWindowHandle, msg, new IntPtr(code), IntPtr.Zero);
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var p in existing) p.Dispose();
+            }
+
             string target = OemTakeoverManager.ResolveConsoleExePath();
             if (!string.IsNullOrEmpty(target))
-                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            {
+                string args = string.IsNullOrWhiteSpace(page) ? "" : $"--page={page}";
+                Process.Start(new ProcessStartInfo(target, args) { UseShellExecute = true });
+            }
         }
         catch { }
     }
@@ -298,6 +394,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
     {
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _cts.Cancel();
+        _taskbarBtController.Dispose();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _osdForm.Dispose();
