@@ -7,7 +7,6 @@ public sealed class PerformanceEngine
     private readonly IEcTransport _ec;
     private readonly IUefiTransport _uefi;
     private const int DefaultGpuBaseTgp = 115;
-    private const string OemGpuInfoDllPath = @"C:\Program Files\OEM\机械革命电竞控制台\UniwillService\MyControlCenter\GPUInfoDLL.dll";
 
     public static readonly byte[] DefaultTempSteps = { 0, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 97, 99, 101, 103, 105 };
     public bool NvControlReady { get; }
@@ -18,8 +17,9 @@ public sealed class PerformanceEngine
         _uefi = uefi;
         try
         {
-            if (File.Exists(OemGpuInfoDllPath))
-                NvControlReady = NativeBridge.McNvInit(OemGpuInfoDllPath) == 1;
+            string? gpuDll = OemEnvironmentDiscovery.FindOemGpuInfoDllPath();
+            if (!string.IsNullOrEmpty(gpuDll) && File.Exists(gpuDll))
+                NvControlReady = NativeBridge.McNvInit(gpuDll) == 1;
         }
         catch { NvControlReady = false; }
     }

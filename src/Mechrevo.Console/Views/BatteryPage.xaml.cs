@@ -86,13 +86,15 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         HeroBatteryRing.IsLightTheme = light;
         HeroBatteryRing.SetGauge(tel.BatteryPercent / 100.0, $"{tel.BatteryPercent}%", _vm.EffectiveOnBattery ? "电池放电" : "电源供电中", _vm.EffectiveOnBattery ? sky : green, 108);
 
-        BatHealthStatusTag.Text = tel.BatteryAbnormal ? "建议检查电池状态" : "电池状态健康";
-        BatHealthBig.Text = $"{tel.BatteryHealthPercent:0}%";
-        BatCyclesBig.Text = $"{tel.BatteryCycleCount} 次";
-        BatTempBig.Text = $"{tel.BatteryTempC:0.0} °C";
-        BatVoltBig.Text = $"{tel.BatteryVoltageV:0.00} V";
-        BatPowerBig.Text = $"{tel.BatteryPowerWatts:0.0} W";
-        BatCapBig.Text = $"{tel.BatteryFullChargeWh:0.0} / {tel.BatteryDesignWh:0.0} Wh";
+        BatHealthStatusTag.Text = tel.BatteryAbnormal
+            ? "建议检查电池状态"
+            : (tel.BatteryDesignWh > 0 ? "电池状态健康" : "未检测到内置电池");
+        BatHealthBig.Text = tel.BatteryHealthPercent > 0 ? $"{tel.BatteryHealthPercent:0}%" : "—";
+        BatCyclesBig.Text = tel.BatteryDesignWh > 0 ? $"{tel.BatteryCycleCount} 次" : "—";
+        BatTempBig.Text = tel.BatteryTempC > 0 ? $"{tel.BatteryTempC:0.0} °C" : "—";
+        BatVoltBig.Text = tel.BatteryVoltageV > 0 ? $"{tel.BatteryVoltageV:0.00} V" : "—";
+        BatPowerBig.Text = tel.BatteryDesignWh > 0 ? $"{tel.BatteryPowerWatts:0.0} W" : "—";
+        BatCapBig.Text = tel.BatteryDesignWh > 0 ? $"{tel.BatteryFullChargeWh:0.0} / {tel.BatteryDesignWh:0.0} Wh" : "—";
     }
 
     public void OnThemeChanged(bool isLightTheme)

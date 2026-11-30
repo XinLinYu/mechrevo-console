@@ -90,6 +90,7 @@ public sealed class FluidPillSwitch : UserControl
         PointerExited += (_, _) => { _hovered = false; _pressed = false; AnimateThumbStretch(false); UpdateColors(); };
         PointerPressed += (_, e) =>
         {
+            if (!IsEnabled) return;
             _pressed = true;
             CapturePointer(e.Pointer);
             AnimateThumbStretch(true);
@@ -101,6 +102,7 @@ public sealed class FluidPillSwitch : UserControl
             _pressed = false;
             ReleasePointerCapture(e.Pointer);
             AnimateThumbStretch(false);
+            if (!IsEnabled) return;
             IsOn = !IsOn;
             e.Handled = true;
         };

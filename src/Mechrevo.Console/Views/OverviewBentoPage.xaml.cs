@@ -171,9 +171,11 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         GpuRpmText.Text = tel.GpuFanRpm >= 0 ? $"{tel.GpuFanRpm}" : "—";
         GpuDutyText.Text = tel.GpuFanDutyPercent >= 0 ? $"转速比例 {tel.GpuFanDutyPercent}%" : "转速比例 —";
 
-        OvBatHealth.Text = $"{(tel.BatteryHealthPercent >= 85 ? "良好" : "正常")} · {tel.BatteryCycleCount} 次循环";
-        OvBatTemp.Text = $"{tel.BatteryTempC:0.0} °C";
-        OvBatVolt.Text = $"{tel.BatteryVoltageV:0.00} V";
+        OvBatHealth.Text = tel.BatteryDesignWh > 0
+            ? $"{(tel.BatteryHealthPercent >= 85 ? "良好" : "正常")} · {tel.BatteryCycleCount} 次循环"
+            : "—";
+        OvBatTemp.Text = tel.BatteryTempC > 0 ? $"{tel.BatteryTempC:0.0} °C" : "—";
+        OvBatVolt.Text = tel.BatteryVoltageV > 0 ? $"{tel.BatteryVoltageV:0.00} V" : "—";
 
         OvRamText.Text = $"{tel.RamUsedGb:0.0} / {tel.RamTotalGb:0} GB";
         OvDiskText.Text = tel.PrimaryDiskHealthPercent >= 0 ? $"健康 {tel.PrimaryDiskHealthPercent}%" : "NVMe 正常";

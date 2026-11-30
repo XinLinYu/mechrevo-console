@@ -7,6 +7,8 @@ namespace Mechrevo.Hardware.Core;
 public interface IEcTransport
 {
     bool IsAvailable { get; }
+    bool NativeIoctlAvailable => IsAvailable;
+    bool BiosWmiAvailable => false;
     bool TryReadByte(ushort address, out byte value);
     bool TryWriteByte(ushort address, byte value);
 }
@@ -16,6 +18,12 @@ public interface IUefiTransport
     bool IsAvailable { get; }
     bool TryReadStruct(out UniwillNvramStruct data, out int rawSize);
     bool TryWriteStruct(in UniwillNvramStruct data, int expectedSize);
+    bool TryReadRawBytes(out byte[] rawBytes, out int rawSize)
+    {
+        rawBytes = Array.Empty<byte>();
+        rawSize = 0;
+        return false;
+    }
 }
 
 /// <summary>
@@ -94,6 +102,8 @@ public sealed class NativeAcpiEcTransport : IEcTransport
     }
 
     public bool IsAvailable => _nativeAvailable || _wmiAvailable;
+    public bool NativeIoctlAvailable => _nativeAvailable;
+    public bool BiosWmiAvailable => _wmiAvailable;
 
     public bool TryReadByte(ushort address, out byte value)
     {
@@ -174,6 +184,24 @@ public sealed class NativeUefiTransport : IUefiTransport
             try { return TryReadStruct(out _, out var sz) && sz > 0; }
             catch { return false; }
         }
+    }
+
+    public bool TryReadRawBytes(out byte[] rawBytes, out int rawSize)
+    {
+        rawBytes = Array.Empty<byte>();
+        rawSize = 0;
+        try
+        {
+            int structSize = Marshal.SizeOf<UniwillNvramStruct>();
+            byte[] buf = new byte[Math.Max(512, structSize)];
+            if (NativeBridge.McUefiReadUniwillVar(buf, buf.Length, out rawSize) != 1 || rawSize <= 0)
+                return false;
+            int copyLen = Math.Min(rawSize, buf.Length);
+            rawBytes = new byte[copyLen];
+            Array.Copy(buf, rawBytes, copyLen);
+            return true;
+        }
+        catch { return false; }
     }
 
     public bool TryReadStruct(out UniwillNvramStruct data, out int rawSize)

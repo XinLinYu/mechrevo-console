@@ -109,7 +109,7 @@ public sealed class ConsoleBackendClient : IDisposable
                 }
                 if (needInit || refreshIcc)
                 {
-                    _cachedIccProfiles = _sessionDisplay.DiscoverIccProfiles();
+                    _cachedIccProfiles = _sessionDisplay.DiscoverIccProfiles(st.Capabilities.PanelHardwareId);
                 }
                 if (needInit || refreshAutoStart)
                 {
@@ -554,6 +554,40 @@ public sealed class ConsoleBackendClient : IDisposable
         }
         var local = await Task.Run(() => EnsureLocalFallback().UpdateAppBindings(config)).ConfigureAwait(false);
         return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+    }
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> SetExperimentalCompatibilityAsync(bool enable)
+    {
+        if (ConnectedToElevatedService)
+        {
+            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetExperimentalCompatibility, enable, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+            if (call.Response?.PayloadJson is not null)
+            {
+                var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
+                if (st is not null)
+                    return (call.Response.Success, call.Response.Error ?? (enable ? "已开启试验性兼容模式" : "已关闭试验性兼容模式"), await EnrichWithSession1HardwareStateAsync(st, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false));
+            }
+            if (call.PipeConnected)
+                return (false, "硬件服务正在繁忙处理中，请稍后重试", _lastState);
+            ConnectedToElevatedService = false;
+        }
+        var res = await Task.Run(() => EnsureLocalFallback().SetExperimentalCompatibility(enable)).ConfigureAwait(false);
+        return (res.Success, res.Message, await EnrichWithSession1HardwareStateAsync(res.State, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false));
+    }
+
+    public async Task<HardwareDiagnosticSnapshot> GetDeepDiagnosticsAsync()
+    {
+        if (ConnectedToElevatedService)
+        {
+            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetDeepDiagnostics, null, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+            if (call.Response is { Success: true, PayloadJson: not null })
+            {
+                var snap = JsonSerializer.Deserialize<HardwareDiagnosticSnapshot>(call.Response.PayloadJson);
+                if (snap is not null)
+                    return await Task.Run(() => HardwareDiagnosticCollector.MergeSession1Data(snap)).ConfigureAwait(false);
+            }
+        }
+        return await Task.Run(() => EnsureLocalFallback().CollectDeepDiagnostics(collectedByElevatedService: false)).ConfigureAwait(false);
     }
 
     private void DisposeLocalFallbackAsync()

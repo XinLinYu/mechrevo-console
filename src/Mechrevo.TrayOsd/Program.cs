@@ -28,16 +28,29 @@ internal static class Program
         using var singleInstance = new Mutex(true, "Global\\Mechrevo.TrayOsd.SingleInstance", out bool created);
         if (!created) return;
 
-        // Hardware Compatibility Gate (ADR-0007 & ADR-0008): never run background tray daemon or taskbar widget on unadapted PCs
+        // Hardware Compatibility Gate (ADR-0007 / ADR-0009): never run background tray daemon or taskbar widget on unadapted PCs
+        // Honors persisted SMBIOS-bound experimental compatibility consent from console-state.json.
+        string acceptedExpFp = ReadPersistedExperimentalFingerprint();
+        bool oemEnv = OemEnvironmentDiscovery.DetectOemEnvironmentInstalled();
         var smbios = HardwareCompatibilityEvaluator.ProbeCurrentSmbiosIdentity();
-        var compat = HardwareCompatibilityEvaluator.Evaluate(smbios, ecChannelReady: false, ecProjectId: null);
+        var compat = HardwareCompatibilityEvaluator.Evaluate(
+            smbios,
+            ecChannelReady: false,
+            ecProjectId: null,
+            oemEnvironmentDetected: oemEnv,
+            acceptedExperimentalFingerprint: acceptedExpFp);
         if (!compat.IsCompatible)
         {
             try
             {
                 var ec = new NativeAcpiEcTransport();
                 int? pid = ec.IsAvailable && ec.TryReadByte(EcRegisterMap.ProjectId, out byte b) ? b : null;
-                compat = HardwareCompatibilityEvaluator.Evaluate(smbios, ec.IsAvailable, pid);
+                compat = HardwareCompatibilityEvaluator.Evaluate(
+                    smbios,
+                    ec.IsAvailable,
+                    pid,
+                    oemEnvironmentDetected: oemEnv,
+                    acceptedExperimentalFingerprint: acceptedExpFp);
             }
             catch { }
             if (!compat.IsCompatible) return;
@@ -45,6 +58,18 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         Application.Run(new TrayOsdApplicationContext());
+    }
+
+    private static string ReadPersistedExperimentalFingerprint()
+    {
+        try
+        {
+            string path = ConsolePaths.StateFilePath;
+            if (!File.Exists(path)) return "";
+            var st = JsonSerializer.Deserialize<ConsoleFullState>(File.ReadAllText(path));
+            return st?.Preferences?.ExperimentalCompatibilityFingerprint ?? "";
+        }
+        catch { return ""; }
     }
 
     private static void ExportTaskbarPreviewSheets(string outDir)
@@ -177,6 +202,12 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
 
                 if (st is not null)
                 {
+                    if (st.Capabilities.IsCompatibilityEvaluated && !st.Capabilities.IsHardwareCompatible)
+                    {
+                        InvokeUi(ExitThread);
+                        break;
+                    }
+
                     _cachedState = st;
                     _osdEnabled = st.General.OsdEnabled;
                     _taskbarBtController.SyncFullState(st);

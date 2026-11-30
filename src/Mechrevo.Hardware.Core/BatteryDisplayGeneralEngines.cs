@@ -109,8 +109,8 @@ public sealed class BatteryEngine
     public (int Percent, bool AcOnline, double Watts, double VoltageV, double TempC, double DesignWh, double FullWh, double HealthPct, int Cycles, bool Abnormal) ReadTelemetry()
     {
         bool acOnline = true;
-        int pct = 85;
-        double watts = 0, voltageV = 15.6, tempC = 31.0, designWh = 62.32, fullWh = 59.84, health = 96.0;
+        int pct = 0;
+        double watts = 0, voltageV = 0, tempC = 0, designWh = 0, fullWh = 0, health = 0;
         int cycles = 0;
         bool abnormal = false;
 
@@ -151,7 +151,6 @@ public sealed class BatteryEngine
 
 public sealed class DisplayColorEngine
 {
-    private const string OemIccFolder = @"C:\Program Files\OEM\机械革命电竞控制台\UniwillService\MyControlCenter\ICCProfile";
     private const string WindowsColorFolder = @"C:\Windows\System32\spool\drivers\color";
 
     [StructLayout(LayoutKind.Sequential)]
@@ -192,26 +191,45 @@ public sealed class DisplayColorEngine
 
     private bool _magInitialized;
 
-    public List<string> DiscoverIccProfiles()
+    public List<string> DiscoverIccProfiles(string? panelHardwareId = null)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<string>();
+        string panelId = string.IsNullOrWhiteSpace(panelHardwareId)
+            ? HardwareCompatibilityEvaluator.ProbePrimaryPanelHardwareId()
+            : panelHardwareId.Trim();
+        string panelVendorPrefix = panelId.Length >= 3 ? panelId[..3] : "";
+
         try
         {
-            if (Directory.Exists(OemIccFolder))
+            foreach (var oemDir in OemEnvironmentDiscovery.FindOemIccProfileDirectories())
             {
-                foreach (var f in Directory.GetFiles(OemIccFolder, "*.icm").Select(Path.GetFileName))
-                    if (!string.IsNullOrEmpty(f) && seen.Add(f)) results.Add(f);
+                if (!Directory.Exists(oemDir)) continue;
+                var oemFiles = Directory.EnumerateFiles(oemDir, "*.ic*")
+                    .Where(p => p.EndsWith(".icm", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".icc", StringComparison.OrdinalIgnoreCase))
+                    .Select(Path.GetFileName)
+                    .Where(f => !string.IsNullOrEmpty(f))
+                    .OrderByDescending(f => !string.IsNullOrEmpty(panelId) && f!.Contains(panelId, StringComparison.OrdinalIgnoreCase))
+                    .ThenBy(f => f, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var f in oemFiles)
+                    if (f is not null && seen.Add(f)) results.Add(f);
             }
+
             if (Directory.Exists(WindowsColorFolder))
             {
-                var panelMatches = Directory.GetFiles(WindowsColorFolder, "*.icm")
+                var winFiles = Directory.EnumerateFiles(WindowsColorFolder, "*.ic*")
+                    .Where(p => p.EndsWith(".icm", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".icc", StringComparison.OrdinalIgnoreCase))
                     .Select(Path.GetFileName)
                     .Where(f => !string.IsNullOrEmpty(f) &&
-                                (f!.StartsWith("BOE", StringComparison.OrdinalIgnoreCase) ||
-                                 f.StartsWith("sRGB", StringComparison.OrdinalIgnoreCase)))
-                    .OrderByDescending(f => f!.StartsWith("BOE", StringComparison.OrdinalIgnoreCase));
-                foreach (var f in panelMatches)
+                                ((!string.IsNullOrEmpty(panelId) && f!.Contains(panelId, StringComparison.OrdinalIgnoreCase)) ||
+                                 (!string.IsNullOrEmpty(panelVendorPrefix) && f!.StartsWith(panelVendorPrefix, StringComparison.OrdinalIgnoreCase)) ||
+                                 f!.StartsWith("sRGB", StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(f => !string.IsNullOrEmpty(panelId) && f!.Contains(panelId, StringComparison.OrdinalIgnoreCase))
+                    .ThenByDescending(f => !string.IsNullOrEmpty(panelVendorPrefix) && f!.StartsWith(panelVendorPrefix, StringComparison.OrdinalIgnoreCase))
+                    .ThenBy(f => f, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var f in winFiles)
                     if (f is not null && seen.Add(f)) results.Add(f);
             }
         }
@@ -342,8 +360,20 @@ public sealed class DisplayColorEngine
     {
         try
         {
-            string fullPath = Path.IsPathRooted(fileName) ? fileName : Path.Combine(OemIccFolder, fileName);
-            if (!File.Exists(fullPath))
+            string? fullPath = Path.IsPathRooted(fileName) ? fileName : null;
+            if (fullPath is null || !File.Exists(fullPath))
+            {
+                foreach (var oemDir in OemEnvironmentDiscovery.FindOemIccProfileDirectories())
+                {
+                    string candidate = Path.Combine(oemDir, Path.GetFileName(fileName));
+                    if (File.Exists(candidate))
+                    {
+                        fullPath = candidate;
+                        break;
+                    }
+                }
+            }
+            if (fullPath is null || !File.Exists(fullPath))
                 fullPath = Path.Combine(WindowsColorFolder, Path.GetFileName(fileName));
             if (!File.Exists(fullPath)) return false;
 

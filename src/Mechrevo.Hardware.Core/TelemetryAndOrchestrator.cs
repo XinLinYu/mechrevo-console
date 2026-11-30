@@ -27,11 +27,14 @@ public sealed class TelemetryEngine : IDisposable
     private SmbiosIdentity _cachedSmbios = new("", "", "", "", "", "");
     private string _cachedDiskModel = "";
     private string _cachedBiosVersion = "";
+    private string _cachedEcVersion = "";
     private string _cachedCpuName = "";
     private string _cachedGpuName = "";
     private string _cachedIGpuName = "";
     private string _cachedDisplaySummary = "";
     private string _cachedPanelModel = "";
+    private string _cachedPanelHardwareId = "";
+    private bool _cachedOemEnvDetected;
     private double _cpuBaseClockMhz = 2200.0;
     private PerformanceCounter? _cpuPerfCounter;
     private double _lastCpuFreqGhz = -1;
@@ -143,6 +146,8 @@ public sealed class TelemetryEngine : IDisposable
             if (_identityProbed) return;
             _cachedSmbios = HardwareCompatibilityEvaluator.ProbeCurrentSmbiosIdentity();
             _cachedBiosVersion = _cachedSmbios.BiosVersion;
+            _cachedEcVersion = HardwareCompatibilityEvaluator.ProbeEcFirmwareVersion();
+            _cachedOemEnvDetected = OemEnvironmentDiscovery.DetectOemEnvironmentInstalled();
 
             try
             {
@@ -187,9 +192,10 @@ public sealed class TelemetryEngine : IDisposable
             }
             catch { }
 
-            var (resSummary, panelDesc) = HardwareCompatibilityEvaluator.ProbePrimaryDisplayInfo();
+            var (resSummary, panelDesc, panelHwId) = HardwareCompatibilityEvaluator.ProbePrimaryDisplayInfo();
             _cachedDisplaySummary = resSummary;
             _cachedPanelModel = panelDesc;
+            _cachedPanelHardwareId = panelHwId;
             _identityProbed = true;
         }
     }
@@ -240,7 +246,10 @@ public sealed class TelemetryEngine : IDisposable
         catch { }
     }
 
-    public HardwareCapabilities ProbeCapabilities(IUefiTransport uefi, bool forceCompatible = false)
+    public HardwareCapabilities ProbeCapabilities(
+        IUefiTransport uefi,
+        bool forceCompatible = false,
+        string? acceptedExperimentalFingerprint = null)
     {
         EnsureIdentityProbed();
 
@@ -253,7 +262,9 @@ public sealed class TelemetryEngine : IDisposable
             _cachedSmbios,
             ecChannelReady: _ec.IsAvailable,
             ecProjectId: realProjectId,
-            forceCompatible: forceCompatible);
+            forceCompatible: forceCompatible,
+            oemEnvironmentDetected: _cachedOemEnvDetected,
+            acceptedExperimentalFingerprint: acceptedExperimentalFingerprint);
 
         int adapterW = 0;
         if (compat.IsCompatible && _ec.IsAvailable && _ec.TryReadByte(EcRegisterMap.AdapterWattInfo, out byte adp))
@@ -276,18 +287,25 @@ public sealed class TelemetryEngine : IDisposable
             DeviceModel = compat.FullModelName,
             ShortModelName = compat.ShortModelName,
             SystemManufacturer = _cachedSmbios.SystemManufacturer,
+            SystemModel = _cachedSmbios.SystemModel,
+            ProductName = _cachedSmbios.ProductName,
+            BaseBoardManufacturer = _cachedSmbios.BaseBoardManufacturer,
             BaseBoardProduct = _cachedSmbios.BaseBoardProduct,
             CpuName = _cachedCpuName,
             DGpuName = _cachedGpuName,
             IGpuName = _cachedIGpuName,
             PanelModel = _cachedPanelModel,
+            PanelHardwareId = _cachedPanelHardwareId,
             DisplaySummary = _cachedDisplaySummary,
             BiosVersion = _cachedBiosVersion,
-            EcVersion = compat.IsCompatible ? "1.23" : "",
+            EcVersion = _cachedEcVersion,
             ProjectId = realProjectId ?? 0,
             AdapterWatts = adapterW,
             IsHardwareCompatible = compat.IsCompatible,
             IsCompatibilityEvaluated = true,
+            CompatibilityTier = compat.Tier,
+            CompatibilityFingerprint = compat.HardwareFingerprint,
+            OemEnvironmentDetected = _cachedOemEnvDetected,
             CompatibilityNotice = compat.UserNotice,
             IsElevatedBackend = isElevated,
             AcpiDriverReady = _ec.IsAvailable,
@@ -545,10 +563,6 @@ public sealed class HardwareOrchestrator : IDisposable
 
     private ConsoleFullState LoadOrCreateInitialState()
     {
-        var caps = _telemetry.ProbeCapabilities(_uefi);
-        var tel = _telemetry.Sample();
-        var iccList = _display.DiscoverIccProfiles();
-
         ConsoleFullState? loaded = null;
         try
         {
@@ -558,6 +572,9 @@ public sealed class HardwareOrchestrator : IDisposable
         catch { }
 
         var prefs = loaded?.Preferences ?? new AppPreferences();
+        var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: prefs.ExperimentalCompatibilityFingerprint);
+        var tel = _telemetry.Sample();
+        var iccList = _display.DiscoverIccProfiles(caps.PanelHardwareId);
 
         // Clean out legacy explorer.exe / dummy sample bindings from v1 state files
         var appBinding = loaded?.AppBinding ?? new AppBindingConfig();
@@ -643,7 +660,7 @@ public sealed class HardwareOrchestrator : IDisposable
         lock (_gate)
         {
             var tel = _telemetry.Sample();
-            var caps = _telemetry.ProbeCapabilities(_uefi);
+            var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: _state.Preferences.ExperimentalCompatibilityFingerprint);
             var perf = _state.Performance;
             if (_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
                 perf = perf with { Mode = hwMode, FanBoostEnabled = hwBoost };
@@ -726,6 +743,23 @@ public sealed class HardwareOrchestrator : IDisposable
             };
             SaveState();
         }
+    }
+
+    /// <summary>
+    /// Collects a strictly read-only deep hardware diagnostic snapshot (OEM registry matrix,
+    /// UEFI UniWillVariable capability header, EC register baseline, GPU TGP bounds, HID VID/PID).
+    /// Safe to invoke even when hardware writes are locked on unadapted/candidate machines.
+    /// </summary>
+    public HardwareDiagnosticSnapshot CollectDeepDiagnostics(bool collectedByElevatedService = false)
+    {
+        string cpuName;
+        bool nvReady;
+        lock (_gate)
+        {
+            cpuName = _state.Capabilities.CpuName;
+            nvReady = _perf.NvControlReady;
+        }
+        return HardwareDiagnosticCollector.Collect(_ec, _uefi, cpuName, collectedByElevatedService, nvReady);
     }
 
     public ConsoleFullState GetFullState()
@@ -1093,9 +1127,77 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
+            bool fpChanged = !string.Equals(
+                prefs.ExperimentalCompatibilityFingerprint,
+                _state.Preferences.ExperimentalCompatibilityFingerprint,
+                StringComparison.OrdinalIgnoreCase);
+
             _state = _state with { Preferences = prefs };
+
+            if (fpChanged)
+            {
+                var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: prefs.ExperimentalCompatibilityFingerprint);
+                bool wasBlocked = IsHardwareWriteBlocked;
+                _state = _state with { Capabilities = caps };
+                HandleCompatibilityTransitionLocked(wasBlocked);
+            }
+
             SaveState();
             return _state;
+        }
+    }
+
+    public (bool Success, string Message, ConsoleFullState State) SetExperimentalCompatibility(bool enable)
+    {
+        lock (_gate)
+        {
+            var currentTier = _state.Capabilities.CompatibilityTier;
+            if (enable && currentTier == HardwareCompatibilityTier.Blocked)
+                return (false, "当前电脑不支持开启试验性兼容模式", _state);
+
+            if (enable && currentTier == HardwareCompatibilityTier.Verified)
+                return (true, "当前电脑已通过官方机型验证", _state);
+
+            bool wasBlocked = IsHardwareWriteBlocked;
+            string nextFingerprint = enable ? _state.Capabilities.CompatibilityFingerprint : "";
+            var nextPrefs = _state.Preferences with { ExperimentalCompatibilityFingerprint = nextFingerprint };
+            var nextCaps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: nextFingerprint);
+
+            _state = _state with
+            {
+                Capabilities = nextCaps,
+                Preferences = nextPrefs
+            };
+            HandleCompatibilityTransitionLocked(wasBlocked);
+            SaveState();
+
+            if (enable && nextCaps.IsHardwareCompatible)
+                return (true, "已开启试验性兼容模式", SyncFromHardware());
+
+            return (true, "已关闭试验性兼容模式并恢复锁定保护", _state);
+        }
+    }
+
+    private void HandleCompatibilityTransitionLocked(bool wasBlocked)
+    {
+        bool nowBlocked = IsHardwareWriteBlocked;
+        if (wasBlocked && !nowBlocked)
+        {
+            RunBootGuardrails();
+            if (_wmiScanWatcher is null)
+                TryStartWmiScanCodeWatcher();
+        }
+        else if (!wasBlocked && nowBlocked)
+        {
+            var watcher = Interlocked.Exchange(ref _wmiScanWatcher, null);
+            if (watcher is not null)
+            {
+                _ = Task.Run(() =>
+                {
+                    try { watcher.Stop(); } catch { }
+                    try { watcher.Dispose(); } catch { }
+                });
+            }
         }
     }
 
@@ -1129,13 +1231,18 @@ public sealed class HardwareOrchestrator : IDisposable
     private static TakeoverStatus ProbeTakeoverStatus(OperatingMode startupMode)
     {
         bool origInst = false, origRun = false, newInst = false, newRun = false;
-        try
+        foreach (var oemSvc in OemEnvironmentDiscovery.KnownOemServiceNames)
         {
-            using var sc = new ServiceController("GCUBridge");
-            origInst = true;
-            origRun = sc.Status == ServiceControllerStatus.Running;
+            try
+            {
+                using var sc = new ServiceController(oemSvc);
+                var status = sc.Status;
+                origInst = true;
+                if (status == ServiceControllerStatus.Running || status == ServiceControllerStatus.StartPending)
+                    origRun = true;
+            }
+            catch { }
         }
-        catch { }
         try
         {
             using var sc = new ServiceController("MechrevoConsoleService");

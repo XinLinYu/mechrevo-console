@@ -311,8 +311,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
     private void OpenPlatformImport_Click(object sender, RoutedEventArgs e)
     {
         _activeImportFilter = "All";
-        PlatformImportBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(PlatformImportBackdrop, PlatformImportPanel, show: true);
+        BezierMotionSystem.ShowModal(PlatformImportBackdrop, PlatformImportPanel);
         _ = RunPlatformScanAsync();
     }
 
@@ -802,12 +801,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
     private void ClosePlatformImport()
     {
         CancelActiveScan();
-        BezierMotionSystem.AnimateModalVisibility(PlatformImportBackdrop, PlatformImportPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => PlatformImportBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(PlatformImportBackdrop, PlatformImportPanel);
     }
 
     private void ClosePlatformImport_Click(object sender, RoutedEventArgs e) => ClosePlatformImport();
@@ -989,8 +983,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
         RunningAppsListPanel.Children.Clear();
         RunningAppsScroll.Visibility = Visibility.Collapsed;
         RunningAppsLoadingPanel.Visibility = Visibility.Visible;
-        RunningPickerBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(RunningPickerBackdrop, RunningPickerPanel, show: true);
+        BezierMotionSystem.ShowModal(RunningPickerBackdrop, RunningPickerPanel);
         BezierMotionSystem.StartSpinnerRotation(RunningAppsLoadingSpin);
 
         List<ShellShortcutHelper.DiscoveredApp> apps;
@@ -1099,12 +1092,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
     private void CloseRunningPicker()
     {
         BezierMotionSystem.StopSpinnerRotation(RunningAppsLoadingSpin);
-        BezierMotionSystem.AnimateModalVisibility(RunningPickerBackdrop, RunningPickerPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => RunningPickerBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(RunningPickerBackdrop, RunningPickerPanel);
     }
 
     private void CloseRunningPicker_Click(object sender, RoutedEventArgs e) => CloseRunningPicker();

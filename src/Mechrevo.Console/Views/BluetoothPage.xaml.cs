@@ -831,8 +831,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
     public void OpenTaskbarSettingsModal()
     {
         SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
-        TaskbarSettingsBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(TaskbarSettingsBackdrop, TaskbarSettingsPanel, show: true);
+        BezierMotionSystem.ShowModal(TaskbarSettingsBackdrop, TaskbarSettingsPanel);
     }
 
     public bool TryCloseModalOnEscape()
@@ -853,13 +852,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
     private void CloseTaskbarSettingsModal()
     {
-        if (TaskbarSettingsBackdrop.Visibility != Visibility.Visible) return;
-        BezierMotionSystem.AnimateModalVisibility(TaskbarSettingsBackdrop, TaskbarSettingsPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => TaskbarSettingsBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(TaskbarSettingsBackdrop, TaskbarSettingsPanel);
     }
 
     private void CloseTaskbarSettings_Click(object sender, RoutedEventArgs e) => CloseTaskbarSettingsModal();

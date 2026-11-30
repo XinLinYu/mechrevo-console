@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
@@ -23,7 +24,13 @@ public enum MotionTier
 /// </summary>
 public static class BezierMotionSystem
 {
+    private sealed class TransitionGeneration
+    {
+        public int Value;
+    }
+
     private static readonly UISettings UiSettings = new();
+    private static readonly ConditionalWeakTable<UIElement, TransitionGeneration> TransitionStates = new();
 
     /// <summary>1.0 = real-time 240Hz feel; 2.85 = 0.35x Slow-Motion preview.</summary>
     public static double DurationMultiplier { get; set; } = 1.0;
@@ -501,6 +508,72 @@ public static class BezierMotionSystem
     }
 
     /// <summary>
+    /// Shows a modal overlay safely: cancels any pending close collapse, restores hit-testing,
+    /// sets Visibility=Visible, and plays the M2 entrance animation.
+    /// </summary>
+    public static void ShowModal(UIElement backdrop, FrameworkElement panel)
+    {
+        var state = TransitionStates.GetOrCreateValue(backdrop);
+        state.Value++;
+        backdrop.IsHitTestVisible = true;
+        backdrop.Visibility = Visibility.Visible;
+        AnimateModalVisibility(backdrop, panel, show: true);
+    }
+
+    /// <summary>
+    /// Hides a modal overlay safely: immediately disables hit-testing so clicks pass through to
+    /// underlying controls (e.g. top banner &amp; caption buttons), plays the M3 exit animation, and
+    /// collapses Visibility via a GC-safe, generation-guarded timer (immune to WinRT DispatcherQueueTimer GC
+    /// and rapid close/reopen race conditions).
+    /// </summary>
+    public static void HideModal(UIElement backdrop, FrameworkElement panel, Action? onHidden = null)
+    {
+        if (backdrop.Visibility != Visibility.Visible)
+        {
+            backdrop.IsHitTestVisible = false;
+            onHidden?.Invoke();
+            return;
+        }
+
+        var state = TransitionStates.GetOrCreateValue(backdrop);
+        if (!backdrop.IsHitTestVisible)
+            return;
+
+        int gen = ++state.Value;
+        backdrop.IsHitTestVisible = false;
+
+        if (!AnimationsEnabled)
+        {
+            var bv = ElementCompositionPreview.GetElementVisual(backdrop);
+            bv.StopAnimation("Opacity");
+            bv.Opacity = 0f;
+            backdrop.Visibility = Visibility.Collapsed;
+            onHidden?.Invoke();
+            return;
+        }
+
+        AnimateModalVisibility(backdrop, panel, show: false);
+        int delayMs = Math.Max(80, (int)Math.Ceiling(GetDuration(MotionTier.T3CrispExit, 150).TotalMilliseconds) + 20);
+        var dq = backdrop.DispatcherQueue;
+
+        _ = Task.Delay(delayMs).ContinueWith(_ =>
+        {
+            void Collapse()
+            {
+                if (state.Value != gen) return;
+                backdrop.Visibility = Visibility.Collapsed;
+                backdrop.IsHitTestVisible = false;
+                onHidden?.Invoke();
+            }
+
+            if (dq is not null)
+                dq.TryEnqueue(Collapse);
+            else
+                Collapse();
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>
     /// Modal panel entrance (M2) &amp; crisp exit (M3).
     /// </summary>
     public static void AnimateModalVisibility(UIElement backdrop, FrameworkElement panel, bool show)
@@ -510,12 +583,24 @@ public static class BezierMotionSystem
         ElementCompositionPreview.SetIsTranslationEnabled(panel, true);
         pv.CenterPoint = new Vector3((float)(panel.ActualWidth > 0 ? panel.ActualWidth / 2.0 : 240.0), 40f, 0f);
 
+        if (!AnimationsEnabled)
+        {
+            bv.StopAnimation("Opacity");
+            pv.StopAnimation("Translation");
+            pv.StopAnimation("Scale");
+            bv.Opacity = show ? 1f : 0f;
+            pv.Properties.InsertVector3("Translation", Vector3.Zero);
+            pv.Scale = Vector3.One;
+            return;
+        }
+
         var c = bv.Compositor;
         var tier = show ? MotionTier.T2ExpressiveEnter : MotionTier.T3CrispExit;
         var dur = GetDuration(tier, show ? 220 : 150);
         var ease = CreateEasing(c, tier);
 
         var bop = c.CreateScalarKeyFrameAnimation();
+        if (show) bop.InsertKeyFrame(0f, 0f);
         bop.InsertKeyFrame(1f, show ? 1f : 0f, ease);
         bop.Duration = dur;
         bv.StartAnimation("Opacity", bop);
@@ -535,18 +620,75 @@ public static class BezierMotionSystem
     }
 
     /// <summary>
+    /// Shows an OSD/toast banner safely, cancelling any pending hide collapse.
+    /// </summary>
+    public static void ShowOsd(UIElement osdRoot)
+    {
+        var state = TransitionStates.GetOrCreateValue(osdRoot);
+        state.Value++;
+        osdRoot.Visibility = Visibility.Visible;
+        AnimateOsdVisibility(osdRoot, show: true);
+    }
+
+    /// <summary>
+    /// Hides an OSD/toast banner with a GC-safe, generation-guarded collapse delay.
+    /// </summary>
+    public static void HideOsd(UIElement osdRoot)
+    {
+        if (osdRoot.Visibility != Visibility.Visible) return;
+        var state = TransitionStates.GetOrCreateValue(osdRoot);
+        int gen = ++state.Value;
+
+        if (!AnimationsEnabled)
+        {
+            var v = ElementCompositionPreview.GetElementVisual(osdRoot);
+            v.StopAnimation("Opacity");
+            v.Opacity = 0f;
+            osdRoot.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        AnimateOsdVisibility(osdRoot, show: false);
+        int delayMs = Math.Max(80, (int)Math.Ceiling(GetDuration(MotionTier.T3CrispExit, 150).TotalMilliseconds) + 30);
+        var dq = osdRoot.DispatcherQueue;
+
+        _ = Task.Delay(delayMs).ContinueWith(_ =>
+        {
+            void Collapse()
+            {
+                if (state.Value != gen) return;
+                osdRoot.Visibility = Visibility.Collapsed;
+            }
+
+            if (dq is not null)
+                dq.TryEnqueue(Collapse);
+            else
+                Collapse();
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>
     /// Crisp flat toast / OSD entrance (M2) and accelerated exit (M3).
     /// </summary>
     public static void AnimateOsdVisibility(UIElement osdRoot, bool show)
     {
         var v = ElementCompositionPreview.GetElementVisual(osdRoot);
         ElementCompositionPreview.SetIsTranslationEnabled(osdRoot, true);
+        if (!AnimationsEnabled)
+        {
+            v.StopAnimation("Opacity");
+            v.StopAnimation("Translation");
+            v.Opacity = show ? 1f : 0f;
+            v.Properties.InsertVector3("Translation", Vector3.Zero);
+            return;
+        }
         var c = v.Compositor;
         var tier = show ? MotionTier.T2ExpressiveEnter : MotionTier.T3CrispExit;
         var dur = GetDuration(tier, show ? 240 : 150);
         var ease = CreateEasing(c, tier);
 
         var op = c.CreateScalarKeyFrameAnimation();
+        if (show) op.InsertKeyFrame(0f, 0f);
         op.InsertKeyFrame(1f, show ? 1f : 0f, ease);
         op.Duration = dur;
 

@@ -184,19 +184,34 @@ public static class OemTakeoverManager
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValueName = "MechrevoTrayOsd";
-    private const string OemUwpStartupKeyPath = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\ControlCenter3_h329z55cwnj8g\ControlCenterTray";
-    private static readonly string[] OemProcessNames = { "GCUService", "OSDTpDetect", "SystrayComponent", "ControlCenter3", "GamingCenter" };
+    private const string UwpSystemAppDataPath = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+    private static readonly string[] OemProcessNames =
+    {
+        "GCUService", "OSDTpDetect", "SystrayComponent",
+        "ControlCenter", "ControlCenter3", "ControlCenterU", "ControlCenterTray",
+        "GamingCenter", "GamingCenterTray", "UniwillService", "MechrevoControlCenter"
+    };
 
     public static (bool HasConflict, List<string> ActiveItems) DetectConflictingOem()
     {
         var items = new List<string>();
-        try
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddItem(string label)
         {
-            using var sc = new ServiceController("GCUBridge");
-            if (sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending)
-                items.Add("GCUBridge 原厂硬件服务");
+            if (seen.Add(label)) items.Add(label);
         }
-        catch { }
+
+        foreach (var svcName in OemEnvironmentDiscovery.KnownOemServiceNames)
+        {
+            try
+            {
+                using var sc = new ServiceController(svcName);
+                if (sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending)
+                    AddItem($"原厂后台硬件服务 ({svcName})");
+            }
+            catch { }
+        }
 
         foreach (var name in OemProcessNames)
         {
@@ -205,10 +220,10 @@ public static class OemTakeoverManager
                 var procs = Process.GetProcessesByName(name);
                 if (procs.Length > 0)
                 {
-                    items.Add(name switch
+                    AddItem(name switch
                     {
                         "GCUService" => "原厂控制中心后台 (GCUService)",
-                        "OSDTpDetect" => "原厂快捷键 OSD 服务 (OSDTpDetect)",
+                        "OSDTpDetect" => "原厂快捷键提示服务 (OSDTpDetect)",
                         "SystrayComponent" => "原厂系统托盘组件 (SystrayComponent)",
                         _ => $"原厂控制台 ({name})"
                     });
@@ -217,18 +232,47 @@ public static class OemTakeoverManager
             }
             catch { }
         }
+
+        // Also detect any running executable launched from Program Files\OEM\ (catches model-specific OEM exe names)
+        try
+        {
+            foreach (var proc in Process.GetProcesses())
+            {
+                try
+                {
+                    string pName = proc.ProcessName;
+                    if (OemEnvironmentDiscovery.IsExcludedNonOemString(pName)) continue;
+                    string? path = null;
+                    try { path = proc.MainModule?.FileName; } catch { }
+                    if (!string.IsNullOrWhiteSpace(path) &&
+                        (path.Contains(@"\Program Files\OEM\", StringComparison.OrdinalIgnoreCase) ||
+                         path.Contains(@"\Program Files (x86)\OEM\", StringComparison.OrdinalIgnoreCase)) &&
+                        !OemEnvironmentDiscovery.IsExcludedNonOemString(path))
+                    {
+                        AddItem($"原厂控制台 ({pName})");
+                    }
+                }
+                catch { }
+                finally { proc.Dispose(); }
+            }
+        }
+        catch { }
+
         return (items.Count > 0, items);
     }
 
     public static bool IsOemServiceAutoStart()
     {
-        try
+        foreach (var svcName in OemEnvironmentDiscovery.KnownOemServiceNames)
         {
-            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\GCUBridge", writable: false);
-            if (key?.GetValue("Start") is int startType)
-                return startType == 2; // SERVICE_AUTO_START
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{svcName}", writable: false);
+                if (key?.GetValue("Start") is int startType && startType == 2)
+                    return true; // SERVICE_AUTO_START
+            }
+            catch { }
         }
-        catch { }
         return false;
     }
 
@@ -247,8 +291,24 @@ public static class OemTakeoverManager
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(OemUwpStartupKeyPath, writable: true);
-            key?.SetValue("State", block ? 1 : 2, RegistryValueKind.DWord);
+            using var root = Registry.CurrentUser.OpenSubKey(UwpSystemAppDataPath, writable: false);
+            if (root is null) return;
+            foreach (var pkgName in root.GetSubKeyNames())
+            {
+                if (!OemEnvironmentDiscovery.MatchesOemControlCenterToken(pkgName)) continue;
+                using var pkgKey = root.OpenSubKey(pkgName, writable: false);
+                if (pkgKey is null) continue;
+                foreach (var taskName in pkgKey.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var taskKey = pkgKey.OpenSubKey(taskName, writable: true);
+                        if (taskKey?.GetValue("State") is not null)
+                            taskKey.SetValue("State", block ? 1 : 2, RegistryValueKind.DWord);
+                    }
+                    catch { }
+                }
+            }
         }
         catch { }
     }
@@ -342,14 +402,17 @@ public static class OemTakeoverManager
         if (string.IsNullOrEmpty(script))
             return (false, "未找到无损接管脚本 Install-Takeover.ps1。");
 
-        // Block current user's UWP ControlCenterTray & sync Run key directly in Session 1 HKCU
-        SetOemUwpStartupBlocked(true);
-        if (registerAutoStart)
-            SetAutoStart(true);
-
-        // Pass plain integers (1/0) instead of PS5.1 -Switch:$true which fails under powershell.exe -File
+        // Let Install-Takeover.ps1 snapshot original OEM UWP/Run states BEFORE disabling them!
         string args = $"-PauseOriginalGcuBridge 1 -DisableLegacyStartupTask 1 -RegisterTrayAutoStart {(registerAutoStart ? 1 : 0)} -LaunchTrayNow 0";
-        return await RunElevatedPowerShellScriptAsync(script, args);
+        var result = await RunElevatedPowerShellScriptAsync(script, args);
+        if (result.Success)
+        {
+            // Sync Session-1 HKCU Run key & UWP state after snapshot has already been saved
+            SetOemUwpStartupBlocked(true);
+            if (registerAutoStart)
+                SetAutoStart(true);
+        }
+        return result;
     }
 
     public static async Task<(bool Success, string Message)> RunElevatedRestoreOriginalAsync()
@@ -358,7 +421,6 @@ public static class OemTakeoverManager
         if (string.IsNullOrEmpty(script))
             return (false, "未找到原厂还原脚本 Restore-OriginalConsole.ps1。");
 
-        SetOemUwpStartupBlocked(false);
         SetAutoStart(false);
         return await RunElevatedPowerShellScriptAsync(script, "");
     }

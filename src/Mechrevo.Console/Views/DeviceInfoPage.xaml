@@ -37,7 +37,14 @@
         <Button x:Name="CopySpecsBtn" Click="CopySpecs_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctrl:LucideIcon x:Name="CopySpecsIco" Glyph="Copy" IconSize="14" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="复制硬件配置" FontSize="12" />
+            <TextBlock Text="复制配置" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="CopyDiagBtn" Click="CopyDiagnostics_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center"
+                ToolTipService.ToolTip="复制去敏后的机型适配诊断报告，可直接粘贴到社区反馈新机型适配">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctrl:LucideIcon x:Name="CopyDiagIco" Glyph="Activity" IconSize="13.5" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="适配诊断" FontSize="12" />
           </StackPanel>
         </Button>
       </StackPanel>
@@ -106,6 +113,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" /><RowDefinition Height="*" /><RowDefinition Height="*" />
             <RowDefinition Height="*" /><RowDefinition Height="*" /><RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -148,15 +156,34 @@
             <ctrl:FluidPillSwitch x:Name="AutoRestoreSwitch" Toggled="AutoRestoreSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 
-          <Grid Grid.Row="6" Padding="24,0" Background="{ThemeResource SurfaceSubtleBrush}">
-            <StackPanel VerticalAlignment="Center">
-              <TextBlock x:Name="TakeoverStatusTitle" Text="硬件控制接管状态" FontSize="13" FontWeight="Medium" />
-              <TextBlock x:Name="TakeoverStatusSub" Text="原厂程序文件完整保留，随时可一键无损还原" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+          <Grid Grid.Row="6" Padding="24,0" Background="{ThemeResource SurfaceSubtleBrush}" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+              <TextBlock x:Name="TakeoverStatusTitle" Text="硬件控制接管状态" FontSize="13" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="TakeoverStatusSub" Text="原厂程序文件完整保留，随时可一键无损还原" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
               <Button x:Name="TakeoverActionBtn" Click="TakeoverAction_Click" Style="{StaticResource FlatActionButtonStyle}" Content="启用独立接管" />
               <Button x:Name="RestoreOemBtn" Click="RestoreOem_Click" Style="{StaticResource FlatActionButtonStyle}" Content="恢复原厂控制台" />
             </StackPanel>
+          </Grid>
+
+          <!-- Conditional Row 7: Visible ONLY when running in Experimental Compatibility Mode -->
+          <Grid x:Name="ExperimentalModeRow" Grid.Row="7" Visibility="Collapsed" Height="56" Padding="24,0" ColumnSpacing="12"
+                BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Background="{ThemeResource AccentTealWashBrush}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+              <TextBlock Text="试验性兼容模式运行中" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource AccentTealBrush}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="当前机型正处于兼容试用状态，如遇异常可随时关闭并恢复锁定保护" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Button x:Name="RevokeExperimentalBtn" Grid.Column="1" Click="RevokeExperimental_Click" Style="{StaticResource FlatActionButtonStyle}"
+                    Content="关闭试用模式" VerticalAlignment="Center" HorizontalAlignment="Right" />
           </Grid>
         </Grid>
       </Grid>

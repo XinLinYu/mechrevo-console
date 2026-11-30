@@ -18,7 +18,8 @@
       <!-- 1. Custom Frameless 48px Architectural Titlebar (Full Drag + Double-Click Maximize + In-App Caption Buttons) -->
       <Grid x:Name="CustomTitleBar" Grid.Row="0" Background="{ThemeResource SurfaceChromeBrush}"
             BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1"
-            PointerPressed="TitleBar_PointerPressed" PointerMoved="TitleBar_PointerMoved" PointerReleased="TitleBar_PointerReleased">
+            PointerPressed="TitleBar_PointerPressed" PointerMoved="TitleBar_PointerMoved" PointerReleased="TitleBar_PointerReleased"
+            PointerCaptureLost="TitleBar_PointerCaptureLost" PointerCanceled="TitleBar_PointerCaptureLost">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="212" />
           <ColumnDefinition Width="*" />
@@ -76,10 +77,15 @@
           <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
             <ctrl:LucideIcon Glyph="Laptop" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
             <TextBlock x:Name="TopModelNameText" Text="正在识别机型..." FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}"
-                       VerticalAlignment="Center" MaxWidth="250" TextTrimming="CharacterEllipsis" />
+                       VerticalAlignment="Center" MaxWidth="220" TextTrimming="CharacterEllipsis" />
             <Border x:Name="TopUnsupportedPill" Visibility="Collapsed" Background="{ThemeResource AccentRoseWashBrush}"
                     BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center">
-              <TextBlock Text="暂未适配" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
+              <TextBlock x:Name="TopUnsupportedPillText" Text="暂未适配" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
+            </Border>
+            <Border x:Name="TopExperimentalPill" Visibility="Collapsed" Background="{ThemeResource AccentTealWashBrush}"
+                    BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
+                    IsHitTestVisible="True" ToolTipService.ToolTip="当前机型正以试验性兼容模式运行，可在「我的设备」中查看或关闭">
+              <TextBlock Text="试验性兼容" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
             </Border>
           </StackPanel>
 
@@ -143,26 +149,48 @@
         </Grid>
       </Grid>
 
-      <!-- 1.5 Persistent Unadapted Hardware Warning Strip (Visible ONLY when Compatibility Gate locks the app) -->
-      <Grid x:Name="UnsupportedTopBanner" Grid.Row="1" Visibility="Collapsed"
-            Background="{ThemeResource AccentRoseWashBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="0,0,0,1"
-            Padding="20,8">
-        <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center" HorizontalAlignment="Left">
-          <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="15" Foreground="{ThemeResource AccentRoseBrush}" />
-          <TextBlock x:Name="UnsupportedBannerText" Text="当前电脑暂未适配，为保护硬件已自动停用全部功能"
-                     FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
-          <Button x:Name="BannerShowDetailBtn" Click="OpenUnsupportedModal_Click" Style="{StaticResource FlatActionButtonStyle}"
-                  Height="24" Padding="10,0" BorderBrush="{ThemeResource AccentRoseBrush}">
-            <TextBlock Text="查看说明" FontSize="11.5" Foreground="{ThemeResource AccentRoseBrush}" />
-          </Button>
-          <Button x:Name="BannerExitAppBtn" Click="UnsupportedExit_Click" Style="{StaticResource FlatActionButtonStyle}"
-                  Height="24" Padding="10,0" Background="{ThemeResource AccentRoseWashBrush}" BorderBrush="{ThemeResource AccentRoseBrush}">
-            <TextBlock Text="退出软件" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
-          </Button>
-        </StackPanel>
-      </Grid>
+      <!-- 1.5 Persistent Top Status Strips (Compatibility Lockout / Missing System Hardware Driver) -->
+      <StackPanel Grid.Row="1">
+        <Grid x:Name="UnsupportedTopBanner" Visibility="Collapsed"
+              Background="{ThemeResource AccentRoseWashBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="0,0,0,1"
+              Padding="20,8">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center" HorizontalAlignment="Left">
+            <ctrl:LucideIcon x:Name="UnsupportedBannerIcon" Glyph="AlertTriangle" IconSize="15" Foreground="{ThemeResource AccentRoseBrush}" />
+            <TextBlock x:Name="UnsupportedBannerText" Text="当前电脑暂未适配，为保护硬件已自动停用全部功能"
+                       FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+            <Button x:Name="BannerShowDetailBtn" Click="OpenUnsupportedModal_Click" Style="{StaticResource FlatActionButtonStyle}"
+                    Height="24" Padding="10,0" BorderBrush="{ThemeResource AccentRoseBrush}">
+              <TextBlock x:Name="BannerShowDetailText" Text="查看说明" FontSize="11.5" Foreground="{ThemeResource AccentRoseBrush}" />
+            </Button>
+            <Button x:Name="BannerExitAppBtn" Click="UnsupportedExit_Click" Style="{StaticResource FlatActionButtonStyle}"
+                    Height="24" Padding="10,0" Background="{ThemeResource AccentRoseWashBrush}" BorderBrush="{ThemeResource AccentRoseBrush}">
+              <TextBlock Text="退出软件" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
+            </Button>
+          </StackPanel>
+        </Grid>
+
+        <Grid x:Name="DriverWarningBanner" Visibility="Collapsed"
+              Background="{ThemeResource AccentRoseWashBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="0,0,0,1"
+              Padding="20,8">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center" HorizontalAlignment="Left">
+            <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="15" Foreground="{ThemeResource AccentRoseBrush}" />
+            <TextBlock Text="未检测到可用的系统底层硬件驱动，性能模式与散热控制暂时无法生效"
+                       FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+            <Button x:Name="DriverBannerGuideBtn" Click="OpenDriverGuideModal_Click" Style="{StaticResource FlatActionButtonStyle}"
+                    Height="24" Padding="10,0" BorderBrush="{ThemeResource AccentRoseBrush}">
+              <TextBlock Text="查看修复指引" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
+            </Button>
+            <Button x:Name="DriverBannerDismissBtn" Click="DismissDriverBanner_Click" Style="{StaticResource FlatActionButtonStyle}"
+                    Height="24" Padding="10,0">
+              <TextBlock Text="暂不提示" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+            </Button>
+          </StackPanel>
+        </Grid>
+      </StackPanel>
 
       <!-- 2. Workspace: Fixed 212px Collapsible Flat Sidebar + Edge-to-Edge Zero-Card Stage -->
       <Grid Grid.Row="2">
@@ -359,8 +387,8 @@
         </ContentControl>
       </Grid>
 
-      <!-- 3. Bottom-Center Crisp Flat Toast -->
-      <Border x:Name="FlatToastBar" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False"
+      <!-- 3. Bottom-Center Crisp Flat Toast (Above Modals, Below Resize Grips) -->
+      <Border x:Name="FlatToastBar" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False" Canvas.ZIndex="90"
               HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
               Padding="16,10" Background="{ThemeResource SurfaceChromeBrush}"
               BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1">
@@ -651,11 +679,95 @@
         </Border>
       </Grid>
 
-      <!-- 9. Unadapted Computer Startup Alert Modal (ADR-0007 Compatibility Gate) -->
+      <!-- 9. Compatibility Gate & Experimental Unlock Modal (ADR-0007 / ADR-0009) -->
       <Grid x:Name="UnsupportedCompatBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
             Background="{ThemeResource OverlayBackdropBrush}">
-        <Border x:Name="UnsupportedCompatPanel" Width="476" VerticalAlignment="Center"
+        <Border x:Name="UnsupportedCompatPanel" Width="508" VerticalAlignment="Center"
                 Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="46" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <Border x:Name="UnsupportedModalIconBox" Width="36" Height="36" Background="{ThemeResource AccentRoseWashBrush}"
+                        BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1">
+                  <ctrl:LucideIcon x:Name="UnsupportedModalIcon" Glyph="AlertTriangle" IconSize="18" Foreground="{ThemeResource AccentRoseBrush}" />
+                </Border>
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                  <TextBlock x:Name="UnsupportedModalTitle" Text="当前电脑暂未适配" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="UnsupportedModalSub" Text="为保护您的电脑硬件，控制功能已自动停用" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Padding="20,16" Spacing="12">
+              <TextBlock x:Name="UnsupportedModalBody" FontSize="12.5" LineHeight="21" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                         Text="检测到当前电脑型号暂不在本软件的支持范围内。不同品牌与机型的底层散热及电源控制方式存在差异，为避免误操作带来风险，软件已自动停用全部功能与交互按钮，也不会在后台运行。" />
+              <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="14,10">
+                <Grid ColumnSpacing="12">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0" Spacing="5" VerticalAlignment="Center">
+                    <Grid ColumnSpacing="4">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="当前电脑型号：" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                      <TextBlock x:Name="UnsupportedModelValue" Grid.Column="1" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                      <TextBlock Text="适配状态：" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                      <TextBlock x:Name="UnsupportedStatusValue" Text="暂不支持此机型" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
+                    </StackPanel>
+                  </StackPanel>
+                  <Button x:Name="UnsupportedCopyDiagBtn" Grid.Column="1" Click="CopyDiagnosticsFromModal_Click"
+                          Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center"
+                          ToolTipService.ToolTip="复制去敏诊断报告，方便反馈给开发者收录新机型">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                      <ctrl:LucideIcon Glyph="Copy" IconSize="12.5" Foreground="{ThemeResource TextPrimaryBrush}" />
+                      <TextBlock Text="复制诊断信息" FontSize="11.5" />
+                    </StackPanel>
+                  </Button>
+                </Grid>
+              </Border>
+            </StackPanel>
+
+            <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="UnsupportedUnlockCol" Width="0" />
+              </Grid.ColumnDefinitions>
+              <Button x:Name="UnsupportedCancelBtn" Grid.Column="0" Click="UnsupportedCancel_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+                <TextBlock x:Name="UnsupportedCancelText" Text="取消" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button x:Name="UnsupportedExitBtn" Grid.Column="1" Click="UnsupportedExit_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0" Background="{ThemeResource AccentRoseWashBrush}">
+                <TextBlock x:Name="UnsupportedExitText" Text="退出软件" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button x:Name="UnsupportedUnlockBtn" Grid.Column="2" Visibility="Collapsed" Click="UnsupportedUnlockExperimental_Click"
+                      Style="{StaticResource FlushCellButtonStyle}" Background="{ThemeResource AccentTealWashBrush}">
+                <TextBlock x:Name="UnsupportedUnlockText" Text="知悉风险并开启试用" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 9.5 Missing System Hardware Driver Guidance Modal (ADR-0009) -->
+      <Grid x:Name="DriverGuideBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}" Tapped="DriverGuideClose_Click">
+        <Border x:Name="DriverGuidePanel" Width="492" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1"
+                Tapped="StopPropagation_Tapped">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto" />
@@ -670,25 +782,23 @@
                   <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="18" Foreground="{ThemeResource AccentRoseBrush}" />
                 </Border>
                 <StackPanel Spacing="2" VerticalAlignment="Center">
-                  <TextBlock Text="当前电脑暂未适配" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock Text="为保护您的电脑硬件，控制功能已自动停用" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                  <TextBlock Text="系统底层硬件驱动未就绪" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="驱动缺失或异常会导致性能模式、风扇与灯光调节无法生效" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
                 </StackPanel>
               </StackPanel>
             </Grid>
 
             <StackPanel Grid.Row="1" Padding="20,16" Spacing="12">
-              <TextBlock FontSize="12.5" LineHeight="21" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
-                         Text="检测到当前电脑型号暂不在本软件的支持范围内。不同品牌与机型的底层散热及电源控制方式存在差异，为避免误操作带来风险，软件已自动停用全部功能与交互按钮，也不会在后台运行。" />
-              <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="14,10">
-                <StackPanel Spacing="5">
-                  <StackPanel Orientation="Horizontal" Spacing="6">
-                    <TextBlock Text="当前电脑型号：" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
-                    <TextBlock x:Name="UnsupportedModelValue" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  </StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="6">
-                    <TextBlock Text="适配状态：" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
-                    <TextBlock Text="暂不支持此机型" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
-                  </StackPanel>
+              <TextBlock FontSize="12.5" LineHeight="20" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                         Text="本软件需要借助系统已安装的机械革命官方底层驱动来调节电脑散热与性能。当前未能连接到该驱动，请按以下顺序排查：" />
+              <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="14,12">
+                <StackPanel Spacing="7">
+                  <TextBlock FontSize="12" LineHeight="19" Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap"
+                             Text="1. 请先前往「我的设备」，确认已开启「启用独立接管」以获得完整硬件控制权限。" />
+                  <TextBlock FontSize="12" LineHeight="19" Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap"
+                             Text="2. 若原厂控制台近期同样无法正常切换模式，请打开 Windows「设备管理器 → 系统设备」，卸载机械革命 ACPI 驱动及原厂控制台，再前往机械革命官网重新安装对应机型的原厂控制台以恢复驱动。" />
+                  <TextBlock FontSize="12" LineHeight="19" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                             Text="3. 驱动恢复后重新打开本软件即可正常使用；如仍异常，可复制诊断信息反馈。" />
                 </StackPanel>
               </Border>
             </StackPanel>
@@ -698,13 +808,84 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
               </Grid.ColumnDefinitions>
-              <Button x:Name="UnsupportedCancelBtn" Grid.Column="0" Click="UnsupportedCancel_Click" Style="{StaticResource FlushCellButtonStyle}"
+              <Button Grid.Column="0" Click="CopyDiagnosticsFromModal_Click" Style="{StaticResource FlushCellButtonStyle}"
                       BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
-                <TextBlock Text="取消" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <TextBlock Text="复制诊断信息" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Button>
-              <Button x:Name="UnsupportedExitBtn" Grid.Column="1" Click="UnsupportedExit_Click" Style="{StaticResource FlushCellButtonStyle}"
-                      Background="{ThemeResource AccentRoseWashBrush}">
-                <TextBlock Text="退出软件" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Click="DriverGuideClose_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      Background="{ThemeResource AccentTealWashBrush}">
+                <TextBlock Text="我知道了" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 9.8 Diagnostic Full-Privilege Guidance Modal -->
+      <Grid x:Name="DiagPrivilegeBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}" Tapped="DiagPrivilegeDismiss_Click">
+        <Border x:Name="DiagPrivilegePanel" Width="516" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1"
+                Tapped="StopPropagation_Tapped">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="44" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" Margin="0,0,32,0">
+                <Border Width="36" Height="36" Background="{ThemeResource AccentTealWashBrush}"
+                        BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1">
+                  <ctrl:LucideIcon Glyph="Shield" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
+                </Border>
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="获取更完整的适配诊断信息" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="开启更高读取权限可采集完整硬件规格，提升适配准确度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </StackPanel>
+              <Button x:Name="DiagPrivCloseXBtn" Click="DiagPrivilegeDismiss_Click" Style="{StaticResource FlatLinkButtonStyle}"
+                      HorizontalAlignment="Right" VerticalAlignment="Center" ToolTipService.ToolTip="关闭提示">
+                <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
+              </Button>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Padding="20,16" Spacing="11">
+              <TextBlock x:Name="DiagPrivBodyText" FontSize="12.5" LineHeight="20" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                         Text="当前软件以普通权限运行，直接导出仅能读取基础配置信息。建议先开启所需权限，以便安全只读获取更完整的散热、功耗与硬件规格，帮助开发者更准确地完成新机型适配。" />
+
+              <Button x:Name="DiagPrivTakeoverBtn" Click="DiagPrivilegeTakeover_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" Background="{ThemeResource AccentTealWashBrush}" Padding="16,12">
+                <StackPanel Spacing="3">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="启用独立接管并复制完整报告" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+                    <TextBlock Text="推荐" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <TextBlock Text="自动开启后台硬件服务并采集完整硬件信息，后续控制散热与性能也更稳定，随时可在「我的设备」一键恢复原厂。"
+                             FontSize="12" LineHeight="18" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Button>
+
+              <Button x:Name="DiagPrivAdminBtn" Click="DiagPrivilegeRelaunchAdmin_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1" Padding="16,12">
+                <StackPanel Spacing="3">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock x:Name="DiagPrivAdminTitle" Text="以管理员身份重新打开并自动复制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <TextBlock x:Name="DiagPrivAdminRecBadge" Text="推荐" Visibility="Collapsed" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <TextBlock Text="通过系统授权以管理员权限重启本软件，打开后将自动复制完整诊断报告，全程仅做安全只读检测，不会改动原厂程序或硬件设置。"
+                             FontSize="12" LineHeight="18" Foreground="{ThemeResource TextMutedBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Button>
+
+              <TextBlock x:Name="DiagPrivStatusText" Visibility="Collapsed" FontSize="12" LineHeight="18"
+                         Foreground="{ThemeResource AccentTealBrush}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Button x:Name="DiagPrivCancelCopyBtn" Click="DiagPrivilegeCancelAndCopy_Click" Style="{StaticResource FlushCellButtonStyle}">
+                <TextBlock Text="取消，直接复制当前诊断信息" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Button>
             </Grid>
           </Grid>
@@ -713,14 +894,14 @@
 
       <!-- 10. Invisible 8-Direction Custom Resize Grips for Frameless Window (Hidden when Maximized) -->
       <Grid x:Name="ResizeGripsOverlay" Grid.RowSpan="3" Canvas.ZIndex="99">
-        <Border x:Name="GripTop"    Tag="T"  Height="5" VerticalAlignment="Top"    Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripBottom" Tag="B"  Height="5" VerticalAlignment="Bottom" Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripLeft"   Tag="L"  Width="5"  HorizontalAlignment="Left"  Margin="0,8" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripRight"  Tag="R"  Width="5"  HorizontalAlignment="Right" Margin="0,8" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripTL"     Tag="TL" Width="9" Height="9" HorizontalAlignment="Left"  VerticalAlignment="Top"    Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripTR"     Tag="TR" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Top"    Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripBL"     Tag="BL" Width="9" Height="9" HorizontalAlignment="Left"  VerticalAlignment="Bottom" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
-        <Border x:Name="GripBR"     Tag="BR" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" />
+        <Border x:Name="GripTop"    Tag="T"  Height="5" VerticalAlignment="Top"    Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripBottom" Tag="B"  Height="5" VerticalAlignment="Bottom" Margin="8,0"  Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripLeft"   Tag="L"  Width="5"  HorizontalAlignment="Left"  Margin="0,8" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripRight"  Tag="R"  Width="5"  HorizontalAlignment="Right" Margin="0,8" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripTL"     Tag="TL" Width="9" Height="9" HorizontalAlignment="Left"  VerticalAlignment="Top"    Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripTR"     Tag="TR" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Top"    Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripBL"     Tag="BL" Width="9" Height="9" HorizontalAlignment="Left"  VerticalAlignment="Bottom" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
+        <Border x:Name="GripBR"     Tag="BR" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="Transparent" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerCaptureLost" PointerCanceled="ResizeGrip_PointerCaptureLost" />
       </Grid>
     </Grid>
   </Border>

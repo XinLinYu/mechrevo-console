@@ -44,6 +44,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public event Action<UpdateStateSnapshot>? UpdateStateChanged;
     public event Action? UpdateModalRequested;
     public event Action<int, bool>? BluetoothSummaryChanged;
+    public event Action<bool>? HardwareLockStateChanged;
 
     public bool ForceCompatibleOverride { get; set; }
     public int BluetoothConnectedCount { get; private set; }
@@ -156,7 +157,49 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public async Task ReconnectBackendAsync()
     {
         var full = await _backend.ReconnectAsync();
+        IsHardwareLocked = !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
         ApplyState(full);
+    }
+
+    public async Task<(bool Success, string Message)> SetExperimentalCompatibilityAsync(bool enable)
+    {
+        bool prevLocked = IsHardwareLocked;
+        var (ok, msg, st) = await _backend.SetExperimentalCompatibilityAsync(enable);
+        IsHardwareLocked = !ForceCompatibleOverride && st.Capabilities.IsCompatibilityEvaluated && !st.Capabilities.IsHardwareCompatible;
+
+        if (!IsHardwareLocked)
+        {
+            if (!_pollTimer.IsRunning) _pollTimer.Start();
+            if (!_backgroundGuardianTimer.IsRunning) _backgroundGuardianTimer.Start();
+            _ = RefreshBluetoothBadgeAsync();
+            if (!ForceCompatibleOverride && (st.Preferences.TaskbarBluetooth?.Enabled ?? true))
+                _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
+        }
+        else
+        {
+            _pollTimer.Stop();
+            _backgroundGuardianTimer.Stop();
+            _ = Task.Run(OemTakeoverManager.StopTrayOsd);
+        }
+
+        ApplyState(st);
+        if (prevLocked != IsHardwareLocked)
+            HardwareLockStateChanged?.Invoke(IsHardwareLocked);
+        return (ok, msg);
+    }
+
+    public string BuildDiagnosticReport() =>
+        OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(State, AppVersionDisplay);
+
+    public async Task<string> BuildDiagnosticReportAsync()
+    {
+        HardwareDiagnosticSnapshot? deep = null;
+        try
+        {
+            deep = await _backend.GetDeepDiagnosticsAsync();
+        }
+        catch { }
+        return OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(State, AppVersionDisplay, deep: deep);
     }
 
     public async Task RefreshFullStateSilentAsync()

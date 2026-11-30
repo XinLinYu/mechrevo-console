@@ -85,16 +85,28 @@ public class CompatibilityBluetoothAndBindingTests
 
         var res = HardwareCompatibilityEvaluator.Evaluate(asusDesktop, ecChannelReady: false, ecProjectId: null);
         Assert.False(res.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.Blocked, res.Tier);
+        Assert.False(res.CanUnlockExperimental);
         Assert.Equal("ASUS TX GAMING B850M WIFI W", res.ShortModelName);
         Assert.Equal("ASUS TX GAMING B850M WIFI W", res.FullModelName);
         Assert.NotEmpty(res.UserNotice);
 
+        // Even with a matching fingerprint, a non-Mechrevo desktop MUST remain strictly blocked!
+        var stillBlocked = HardwareCompatibilityEvaluator.Evaluate(
+            asusDesktop,
+            ecChannelReady: false,
+            ecProjectId: null,
+            acceptedExperimentalFingerprint: res.HardwareFingerprint);
+        Assert.False(stillBlocked.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.Blocked, stillBlocked.Tier);
+
         var forced = HardwareCompatibilityEvaluator.Evaluate(asusDesktop, ecChannelReady: false, ecProjectId: null, forceCompatible: true);
         Assert.True(forced.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.Verified, forced.Tier);
     }
 
     [Fact]
-    public void HardwareCompatibilityEvaluator_AllowsVerifiedGm6pq7xEvenWithoutElevatedEcAndBlocksUnverifiedMechrevoModel()
+    public void HardwareCompatibilityEvaluator_AllowsVerifiedGm6pq7xAndPreservesRealModelNameForOtherMechrevoModels()
     {
         var realGm6pq7x = new SmbiosIdentity(
             SystemManufacturer: "MECHREVO",
@@ -104,22 +116,129 @@ public class CompatibilityBluetoothAndBindingTests
             BaseBoardProduct: "GM6PQ7X",
             BiosVersion: "N.1.06MRO16");
 
-        // Real GM6PQ7X before service takeover (EC temporarily inaccessible) MUST pass gate!
+        // Real GM6PQ7X before service takeover (EC temporarily inaccessible) MUST pass gate as Verified!
         var resNoEc = HardwareCompatibilityEvaluator.Evaluate(realGm6pq7x, ecChannelReady: false, ecProjectId: null);
         Assert.True(resNoEc.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.Verified, resNoEc.Tier);
         Assert.Equal("旷世 16 Pro", resNoEc.ShortModelName);
         Assert.Equal("GM6PQ7X", resNoEc.MatchedProfileId);
 
-        // Vendor match + verified EC ProjectId 16 also passes
-        var mechrevoWithPid16 = new SmbiosIdentity("MECHREVO", "Custom OEM", "Custom OEM", "Uniwill", "MB01", "1.0");
-        var resPid = HardwareCompatibilityEvaluator.Evaluate(mechrevoWithPid16, ecChannelReady: true, ecProjectId: 16);
-        Assert.True(resPid.IsCompatible);
+        // Placeholder SMBIOS + Mechrevo vendor + verified EC ProjectId 16 still passes as Verified
+        var placeholderMechrevoPid16 = new SmbiosIdentity(
+            "MECHREVO", "To be filled by O.E.M.", "System Product Name", "Uniwill", "Default string", "1.0");
+        var resPlaceholder = HardwareCompatibilityEvaluator.Evaluate(placeholderMechrevoPid16, ecChannelReady: true, ecProjectId: 16);
+        Assert.True(resPlaceholder.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.Verified, resPlaceholder.Tier);
+        Assert.Equal("旷世 16 Pro", resPlaceholder.ShortModelName);
 
-        // Unverified Mechrevo model with different EC ProjectId MUST be blocked to protect EC registers
+        // Distinct Mechrevo model (e.g. Aurora X 4070 / GM6IR0X) sharing EC ProjectId 16:
+        // MUST keep its real SMBIOS model name (NEVER overwritten to Kuangshi 16 Pro!) and enter ExperimentalCandidate!
+        var auroraX = new SmbiosIdentity(
+            SystemManufacturer: "MECHREVO",
+            SystemModel: "GM6IR0X",
+            ProductName: "GM6IR0X",
+            BaseBoardManufacturer: "MECHREVO",
+            BaseBoardProduct: "GM6IR0X",
+            BiosVersion: "N.1.12MRO05");
+        var resAurora = HardwareCompatibilityEvaluator.Evaluate(auroraX, ecChannelReady: true, ecProjectId: 16);
+        Assert.False(resAurora.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, resAurora.Tier);
+        Assert.True(resAurora.CanUnlockExperimental);
+        Assert.DoesNotContain("旷世", resAurora.ShortModelName);
+        Assert.DoesNotContain("旷世", resAurora.FullModelName);
+        Assert.Contains("GM6IR0X", resAurora.FullModelName);
+
+        // Unlocking with a wrong/other-PC fingerprint MUST stay locked
+        var resWrongFp = HardwareCompatibilityEvaluator.Evaluate(
+            auroraX, ecChannelReady: true, ecProjectId: 16, acceptedExperimentalFingerprint: "DEADBEEF00000000");
+        Assert.False(resWrongFp.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, resWrongFp.Tier);
+
+        // Unlocking with matching SMBIOS fingerprint unlocks ExperimentalUnlocked while keeping honest model name
+        var resUnlocked = HardwareCompatibilityEvaluator.Evaluate(
+            auroraX, ecChannelReady: true, ecProjectId: 16, acceptedExperimentalFingerprint: resAurora.HardwareFingerprint);
+        Assert.True(resUnlocked.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.ExperimentalUnlocked, resUnlocked.Tier);
+        Assert.DoesNotContain("旷世", resUnlocked.FullModelName);
+        Assert.Contains("GM6IR0X", resUnlocked.FullModelName);
+
+        // Unverified Mechrevo model with different EC ProjectId OR broken EC but OEM environment installed -> ExperimentalCandidate
         var unverifiedMechrevo = new SmbiosIdentity("MECHREVO", "JiaoLong 16 Pro", "JL16P", "MECHREVO", "JL16P", "1.0");
         var resUnverified = HardwareCompatibilityEvaluator.Evaluate(unverifiedMechrevo, ecChannelReady: true, ecProjectId: 99);
         Assert.False(resUnverified.IsCompatible);
+        Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, resUnverified.Tier);
+        Assert.Contains("JiaoLong 16 Pro", resUnverified.FullModelName);
         Assert.Contains("JL16P", resUnverified.FullModelName);
+
+        var resOemOnly = HardwareCompatibilityEvaluator.Evaluate(unverifiedMechrevo, ecChannelReady: false, ecProjectId: null, oemEnvironmentDetected: true);
+        Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, resOemOnly.Tier);
+    }
+
+    [Fact]
+    public void OemDiscovery_ProtectsKernelDriversFiltersNonOemAndBuildsPrivacySafeDiagnostics()
+    {
+        // Kernel drivers must NEVER be treated as OEM user-mode control center targets
+        Assert.True(OemEnvironmentDiscovery.IsKernelDriverName("UWACPIDriver"));
+        Assert.True(OemEnvironmentDiscovery.IsKernelDriverName("ACPIDriver"));
+        Assert.False(OemEnvironmentDiscovery.MatchesOemControlCenterToken("UWACPIDriver"));
+        Assert.False(OemEnvironmentDiscovery.MatchesOemControlCenterToken("ACPIDriver"));
+
+        // Non-OEM / our own processes must be excluded
+        Assert.False(OemEnvironmentDiscovery.MatchesOemControlCenterToken("Microsoft.GamingServices_8wekyb3d8bbwe"));
+        Assert.False(OemEnvironmentDiscovery.MatchesOemControlCenterToken("Microsoft.GamingApp_8wekyb3d8bbwe"));
+        Assert.False(OemEnvironmentDiscovery.MatchesOemControlCenterToken("Mechrevo.Console"));
+        Assert.False(OemEnvironmentDiscovery.MatchesOemControlCenterToken("MechrevoTrayOsd"));
+
+        // Genuine OEM control center variants across generations must match
+        Assert.True(OemEnvironmentDiscovery.MatchesOemControlCenterToken("ControlCenter3_h329z55cwnj8g"));
+        Assert.True(OemEnvironmentDiscovery.MatchesOemControlCenterToken("ControlCenter5_abcdef123456"));
+        Assert.True(OemEnvironmentDiscovery.MatchesOemControlCenterToken("GamingCenter"));
+        Assert.True(OemEnvironmentDiscovery.MatchesOemControlCenterToken("GCUService"));
+        Assert.True(OemEnvironmentDiscovery.MatchesOemControlCenterToken("机械革命电竞控制台"));
+
+        // Monitor hardware ID parser extracts diverse panel models cleanly
+        Assert.Equal("BOE0A3B", HardwareCompatibilityEvaluator.ParseMonitorHardwareId(@"DISPLAY\BOE0A3B\4&1a2b3c4d&0&UID265988_0"));
+        Assert.Equal("CSO1620", HardwareCompatibilityEvaluator.ParseMonitorHardwareId(@"MONITOR\CSO1620\{4d36e96e-e325-11ce-bfc1-08002be10318}\0001"));
+        Assert.Equal("", HardwareCompatibilityEvaluator.ParseMonitorHardwareId("Generic PnP Monitor"));
+
+        // Path sanitization scrubs Windows usernames
+        Assert.Equal(@"C:\Users\<USER>\AppData\Roaming\App.exe", OemEnvironmentDiscovery.SanitizeUserPaths(@"C:\Users\AliceSmith\AppData\Roaming\App.exe"));
+
+        // Diagnostic report contains expected technical fields without leaking computer name or username
+        var fakeState = new ConsoleFullState
+        {
+            Capabilities = new HardwareCapabilities
+            {
+                DeviceModel = "机械革命 GM6IR0X",
+                ShortModelName = "机械革命 GM6IR0X",
+                SystemManufacturer = "MECHREVO",
+                SystemModel = "GM6IR0X",
+                ProductName = "GM6IR0X",
+                BaseBoardManufacturer = "MECHREVO",
+                BaseBoardProduct = "GM6IR0X",
+                BiosVersion = "N.1.12MRO05",
+                EcVersion = "1.08",
+                ProjectId = 16,
+                PanelModel = "2560 × 1600 · 165Hz (CSO1620)",
+                PanelHardwareId = "CSO1620",
+                CompatibilityTier = HardwareCompatibilityTier.ExperimentalCandidate,
+                CompatibilityFingerprint = "0123456789ABCDEF",
+                AcpiDriverReady = true,
+                OemEnvironmentDetected = true
+            }
+        };
+        var oemEntries = new List<OemStartupDiagnosticEntry>
+        {
+            new("Service", "GCUBridge", "Disabled / Stopped"),
+            new("UWP StartupTask", "ControlCenter5_test\\ControlCenterTray", "Enabled(2)")
+        };
+
+        string report = OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(fakeState, "v1.2.0", oemEntries);
+        Assert.Contains("GM6IR0X", report);
+        Assert.Contains("CSO1620", report);
+        Assert.Contains("EcProjectId", report);
+        Assert.Contains("ControlCenter5_test\\ControlCenterTray", report);
+        Assert.Contains("自动去敏", report);
     }
 
     [Fact]
@@ -183,5 +302,221 @@ public class CompatibilityBluetoothAndBindingTests
         var (pct, chg) = BluetoothDeviceClassifier.ParseGattBatteryLevelStatus(new byte[] { 0x02, 0x20, 0x00, 84 });
         Assert.Equal(84, pct);
         Assert.Equal(true, chg);
+    }
+
+    private sealed class ReadOnlySpyEcTransport : IEcTransport
+    {
+        private readonly Dictionary<ushort, byte> _regs;
+        public int WriteAttempts { get; private set; }
+        public bool IsAvailable => true;
+        public bool NativeIoctlAvailable => true;
+        public bool BiosWmiAvailable => false;
+
+        public ReadOnlySpyEcTransport(Dictionary<ushort, byte> regs) => _regs = regs;
+
+        public bool TryReadByte(ushort address, out byte value) => _regs.TryGetValue(address, out value);
+
+        public bool TryWriteByte(ushort address, byte value)
+        {
+            WriteAttempts++;
+            throw new InvalidOperationException($"Diagnostic probe MUST be strictly read-only, attempted write to EC[{address}]=0x{value:X2}");
+        }
+    }
+
+    [Fact]
+    public void DeepDiagnostics_ParsesUefiStructExactOffsetsAndHandlesTruncatedBuffers()
+    {
+        var src = new UniwillNvramStruct
+        {
+            OemBoardSsid = 0x1D051558,
+            SupportByte = 0x03A5,
+            ProjectID = 16,
+            KeyboardType = 2,
+            CustomerList = 17,
+            RGBLightbarMode = 0,
+            ColorCalibrationSupport = 1,
+            RGBKeyboard1A = new byte[8],
+            RGBKeyboard08 = new byte[8],
+            SmartLightbar1A = new byte[8],
+            SmartLightbar08 = new byte[8],
+            PowerMode = 2,
+            BatteryLimitation = 1,
+            ChargeMaximumLimit = 80,
+            ChargeMinimumLimit = 70,
+            ICpuCoreVoltageOffsetMaximum = 150,
+            ICpuCoreVoltageOffsetMinimum = 0,
+            ACpuOverClockSupport = 0,
+            ACRecoverySupport = 1,
+            ACRecoveryStatus = 1,
+            MemoryOverClockSupport = 1,
+            OemDisplayMode = 4,
+            FnKeyStatus = 1,
+            PowerPhase = 8,
+            ICpuCoreVoltageOffsetSupport = 1,
+            ICpuCoreVoltageOffsetRangeType = 2,
+            Reserved = new byte[76]
+        };
+
+        int size = System.Runtime.InteropServices.Marshal.SizeOf<UniwillNvramStruct>();
+        byte[] raw = new byte[size];
+        IntPtr ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
+        try
+        {
+            System.Runtime.InteropServices.Marshal.StructureToPtr(src, ptr, false);
+            System.Runtime.InteropServices.Marshal.Copy(ptr, raw, 0, size);
+        }
+        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr); }
+
+        var parsed = HardwareDiagnosticCollector.ParseUefiCapabilities(raw, size);
+        Assert.Equal(size, parsed.RawSize);
+        Assert.Equal(0x1D051558u, parsed.OemBoardSsid);
+        Assert.Equal((ushort)0x03A5, parsed.SupportByte);
+        Assert.Equal((byte)16, parsed.ProjectId);
+        Assert.Equal((byte)2, parsed.KeyboardType);
+        Assert.Equal((byte)17, parsed.CustomerList);
+        Assert.Equal((byte)1, parsed.ColorCalibrationSupport);
+        Assert.Equal((byte)4, parsed.OemDisplayMode);
+        Assert.Equal((byte)80, parsed.ChargeMaximumLimit);
+        Assert.Equal((byte)70, parsed.ChargeMinimumLimit);
+        Assert.Equal((byte)1, parsed.ICpuCoreVoltageOffsetSupport);
+        Assert.Equal((ushort)150, parsed.ICpuCoreVoltageOffsetMax);
+        Assert.Equal((byte)8, parsed.PowerPhase);
+
+        // Truncated 16-byte buffer safely parses header and falls back OemDisplayMode to 0xFF
+        var partial = HardwareDiagnosticCollector.ParseUefiCapabilities(raw[..16], 16);
+        Assert.Equal(16, partial.RawSize);
+        Assert.Equal(0x1D051558u, partial.OemBoardSsid);
+        Assert.Equal((byte)16, partial.ProjectId);
+        Assert.Equal((byte)0xFF, partial.OemDisplayMode);
+    }
+
+    [Fact]
+    public void DeepDiagnostics_EcProbeIsStrictlyReadOnlyAndRendersCompleteSanitizedReport()
+    {
+        var regs = new Dictionary<ushort, byte>
+        {
+            [EcRegisterMap.SystemId] = 0x00,
+            [EcRegisterMap.AdapterWattInfo] = 0x0A, // 230W + TurboBit(1)
+            [EcRegisterMap.ProjectId] = 16,
+            [EcRegisterMap.BiosProjectId] = 12,
+            [EcRegisterMap.SupportByte2] = 0x04,    // SingleZone RGB
+            [EcRegisterMap.SupportByte6] = 0x40,    // RamFan 1.5
+            [EcRegisterMap.ApBiosControl] = 64,
+            [EcRegisterMap.FanModeControl] = 0x10,  // Turbo
+            [EcRegisterMap.OfficePl1Default] = 45,
+            [EcRegisterMap.OfficePl2Default] = 55,
+            [EcRegisterMap.OfficePl4Default] = 180,
+            [EcRegisterMap.GamingPl1Default] = 75,
+            [EcRegisterMap.GamingPl2Default] = 95,
+            [EcRegisterMap.GamingPl4Default] = 200,
+            [EcRegisterMap.TurboPl1Default] = 125,
+            [EcRegisterMap.TurboPl2Default] = 150,
+            [EcRegisterMap.TurboPl4Default] = 230,
+            [EcRegisterMap.Pl1Setting] = 125,
+            [EcRegisterMap.Pl2Setting] = 150,
+            [EcRegisterMap.Pl4Setting] = 230,
+            [EcRegisterMap.CpuFanRpmHigh] = 0x0B,
+            [EcRegisterMap.CpuFanRpmLow] = 0xB8,    // 3000 RPM
+            [EcRegisterMap.CpuFanDutyX2] = 110,     // 55%
+            [EcRegisterMap.GpuFanRpmHigh] = 0x0A,
+            [EcRegisterMap.GpuFanRpmLow] = 0xF0,    // 2800 RPM
+            [EcRegisterMap.GpuFanDutyX2] = 100,     // 50%
+            [EcRegisterMap.BatteryChargeLimitUp] = 80,
+            [EcRegisterMap.BatteryChargeLimitDn] = 70,
+            [EcRegisterMap.KbPowerAndBright] = 0x80,
+            [EcRegisterMap.RgbLevelR] = 50,
+            [EcRegisterMap.RgbLevelG] = 40,
+            [EcRegisterMap.RgbLevelB] = 40
+        };
+        // Seed RAM Fan 1.5 sample registers for indices 0, 3, 6, 8, 10
+        for (int i = 0; i < 16; i++)
+        {
+            regs[(ushort)(EcRegisterMap.RamFanCpuUpTBase + i)] = (byte)(45 + i * 5);
+            regs[(ushort)(EcRegisterMap.RamFanCpuDownTBase + i)] = (byte)(41 + i * 5);
+            regs[(ushort)(EcRegisterMap.RamFanCpuDutyBase + i)] = (byte)(40 + i * 10);
+            regs[(ushort)(EcRegisterMap.RamFanGpuUpTBase + i)] = (byte)(45 + i * 5);
+            regs[(ushort)(EcRegisterMap.RamFanGpuDownTBase + i)] = (byte)(41 + i * 5);
+            regs[(ushort)(EcRegisterMap.RamFanGpuDutyBase + i)] = (byte)(40 + i * 10);
+        }
+
+        var spyEc = new ReadOnlySpyEcTransport(regs);
+        var ecDiag = HardwareDiagnosticCollector.ProbeEcRegisters(spyEc);
+        Assert.Equal(0, spyEc.WriteAttempts);
+        Assert.Equal((byte)16, ecDiag.ProjectId);
+        Assert.Equal((byte)125, ecDiag.TurboPl1);
+        Assert.Equal(3000, ecDiag.CpuFanRpm);
+        Assert.Equal(55, ecDiag.CpuFanDutyPercent);
+        Assert.False(ecDiag.RamFan3TableActive);
+        Assert.Contains("[8]:", ecDiag.RamFanCpuSample);
+
+        // HID sanitization strips serial / instance suffixes
+        string hid1 = HardwareDiagnosticCollector.SanitizeHidPnpDevice(
+            @"HID\VID_048D&PID_CE00&MI_01\7&12345678&0&0000", "ITE Device(8291)");
+        Assert.Equal("VID_048D&PID_CE00&MI_01 (ITE Device(8291))", hid1);
+        Assert.DoesNotContain("12345678", hid1);
+
+        string hid2 = HardwareDiagnosticCollector.SanitizeHidPnpDevice(
+            @"USB\VID_048D&PID_600B\SN9988776655", "ITE RGB Keyboard");
+        Assert.Equal("VID_048D&PID_600B (ITE RGB Keyboard)", hid2);
+        Assert.DoesNotContain("SN9988776655", hid2);
+
+        // nvidia-smi parser extracts TGP bounds cleanly
+        var gpu = HardwareDiagnosticCollector.ParseNvidiaSmiCsvLine(
+            "NVIDIA GeForce RTX 4070 Laptop GPU, 566.36, 0x282010DE, 0x1D051558, 115.00, 35.00, 140.00, 115.00");
+        Assert.NotNull(gpu);
+        Assert.Equal(115.0, gpu!.DefaultPowerLimitWatts);
+        Assert.Equal(140.0, gpu.MaxPowerLimitWatts);
+        Assert.Equal("0x1D051558", gpu.PciSubDeviceId);
+
+        // Full Markdown report integrates all deep sections + checklist
+        var state = new ConsoleFullState
+        {
+            Capabilities = new HardwareCapabilities
+            {
+                DeviceModel = "机械革命 极光X",
+                ShortModelName = "机械革命 极光X",
+                SystemManufacturer = "MECHREVO",
+                SystemModel = "Jiguang X",
+                BaseBoardProduct = "GM6IX7X",
+                ProjectId = 16,
+                CompatibilityTier = HardwareCompatibilityTier.ExperimentalCandidate,
+                CompatibilityFingerprint = "ABCDEF0123456789",
+                AcpiDriverReady = true,
+                UefiReady = true,
+                OemEnvironmentDetected = true
+            }
+        };
+        var deep = new HardwareDiagnosticSnapshot
+        {
+            CollectedByElevatedService = true,
+            CollectorIsAdmin = true,
+            OsVersion = "Microsoft Windows NT 10.0.26100.0",
+            PlatformVendor = "Intel",
+            NativeAcpiIoctlReady = true,
+            BiosWmiEcReady = true,
+            UefiStructAvailable = true,
+            UefiRawSize = 186,
+            UefiExpectedSize = 186,
+            OemGpuDllFound = true,
+            NvControlDllReady = true,
+            OemRegistryPresent = true,
+            OemMetaValues = new Dictionary<string, string> { ["AppVersion"] = "5.4.12", ["CustomizeTarget"] = "17" },
+            OemItemSupport = new Dictionary<string, string> { ["RamFan1p5Support"] = "1", ["DGpuDirectConnectionSupport"] = "1" },
+            UefiCapabilities = new UefiCapabilityDiagnostic { RawSize = 186, ExpectedSize = 186, SupportByte = 0x03A5, KeyboardType = 1, OemDisplayMode = 4 },
+            EcRegisters = ecDiag,
+            GpuBounds = gpu,
+            HidLightingDevices = new List<string> { hid1 },
+            DiscoveredIccFiles = new List<string> { "CSO1620_sRGB.icm" }
+        };
+
+        string md = OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(state, "v1.2.0", Array.Empty<OemStartupDiagnosticEntry>(), deep);
+        Assert.Contains("AcpiDriverIoctl", md);
+        Assert.Contains("RamFan1p5Support", md);
+        Assert.Contains("115W", md);
+        Assert.Contains("140W", md);
+        Assert.Contains("Turbo=`125/150/230W`", md);
+        Assert.Contains("VID_048D&PID_CE00&MI_01", md);
+        Assert.Contains("CSO1620_sRGB.icm", md);
+        Assert.Contains("- [ ] 性能模式切换", md);
     }
 }

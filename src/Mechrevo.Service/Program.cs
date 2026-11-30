@@ -234,6 +234,14 @@ public sealed class HardwarePipeServerWorker : BackgroundService
                 }
                 case IpcConstants.CmdSyncFromHardware:
                     return Ok(req.RequestId, _orchestrator.SyncFromHardware());
+                case IpcConstants.CmdSetExperimentalCompatibility:
+                {
+                    bool enable = JsonSerializer.Deserialize<bool>(req.PayloadJson ?? "false");
+                    var (ok, msg, st) = _orchestrator.SetExperimentalCompatibility(enable);
+                    return new IpcResponse { RequestId = req.RequestId, Success = ok, Error = ok ? null : msg, PayloadJson = JsonSerializer.Serialize(st) };
+                }
+                case IpcConstants.CmdGetDeepDiagnostics:
+                    return Ok(req.RequestId, _orchestrator.CollectDeepDiagnostics(collectedByElevatedService: true));
                 default:
                     return new IpcResponse { RequestId = req.RequestId, Success = false, Error = $"Unknown command: {req.Command}" };
             }

@@ -59,16 +59,28 @@ public enum CloseWindowBehavior
     ExitCompletely = 2
 }
 
+public enum HardwareCompatibilityTier
+{
+    Verified = 0,
+    ExperimentalCandidate = 1,
+    ExperimentalUnlocked = 2,
+    Blocked = 3
+}
+
 public sealed record HardwareCapabilities
 {
     public string DeviceModel { get; init; } = "";
     public string ShortModelName { get; init; } = "";
     public string SystemManufacturer { get; init; } = "";
+    public string SystemModel { get; init; } = "";
+    public string ProductName { get; init; } = "";
+    public string BaseBoardManufacturer { get; init; } = "";
     public string BaseBoardProduct { get; init; } = "";
     public string CpuName { get; init; } = "";
     public string DGpuName { get; init; } = "";
     public string IGpuName { get; init; } = "";
     public string PanelModel { get; init; } = "";
+    public string PanelHardwareId { get; init; } = "";
     public string DisplaySummary { get; init; } = "";
     public string BiosVersion { get; init; } = "";
     public string EcVersion { get; init; } = "";
@@ -76,6 +88,9 @@ public sealed record HardwareCapabilities
     public int AdapterWatts { get; init; }
     public bool IsHardwareCompatible { get; init; } = true;
     public bool IsCompatibilityEvaluated { get; init; }
+    public HardwareCompatibilityTier CompatibilityTier { get; init; } = HardwareCompatibilityTier.Verified;
+    public string CompatibilityFingerprint { get; init; } = "";
+    public bool OemEnvironmentDetected { get; init; }
     public string CompatibilityNotice { get; init; } = "";
     public bool SupportsRamFan1p5 { get; init; } = true;
     public bool SupportsTurboMode { get; init; } = true;
@@ -151,6 +166,7 @@ public sealed record AppPreferences
     public bool BatteryAutoSaveEnabled { get; init; } = true;
     public bool AutoRestoreOnCrashEnabled { get; init; } = true;
     public bool SleepAutoOffBacklightEnabled { get; init; } = true;
+    public string ExperimentalCompatibilityFingerprint { get; init; } = "";
     public TaskbarBluetoothSettings TaskbarBluetooth { get; init; } = new();
 }
 
@@ -319,6 +335,139 @@ public sealed record IpcResponse
     public string? PayloadJson { get; init; }
 }
 
+public sealed record OemStartupDiagnosticRecord(string Kind, string Name, string State);
+
+public sealed record UefiCapabilityDiagnostic
+{
+    public int RawSize { get; init; }
+    public int ExpectedSize { get; init; }
+    public uint OemBoardSsid { get; init; }
+    public ushort SupportByte { get; init; }
+    public byte ProjectId { get; init; }
+    public byte KeyboardType { get; init; }
+    public byte CustomerList { get; init; }
+    public byte RgbLightbarMode { get; init; }
+    public byte ColorCalibrationSupport { get; init; }
+    public byte PowerMode { get; init; }
+    public byte BatteryLimitation { get; init; }
+    public byte ChargeMaximumLimit { get; init; }
+    public byte ChargeMinimumLimit { get; init; }
+    public byte AcRecoverySupport { get; init; }
+    public byte AcRecoveryStatus { get; init; }
+    public byte OemDisplayMode { get; init; } = 0xFF;
+    public byte FnKeyStatus { get; init; }
+    public byte PowerPhase { get; init; }
+    public byte ICpuCoreVoltageOffsetSupport { get; init; }
+    public byte ICpuCoreVoltageOffsetRangeType { get; init; }
+    public ushort ICpuCoreVoltageOffsetMax { get; init; }
+    public ushort ICpuCoreVoltageOffsetMin { get; init; }
+    public byte ACpuOverClockSupport { get; init; }
+    public byte MemoryOverClockSupport { get; init; }
+}
+
+public sealed record EcRegisterDiagnostic
+{
+    public byte? SystemId { get; init; }
+    public byte? AdapterWattInfo { get; init; }
+    public byte? ProjectId { get; init; }
+    public byte? BiosProjectId { get; init; }
+    public byte? SupportByte1 { get; init; }
+    public byte? SupportByte2 { get; init; }
+    public byte? SupportByte5 { get; init; }
+    public byte? SupportByte6 { get; init; }
+    public byte? BiosOemByte { get; init; }
+    public byte? BiosOemByte2 { get; init; }
+    public byte? BiosOemByte8 { get; init; }
+    public byte? ApBiosControl { get; init; }
+    public byte? FanModeControl { get; init; }
+    public byte? ApOemByte { get; init; }
+    public byte? ApOemByte3 { get; init; }
+    public byte? ApOemByte4 { get; init; }
+    public byte? ApOemByte5 { get; init; }
+    public byte? ApOemByte6 { get; init; }
+    public byte? TriggerByte { get; init; }
+    public byte? StatusByte { get; init; }
+
+    public byte? OfficePl1 { get; init; }
+    public byte? OfficePl2 { get; init; }
+    public byte? OfficePl4 { get; init; }
+    public byte? GamingPl1 { get; init; }
+    public byte? GamingPl2 { get; init; }
+    public byte? GamingPl4 { get; init; }
+    public byte? TurboPl1 { get; init; }
+    public byte? TurboPl2 { get; init; }
+    public byte? TurboPl4 { get; init; }
+    public byte? ActivePl1 { get; init; }
+    public byte? ActivePl2 { get; init; }
+    public byte? ActivePl4 { get; init; }
+    public byte? CpuTccOffsetRaw { get; init; }
+
+    public byte? GpuCtgpDbCtrl { get; init; }
+    public byte? GpuCtgpDelta { get; init; }
+    public byte? GpuDbTotalPower { get; init; }
+    public byte? GpuDbMaxBoost { get; init; }
+
+    public int CpuFanRpm { get; init; } = -1;
+    public int CpuFanDutyPercent { get; init; } = -1;
+    public int GpuFanRpm { get; init; } = -1;
+    public int GpuFanDutyPercent { get; init; } = -1;
+    public byte? FanSwitchSpeedRaw { get; init; }
+    public byte? RamFanStatus1 { get; init; }
+    public byte? RamFanStatus2 { get; init; }
+    public byte? RamFanCtrl { get; init; }
+    public string RamFanCpuSample { get; init; } = "";
+    public string RamFanGpuSample { get; init; } = "";
+    public bool RamFan3TableActive { get; init; }
+
+    public byte? BatteryChargeLimitUp { get; init; }
+    public byte? BatteryChargeLimitDn { get; init; }
+    public byte? KbPowerAndBright { get; init; }
+    public byte? RgbLevelR { get; init; }
+    public byte? RgbLevelG { get; init; }
+    public byte? RgbLevelB { get; init; }
+}
+
+public sealed record GpuPowerDiagnostic
+{
+    public string Source { get; init; } = "";
+    public string GpuName { get; init; } = "";
+    public string DriverVersion { get; init; } = "";
+    public string PciDeviceId { get; init; } = "";
+    public string PciSubDeviceId { get; init; } = "";
+    public double DefaultPowerLimitWatts { get; init; }
+    public double MinPowerLimitWatts { get; init; }
+    public double MaxPowerLimitWatts { get; init; }
+    public double EnforcedPowerLimitWatts { get; init; }
+    public int ThermalLimitDefaultC { get; init; }
+    public int ThermalLimitMinC { get; init; }
+    public int ThermalLimitMaxC { get; init; }
+    public bool? WhisperModeSupported { get; init; }
+}
+
+public sealed record HardwareDiagnosticSnapshot
+{
+    public bool CollectedByElevatedService { get; init; }
+    public bool CollectorIsAdmin { get; init; }
+    public string OsVersion { get; init; } = "";
+    public string PlatformVendor { get; init; } = "";
+    public bool NativeAcpiIoctlReady { get; init; }
+    public bool BiosWmiEcReady { get; init; }
+    public bool UefiStructAvailable { get; init; }
+    public int UefiRawSize { get; init; }
+    public int UefiExpectedSize { get; init; }
+    public bool OemGpuDllFound { get; init; }
+    public bool NvControlDllReady { get; init; }
+    public bool OemRegistryPresent { get; init; }
+    public Dictionary<string, string> OemMetaValues { get; init; } = new();
+    public Dictionary<string, string> OemItemSupport { get; init; } = new();
+    public UefiCapabilityDiagnostic? UefiCapabilities { get; init; }
+    public EcRegisterDiagnostic? EcRegisters { get; init; }
+    public GpuPowerDiagnostic? GpuBounds { get; init; }
+    public List<string> HidLightingDevices { get; init; } = new();
+    public List<string> DiscoveredIccFiles { get; init; } = new();
+    public List<OemStartupDiagnosticRecord> OemStartupEntries { get; init; } = new();
+}
+
 public static class IpcConstants
 {
     public const string PipeName = "MechrevoConsole.HardwareService.v1";
@@ -345,9 +494,17 @@ public static class IpcConstants
     public const string CmdUpdateAppBindings = "UpdateAppBindings";
     public const string CmdSetKeyboardTempSleep = "SetKeyboardTempSleep";
     public const string CmdSyncFromHardware = "SyncFromHardware";
+    public const string CmdSetExperimentalCompatibility = "SetExperimentalCompatibility";
+    public const string CmdGetDeepDiagnostics = "GetDeepDiagnostics";
 }
 
 [JsonSerializable(typeof(ConsoleFullState))]
+[JsonSerializable(typeof(HardwareCompatibilityTier))]
+[JsonSerializable(typeof(HardwareDiagnosticSnapshot))]
+[JsonSerializable(typeof(UefiCapabilityDiagnostic))]
+[JsonSerializable(typeof(EcRegisterDiagnostic))]
+[JsonSerializable(typeof(GpuPowerDiagnostic))]
+[JsonSerializable(typeof(OemStartupDiagnosticRecord))]
 [JsonSerializable(typeof(TelemetrySnapshot))]
 [JsonSerializable(typeof(GeneralSettings))]
 [JsonSerializable(typeof(PerformanceSettings))]

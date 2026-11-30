@@ -1,4 +1,7 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Console.Views;
 using Mechrevo.Contracts;
@@ -14,6 +17,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Win32;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.System;
 using Windows.UI;
@@ -47,6 +51,11 @@ public sealed partial class MainWindow : Window
     private bool _allowRealClose;
     private bool _borderStripVerifiedOnActivate;
     private bool _suppressRailAutoStart;
+    private bool _driverBannerDismissed;
+    private bool _skipOemPromptCli;
+    private bool _skipUpdateCheckCli;
+    private bool _postUnlockStartupRan;
+    private bool _diagPrivilegeBusy;
     private SubclassProc? _subclassProc;
     private MuxDisplayMode _pendingMuxTarget = MuxDisplayMode.DiscreteOnly;
 
@@ -85,6 +94,7 @@ public sealed partial class MainWindow : Window
         ViewModel.UpdateStateChanged += OnUpdateStateChanged;
         ViewModel.UpdateModalRequested += OpenUpdateModal;
         ViewModel.BluetoothSummaryChanged += OnBluetoothSummaryChanged;
+        ViewModel.HardwareLockStateChanged += OnHardwareLockStateChanged;
 
         _toastHideTimer = DispatcherQueue.CreateTimer();
         _toastHideTimer.Interval = TimeSpan.FromMilliseconds(2200);
@@ -414,11 +424,13 @@ public sealed partial class MainWindow : Window
         }
 
         // Pure client-side pointer-captured drag (zero Win32 NC frame flash, silky 240Hz tracking)
-        _isDraggingTitleBar = true;
-        _dragStartCursor = curPt;
-        _dragStartWindowPos = _appWindow.Position;
-        CustomTitleBar.CapturePointer(e.Pointer);
-        e.Handled = true;
+        if (CustomTitleBar.CapturePointer(e.Pointer))
+        {
+            _isDraggingTitleBar = true;
+            _dragStartCursor = curPt;
+            _dragStartWindowPos = _appWindow.Position;
+            e.Handled = true;
+        }
     }
 
     private void TitleBar_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -443,6 +455,11 @@ public sealed partial class MainWindow : Window
         _isDraggingTitleBar = false;
         CustomTitleBar.ReleasePointerCapture(e.Pointer);
         e.Handled = true;
+    }
+
+    private void TitleBar_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingTitleBar = false;
     }
 
     private static bool IsInsideButton(DependencyObject obj)
@@ -621,6 +638,11 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void ResizeGrip_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _activeResizeEdge = null;
+    }
+
     private async void WinMinBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_isMinimizedTransitionActive || _isClosingTransitionActive) return;
@@ -697,18 +719,12 @@ public sealed partial class MainWindow : Window
         }
 
         RememberCloseChoiceCheck.IsChecked = false;
-        CloseConfirmBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(CloseConfirmBackdrop, CloseConfirmPanel, show: true);
+        BezierMotionSystem.ShowModal(CloseConfirmBackdrop, CloseConfirmPanel);
     }
 
     private void CloseConfirmCancel_Click(object sender, RoutedEventArgs e)
     {
-        BezierMotionSystem.AnimateModalVisibility(CloseConfirmBackdrop, CloseConfirmPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => CloseConfirmBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(CloseConfirmBackdrop, CloseConfirmPanel);
     }
 
     private async void CloseToTray_Click(object sender, RoutedEventArgs e)
@@ -828,8 +844,11 @@ public sealed partial class MainWindow : Window
 
             bool skipOemPrompt = cliArgs.Any(a => string.Equals(a, "--skip-oem-check", StringComparison.OrdinalIgnoreCase));
             bool skipUpdateCheck = cliArgs.Any(a => string.Equals(a, "--no-update-check", StringComparison.OrdinalIgnoreCase));
+            _skipOemPromptCli = skipOemPrompt;
+            _skipUpdateCheckCli = skipUpdateCheck;
             bool previewUpdateUi = cliArgs.Any(a => string.Equals(a, "--preview-update-ui", StringComparison.OrdinalIgnoreCase));
             bool previewTaskbarSettings = cliArgs.Any(a => string.Equals(a, "--preview-taskbar-settings", StringComparison.OrdinalIgnoreCase));
+            bool autoCopyDiagnostics = cliArgs.Any(a => string.Equals(a, "--auto-copy-diagnostics", StringComparison.OrdinalIgnoreCase));
             foreach (var a in cliArgs)
             {
                 if (a.StartsWith("--page=", StringComparison.OrdinalIgnoreCase) && !ViewModel.IsHardwareLocked)
@@ -842,11 +861,13 @@ public sealed partial class MainWindow : Window
                     ToggleMaximizeRestore();
             }
 
-            // Hardware Compatibility Gate (ADR-0007): lock all feature modules & prompt immediately on unadapted PCs
+            // Hardware Compatibility Gate (ADR-0007 / ADR-0009): lock all feature modules & prompt immediately on unadapted/candidate PCs
             if (ViewModel.IsHardwareLocked)
             {
                 ApplyUnadaptedHardwareLockout(ViewModel.State.Capabilities);
                 OpenUnsupportedModal();
+                if (autoCopyDiagnostics)
+                    await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
                 return;
             }
 
@@ -857,32 +878,10 @@ public sealed partial class MainWindow : Window
                     btPage.OpenTaskbarSettingsModal();
             }
 
-            // Ensure background TrayOsd is running when taskbar Bluetooth battery display is enabled on compatible hardware
-            if (!ViewModel.ForceCompatibleOverride && (ViewModel.State.Preferences.TaskbarBluetooth?.Enabled ?? true))
-            {
-                _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
-            }
+            if (autoCopyDiagnostics)
+                await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
 
-            if (previewUpdateUi)
-            {
-                bool previewDownloading = cliArgs.Any(a => string.Equals(a, "--preview-downloading", StringComparison.OrdinalIgnoreCase));
-                ApplyPreviewUpdateState(previewDownloading);
-            }
-            else if (!skipUpdateCheck)
-            {
-                _ = ViewModel.CheckForUpdatesAsync(isManual: false);
-            }
-
-            if (!skipOemPrompt)
-            {
-                var (hasConflict, items) = await Task.Run(OemTakeoverManager.DetectConflictingOem);
-                if (hasConflict)
-                {
-                    OemConflictDetailList.Text = "检测到冲突组件：" + string.Join("、", items);
-                    OemConflictBackdrop.Visibility = Visibility.Visible;
-                    BezierMotionSystem.AnimateModalVisibility(OemConflictBackdrop, OemConflictPanel, show: true);
-                }
-            }
+            await RunPostUnlockStartupChecksAsync(previewUpdateUi, cliArgs);
         }
         catch (Exception ex)
         {
@@ -895,19 +894,138 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task RunPostUnlockStartupChecksAsync(bool previewUpdateUi, string[]? cliArgs = null)
+    {
+        if (_postUnlockStartupRan) return;
+        _postUnlockStartupRan = true;
+
+        // Ensure background TrayOsd is running when taskbar Bluetooth battery display is enabled on compatible hardware
+        if (!ViewModel.ForceCompatibleOverride && (ViewModel.State.Preferences.TaskbarBluetooth?.Enabled ?? true))
+        {
+            _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
+        }
+
+        if (previewUpdateUi && cliArgs is not null)
+        {
+            bool previewDownloading = cliArgs.Any(a => string.Equals(a, "--preview-downloading", StringComparison.OrdinalIgnoreCase));
+            ApplyPreviewUpdateState(previewDownloading);
+        }
+        else if (!_skipUpdateCheckCli)
+        {
+            _ = ViewModel.CheckForUpdatesAsync(isManual: false);
+        }
+
+        if (!_skipOemPromptCli)
+        {
+            var (hasConflict, items) = await Task.Run(OemTakeoverManager.DetectConflictingOem);
+            if (hasConflict)
+            {
+                OemConflictDetailList.Text = "检测到冲突组件：" + string.Join("、", items);
+                BezierMotionSystem.ShowModal(OemConflictBackdrop, OemConflictPanel);
+            }
+        }
+    }
+
+    private void OnHardwareLockStateChanged(bool locked)
+    {
+        if (locked)
+        {
+            ApplyUnadaptedHardwareLockout(ViewModel.State.Capabilities);
+            OpenUnsupportedModal();
+        }
+        else
+        {
+            ClearUnadaptedHardwareLockout();
+            RefreshShellBindings(ViewModel.State);
+            if (PageContentHost.Content is IConsoleModuleView mv)
+                mv.RefreshFromState(ViewModel.State);
+            _ = RunPostUnlockStartupChecksAsync(previewUpdateUi: false);
+        }
+    }
+
     private void ApplyUnadaptedHardwareLockout(HardwareCapabilities caps)
     {
+        bool light = ViewModel.IsLightTheme;
+        bool canUnlock = caps.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
         string model = string.IsNullOrWhiteSpace(caps.DeviceModel)
             ? (string.IsNullOrWhiteSpace(caps.ShortModelName) ? "当前电脑" : caps.ShortModelName)
             : caps.DeviceModel;
 
+        var accent = ThemeBrushHelper.Get(canUnlock ? "AccentTealBrush" : "AccentRoseBrush", light);
+        var accentWash = ThemeBrushHelper.Get(canUnlock ? "AccentTealWashBrush" : "AccentRoseWashBrush", light);
+        var rose = ThemeBrushHelper.Get("AccentRoseBrush", light);
+        var roseWash = ThemeBrushHelper.Get("AccentRoseWashBrush", light);
+
         UnsupportedModelValue.Text = model;
-        UnsupportedBannerText.Text = $"当前电脑（{model}）暂未适配，为保护硬件已自动停用全部功能";
+        UnsupportedCompatPanel.BorderBrush = accent;
+        UnsupportedModalIconBox.Background = accentWash;
+        UnsupportedModalIconBox.BorderBrush = accent;
+        UnsupportedModalIcon.Foreground = accent;
+        UnsupportedStatusValue.Foreground = accent;
+
+        if (canUnlock)
+        {
+            UnsupportedModalTitle.Text = "检测到同品牌未验证机型";
+            UnsupportedModalSub.Text = "可开启试验性兼容模式先行体验，或复制诊断信息协助收录";
+            UnsupportedModalBody.Text =
+                "检测到您的电脑属于机械革命同平台机型，但尚未完成官方逐项实机测试。不同型号在风扇曲线、灯光或高级显卡切换上可能存在细微差异。您可以开启「试验性兼容模式」先行使用，内置硬件安全保护仍会全程生效；如遇异常可随时在「我的设备」中关闭或一键还原原厂控制台。";
+            UnsupportedStatusValue.Text = "同平台待验证 · 可开启试验性兼容模式";
+            UnsupportedCancelText.Text = "暂不解锁";
+            UnsupportedExitBtn.BorderThickness = new Thickness(0, 0, 1, 0);
+            UnsupportedExitBtn.Background = new SolidColorBrush(Colors.Transparent);
+            UnsupportedExitText.Foreground = ThemeBrushHelper.Get("TextSecondaryBrush", light);
+            UnsupportedUnlockCol.Width = new GridLength(1.45, GridUnitType.Star);
+            UnsupportedUnlockBtn.Visibility = Visibility.Visible;
+
+            TopUnsupportedPillText.Text = "待验证";
+            TopUnsupportedPill.Background = accentWash;
+            TopUnsupportedPill.BorderBrush = accent;
+            TopUnsupportedPillText.Foreground = accent;
+
+            UnsupportedTopBanner.Background = accentWash;
+            UnsupportedTopBanner.BorderBrush = accent;
+            UnsupportedBannerIcon.Foreground = accent;
+            UnsupportedBannerText.Text = $"检测到机械革命未验证机型（{model}），点击右侧可开启试验性兼容模式";
+            BannerShowDetailBtn.BorderBrush = accent;
+            BannerShowDetailText.Text = "查看与解锁";
+            BannerShowDetailText.Foreground = accent;
+        }
+        else
+        {
+            UnsupportedModalTitle.Text = "当前电脑暂未适配";
+            UnsupportedModalSub.Text = "为保护您的电脑硬件，控制功能已自动停用";
+            UnsupportedModalBody.Text =
+                "检测到当前电脑型号暂不在本软件的支持范围内。不同品牌与机型的底层散热及电源控制方式存在差异，为避免误操作带来风险，软件已自动停用全部功能与交互按钮，也不会在后台运行。";
+            UnsupportedStatusValue.Text = "暂不支持此机型";
+            UnsupportedCancelText.Text = "取消";
+            UnsupportedExitBtn.BorderThickness = new Thickness(0);
+            UnsupportedExitBtn.Background = roseWash;
+            UnsupportedExitText.Foreground = rose;
+            UnsupportedUnlockCol.Width = new GridLength(0);
+            UnsupportedUnlockBtn.Visibility = Visibility.Collapsed;
+
+            TopUnsupportedPillText.Text = "暂未适配";
+            TopUnsupportedPill.Background = roseWash;
+            TopUnsupportedPill.BorderBrush = rose;
+            TopUnsupportedPillText.Foreground = rose;
+
+            UnsupportedTopBanner.Background = roseWash;
+            UnsupportedTopBanner.BorderBrush = rose;
+            UnsupportedBannerIcon.Foreground = rose;
+            UnsupportedBannerText.Text = $"当前电脑（{model}）暂未适配，为保护硬件已自动停用全部功能";
+            BannerShowDetailBtn.BorderBrush = rose;
+            BannerShowDetailText.Text = "查看说明";
+            BannerShowDetailText.Foreground = rose;
+        }
+
         TopUnsupportedPill.Visibility = Visibility.Visible;
+        TopExperimentalPill.Visibility = Visibility.Collapsed;
         UnsupportedTopBanner.Visibility = Visibility.Visible;
+        DriverWarningBanner.Visibility = Visibility.Collapsed;
 
         // Disable all feature pages, navigation, search, switches, and interactive buttons
         PageContentLockHost.IsEnabled = false;
+        PageContentLockHost.IsHitTestVisible = false;
         PageContentLockHost.Opacity = 0.44;
         CommandSearchButton.IsEnabled = false;
         CommandSearchButton.Opacity = 0.45;
@@ -927,31 +1045,326 @@ public sealed partial class MainWindow : Window
         foreach (var b in navButtons)
             b.IsEnabled = false;
 
-        var rose = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
-        LiveDotCore.Fill = rose;
-        LiveDotHalo.Fill = rose;
-        RailStatusPrimary.Text = "当前电脑暂未适配";
-        RailStatusSub.Text = "功能已自动停用";
-        ToolTipService.SetToolTip(RailStatusFooter, $"当前电脑（{model}）暂未适配，控制功能已停用");
+        LiveDotCore.Fill = accent;
+        LiveDotHalo.Fill = accent;
+        RailStatusPrimary.Text = canUnlock ? "待确认试验性兼容" : "当前电脑暂未适配";
+        RailStatusSub.Text = canUnlock ? "确认后即可解锁体验" : "功能已自动停用";
+        ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
+    }
+
+    private void ClearUnadaptedHardwareLockout()
+    {
+        bool light = ViewModel.IsLightTheme;
+        TopUnsupportedPill.Visibility = Visibility.Collapsed;
+        UnsupportedTopBanner.Visibility = Visibility.Collapsed;
+
+        PageContentLockHost.IsEnabled = true;
+        PageContentLockHost.IsHitTestVisible = true;
+        PageContentLockHost.Opacity = 1.0;
+        CommandSearchButton.IsEnabled = true;
+        CommandSearchButton.Opacity = 1.0;
+        CollapseRailBtn.IsEnabled = true;
+        RailAutoStartSwitch.IsEnabled = true;
+        BtnDayMode.IsEnabled = true;
+        BtnDarkMode.IsEnabled = true;
+        BtnAutoMode.IsEnabled = true;
+        TitleUpgradeBtn.IsEnabled = true;
+
+        Button[] navButtons =
+        {
+            NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings,
+            NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_bluetooth, NavBtn_device
+        };
+        foreach (var b in navButtons)
+            b.IsEnabled = true;
+
+        var green = ThemeBrushHelper.Get("AccentGreenBrush", light);
+        LiveDotCore.Fill = green;
+        LiveDotHalo.Fill = green;
+        UpdateUpgradeBadgeVisuals(EffectiveUpdateState);
+    }
+
+    private async void UnsupportedUnlockExperimental_Click(object sender, RoutedEventArgs e)
+    {
+        UnsupportedUnlockBtn.IsEnabled = false;
+        UnsupportedUnlockText.Text = "正在启用...";
+        try
+        {
+            var (ok, msg) = await ViewModel.SetExperimentalCompatibilityAsync(true);
+            if (ok && !ViewModel.IsHardwareLocked)
+            {
+                UnsupportedCancel_Click(this, new RoutedEventArgs());
+                ShowToast(new HardwareOsdEvent
+                {
+                    Title = "试验性兼容模式已开启",
+                    Subtitle = "内置安全保护已生效，可随时在「我的设备」中关闭",
+                    AccentHex = "#14B8A6"
+                });
+            }
+            else
+            {
+                ShowToast(new HardwareOsdEvent
+                {
+                    Title = "未能开启试验性兼容模式",
+                    Subtitle = msg,
+                    AccentHex = "#F43F5E"
+                });
+            }
+        }
+        finally
+        {
+            UnsupportedUnlockText.Text = "知悉风险并开启试用";
+            UnsupportedUnlockBtn.IsEnabled = true;
+        }
+    }
+
+    private static bool IsCurrentProcessAdministrator()
+    {
+        try
+        {
+            return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool HasFullDiagnosticPrivilege =>
+        ViewModel.IsConnectedToElevatedService || IsCurrentProcessAdministrator();
+
+    /// <summary>
+    /// Unified entry point for copying hardware adaptation diagnostics from any page or modal.
+    /// Copies immediately when elevated service or Administrator privileges are active;
+    /// otherwise shows a friendly modal guiding the user to enable full-privilege reading
+    /// while still allowing one-click direct export on cancel.
+    /// </summary>
+    public async Task RequestCopyDiagnosticsAsync(Button? triggerButton = null)
+    {
+        if (HasFullDiagnosticPrivilege)
+        {
+            await CopyDiagnosticsDirectAsync(triggerButton, isCompletePrivilege: true);
+            return;
+        }
+
+        OpenDiagPrivilegeModal();
+    }
+
+    private async Task CopyDiagnosticsDirectAsync(Button? triggerButton, bool isCompletePrivilege)
+    {
+        if (triggerButton is not null) triggerButton.IsEnabled = false;
+        try
+        {
+            string report = await ViewModel.BuildDiagnosticReportAsync();
+            var dp = new DataPackage();
+            dp.SetText(report);
+            Clipboard.SetContent(dp);
+            try { Clipboard.Flush(); } catch { }
+            ShowToast(new HardwareOsdEvent
+            {
+                Title = isCompletePrivilege ? "完整适配诊断信息已复制" : "适配诊断信息已复制",
+                Subtitle = isCompletePrivilege
+                    ? "已采集完整硬件规格并隐去隐私信息，可直接粘贴到反馈页面"
+                    : "已复制当前可读取的基础诊断信息（已去敏），可直接粘贴反馈",
+                AccentHex = "#14B8A6"
+            });
+        }
+        catch
+        {
+            ShowToast(new HardwareOsdEvent
+            {
+                Title = "剪贴板暂时被占用",
+                Subtitle = "请稍后重试复制适配诊断信息",
+                AccentHex = "#F43F5E"
+            });
+        }
+        finally
+        {
+            if (triggerButton is not null) triggerButton.IsEnabled = true;
+        }
+    }
+
+    private void ConfigureDiagPrivilegeModalVisuals()
+    {
+        bool light = ViewModel.IsLightTheme;
+        bool showTakeover = !ViewModel.IsHardwareLocked && !ViewModel.IsConnectedToElevatedService;
+        var teal = ThemeBrushHelper.Get("AccentTealBrush", light);
+        var tealWash = ThemeBrushHelper.Get("AccentTealWashBrush", light);
+        var borderStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
+        var primaryText = ThemeBrushHelper.Get("TextPrimaryBrush", light);
+
+        DiagPrivTakeoverBtn.Visibility = showTakeover ? Visibility.Visible : Visibility.Collapsed;
+        DiagPrivTakeoverBtn.BorderBrush = teal;
+        DiagPrivTakeoverBtn.Background = tealWash;
+
+        if (showTakeover)
+        {
+            DiagPrivBodyText.Text =
+                "当前尚未开启独立接管，且软件以普通权限运行，直接导出仅能包含基础配置信息。建议优先开启「独立接管」或以管理员身份运行，以便安全只读获取更完整的散热、功耗与硬件规格，帮开发者一次性精准适配。";
+            DiagPrivAdminBtn.BorderBrush = borderStrong;
+            DiagPrivAdminBtn.Background = new SolidColorBrush(Colors.Transparent);
+            DiagPrivAdminTitle.Foreground = primaryText;
+            DiagPrivAdminRecBadge.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            DiagPrivBodyText.Text =
+                "当前软件以普通权限运行，直接导出仅能包含基础配置信息。建议以管理员身份重新打开本软件，以便安全只读获取更完整的散热、功耗与硬件规格（全程仅作只读检测，不会修改任何硬件设置或影响原厂控制台）。";
+            DiagPrivAdminBtn.BorderBrush = teal;
+            DiagPrivAdminBtn.Background = tealWash;
+            DiagPrivAdminTitle.Foreground = teal;
+            DiagPrivAdminRecBadge.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OpenDiagPrivilegeModal()
+    {
+        _diagPrivilegeBusy = false;
+        DiagPrivTakeoverBtn.IsEnabled = true;
+        DiagPrivAdminBtn.IsEnabled = true;
+        DiagPrivCancelCopyBtn.IsEnabled = true;
+        DiagPrivCloseXBtn.IsEnabled = true;
+        DiagPrivStatusText.Visibility = Visibility.Collapsed;
+        DiagPrivStatusText.Text = "";
+        ConfigureDiagPrivilegeModalVisuals();
+        BezierMotionSystem.ShowModal(DiagPrivilegeBackdrop, DiagPrivilegePanel);
+    }
+
+    private void DiagPrivilegeDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diagPrivilegeBusy) return;
+        BezierMotionSystem.HideModal(DiagPrivilegeBackdrop, DiagPrivilegePanel);
+    }
+
+    private async void DiagPrivilegeCancelAndCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diagPrivilegeBusy) return;
+        BezierMotionSystem.HideModal(DiagPrivilegeBackdrop, DiagPrivilegePanel);
+        await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
+    }
+
+    private async void DiagPrivilegeTakeover_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diagPrivilegeBusy) return;
+        _diagPrivilegeBusy = true;
+        DiagPrivTakeoverBtn.IsEnabled = false;
+        DiagPrivAdminBtn.IsEnabled = false;
+        DiagPrivCancelCopyBtn.IsEnabled = false;
+        DiagPrivCloseXBtn.IsEnabled = false;
+        DiagPrivStatusText.Foreground = ThemeBrushHelper.Get("AccentTealBrush", ViewModel.IsLightTheme);
+        DiagPrivStatusText.Text = "正在请求系统授权并开启独立接管，完成后将自动复制完整诊断报告...";
+        DiagPrivStatusText.Visibility = Visibility.Visible;
+
+        try
+        {
+            bool keepAutoStart = ViewModel.State.Preferences.AutoStartEnabled || OemTakeoverManager.IsAutoStartEnabled();
+            var (ok, msg) = await OemTakeoverManager.RunElevatedTakeoverAsync(registerAutoStart: keepAutoStart);
+            if (ok)
+            {
+                await Task.Delay(450);
+                await ViewModel.ReconnectBackendAsync();
+                OemTakeoverManager.EnsureTrayOsdRunning();
+                _diagPrivilegeBusy = false;
+                BezierMotionSystem.HideModal(DiagPrivilegeBackdrop, DiagPrivilegePanel);
+                await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
+                return;
+            }
+
+            DiagPrivStatusText.Foreground = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
+            DiagPrivStatusText.Text = $"未能开启独立接管（{msg}）。您可以重试、选择管理员重启，或点击下方直接复制当前信息。";
+        }
+        finally
+        {
+            _diagPrivilegeBusy = false;
+            DiagPrivTakeoverBtn.IsEnabled = true;
+            DiagPrivAdminBtn.IsEnabled = true;
+            DiagPrivCancelCopyBtn.IsEnabled = true;
+            DiagPrivCloseXBtn.IsEnabled = true;
+        }
+    }
+
+    private void DiagPrivilegeRelaunchAdmin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diagPrivilegeBusy) return;
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            DiagPrivStatusText.Foreground = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
+            DiagPrivStatusText.Text = "未找到当前程序路径，请右键程序图标选择「以管理员身份运行」，或点击下方直接复制当前信息。";
+            DiagPrivStatusText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        var args = new List<string> { "--auto-copy-diagnostics" };
+        if (ViewModel.ForceCompatibleOverride) args.Add("--force-compatible");
+        if (_skipOemPromptCli) args.Add("--skip-oem-check");
+        if (_skipUpdateCheckCli) args.Add("--no-update-check");
+        if (!ViewModel.IsHardwareLocked && !string.IsNullOrWhiteSpace(ViewModel.CurrentPageKey))
+            args.Add($"--page={ViewModel.CurrentPageKey}");
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = string.Join(" ", args),
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            var started = Process.Start(psi);
+            if (started is not null)
+            {
+                ShutdownProcessCleanly();
+                return;
+            }
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            DiagPrivStatusText.Foreground = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
+            DiagPrivStatusText.Text = "您取消了管理员授权，可以重新尝试，或点击下方直接复制当前诊断信息。";
+            DiagPrivStatusText.Visibility = Visibility.Visible;
+            return;
+        }
+        catch (Exception ex)
+        {
+            DiagPrivStatusText.Foreground = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
+            DiagPrivStatusText.Text = $"未能以管理员身份重启（{ex.Message}），您也可以点击下方直接复制当前诊断信息。";
+            DiagPrivStatusText.Visibility = Visibility.Visible;
+            return;
+        }
+    }
+
+    private async void CopyDiagnosticsFromModal_Click(object sender, RoutedEventArgs e)
+    {
+        await RequestCopyDiagnosticsAsync(sender as Button);
+    }
+
+    private void OpenDriverGuideModal_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.ShowModal(DriverGuideBackdrop, DriverGuidePanel);
+    }
+
+    private void DriverGuideClose_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.HideModal(DriverGuideBackdrop, DriverGuidePanel);
+    }
+
+    private void DismissDriverBanner_Click(object sender, RoutedEventArgs e)
+    {
+        _driverBannerDismissed = true;
+        DriverWarningBanner.Visibility = Visibility.Collapsed;
     }
 
     private void OpenUnsupportedModal()
     {
-        UnsupportedCompatBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(UnsupportedCompatBackdrop, UnsupportedCompatPanel, show: true);
+        BezierMotionSystem.ShowModal(UnsupportedCompatBackdrop, UnsupportedCompatPanel);
     }
 
     private void OpenUnsupportedModal_Click(object sender, RoutedEventArgs e) => OpenUnsupportedModal();
 
     private void UnsupportedCancel_Click(object sender, RoutedEventArgs e)
     {
-        if (UnsupportedCompatBackdrop.Visibility != Visibility.Visible) return;
-        BezierMotionSystem.AnimateModalVisibility(UnsupportedCompatBackdrop, UnsupportedCompatPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => UnsupportedCompatBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(UnsupportedCompatBackdrop, UnsupportedCompatPanel);
     }
 
     private void UnsupportedExit_Click(object sender, RoutedEventArgs e) => ExecuteExitCompletely();
@@ -977,12 +1390,7 @@ public sealed partial class MainWindow : Window
             await ViewModel.ReconnectBackendAsync();
             OemTakeoverManager.EnsureTrayOsdRunning();
 
-            BezierMotionSystem.AnimateModalVisibility(OemConflictBackdrop, OemConflictPanel, show: false);
-            var t = DispatcherQueue.CreateTimer();
-            t.Interval = TimeSpan.FromMilliseconds(160);
-            t.IsRepeating = false;
-            t.Tick += (_, _) => OemConflictBackdrop.Visibility = Visibility.Collapsed;
-            t.Start();
+            BezierMotionSystem.HideModal(OemConflictBackdrop, OemConflictPanel);
 
             ShowToast(new HardwareOsdEvent
             {
@@ -1144,6 +1552,10 @@ public sealed partial class MainWindow : Window
         UpdateUpgradeBadgeVisuals(EffectiveUpdateState);
         UpdateNavHighlight(ViewModel.CurrentPageKey, animate: false);
         RefreshTelemetryHeader(ViewModel.State.Telemetry);
+        if (ViewModel.IsHardwareLocked)
+            ApplyUnadaptedHardwareLockout(ViewModel.State.Capabilities);
+        if (DiagPrivilegeBackdrop.Visibility == Visibility.Visible)
+            ConfigureDiagPrivilegeModalVisuals();
 
         foreach (var page in _pageCache.Values.OfType<IConsoleModuleView>())
             page.OnThemeChanged(isLight);
@@ -1292,9 +1704,32 @@ public sealed partial class MainWindow : Window
 
         if (!ViewModel.IsHardwareLocked)
         {
+            bool isExp = st.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked;
+            TopExperimentalPill.Visibility = isExp ? Visibility.Visible : Visibility.Collapsed;
+            TopUnsupportedPill.Visibility = Visibility.Collapsed;
+
+            bool driverMissing = st.Capabilities.IsCompatibilityEvaluated && !st.Capabilities.AcpiDriverReady;
+            DriverWarningBanner.Visibility = (driverMissing && !_driverBannerDismissed) ? Visibility.Visible : Visibility.Collapsed;
+
             bool svcUp = ViewModel.IsConnectedToElevatedService;
-            RailStatusPrimary.Text = svcUp ? "硬件服务已就绪" : "硬件控制正常运行";
-            RailStatusSub.Text = svcUp ? "完整硬件通道已接管" : "基础直通模式 · 传感器在线";
+            if (driverMissing)
+            {
+                var rose = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
+                LiveDotCore.Fill = rose;
+                LiveDotHalo.Fill = rose;
+                RailStatusPrimary.Text = "底层硬件驱动未就绪";
+                RailStatusSub.Text = "请检查系统 ACPI 驱动";
+            }
+            else
+            {
+                var green = ThemeBrushHelper.Get("AccentGreenBrush", ViewModel.IsLightTheme);
+                LiveDotCore.Fill = green;
+                LiveDotHalo.Fill = green;
+                RailStatusPrimary.Text = svcUp ? "硬件服务已就绪" : "硬件控制正常运行";
+                RailStatusSub.Text = svcUp
+                    ? (isExp ? "试验性兼容 · 通道已接管" : "完整硬件通道已接管")
+                    : "基础直通模式 · 传感器在线";
+            }
             ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
         }
 
@@ -1336,20 +1771,14 @@ public sealed partial class MainWindow : Window
         ToastIcon.Foreground = new SolidColorBrush(accent);
         FlatToastBar.BorderBrush = new SolidColorBrush(accent);
 
-        FlatToastBar.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateOsdVisibility(FlatToastBar, show: true);
+        BezierMotionSystem.ShowOsd(FlatToastBar);
         _toastHideTimer.Stop();
         _toastHideTimer.Start();
     }
 
     private void HideToast()
     {
-        BezierMotionSystem.AnimateOsdVisibility(FlatToastBar, show: false);
-        var delay = DispatcherQueue.CreateTimer();
-        delay.Interval = TimeSpan.FromMilliseconds(180);
-        delay.IsRepeating = false;
-        delay.Tick += (_, _) => FlatToastBar.Visibility = Visibility.Collapsed;
-        delay.Start();
+        BezierMotionSystem.HideOsd(FlatToastBar);
     }
 
     public Task OpenMuxConfirmModal(MuxDisplayMode targetMode)
@@ -1357,23 +1786,21 @@ public sealed partial class MainWindow : Window
         _pendingMuxTarget = targetMode;
         bool toDiscrete = targetMode == MuxDisplayMode.DiscreteOnly;
         MuxModalTitle.Text = toDiscrete ? "切换至独显直连模式" : "切换至混合输出模式";
-        MuxModalBody.Text = toDiscrete
+        string baseBody = toDiscrete
             ? "确认切换后，系统将在下次开机时由独立显卡直接输出画面，游戏帧率更高、延迟更低。请先保存正在编辑的文档。"
             : "确认切换后，系统将在下次开机时恢复混合输出模式，日常办公更省电，大型游戏自动调用独立显卡。请先保存正在编辑的文档。";
 
-        MuxConfirmBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(MuxConfirmBackdrop, MuxConfirmPanel, show: true);
+        if (ViewModel.State.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked)
+            baseBody += "\n\n提示：当前电脑处于试验性兼容模式，修改显卡输出模式会写入主板启动配置，请先确认原厂控制台支持独显直连后再操作。";
+
+        MuxModalBody.Text = baseBody;
+        BezierMotionSystem.ShowModal(MuxConfirmBackdrop, MuxConfirmPanel);
         return Task.CompletedTask;
     }
 
     private void MuxCancel_Click(object sender, RoutedEventArgs e)
     {
-        BezierMotionSystem.AnimateModalVisibility(MuxConfirmBackdrop, MuxConfirmPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => MuxConfirmBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(MuxConfirmBackdrop, MuxConfirmPanel);
     }
 
     private async void MuxConfirmOk_Click(object sender, RoutedEventArgs e)
@@ -1519,8 +1946,7 @@ public sealed partial class MainWindow : Window
         if (snap.Release is null) return;
 
         RefreshUpdateModalContent(snap);
-        UpdateModalBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(UpdateModalBackdrop, UpdateModalPanel, show: true);
+        BezierMotionSystem.ShowModal(UpdateModalBackdrop, UpdateModalPanel);
     }
 
     private void RefreshUpdateModalContent(UpdateStateSnapshot snap)
@@ -1592,13 +2018,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateModalLater_Click(object sender, RoutedEventArgs e)
     {
-        if (UpdateModalBackdrop.Visibility != Visibility.Visible) return;
-        BezierMotionSystem.AnimateModalVisibility(UpdateModalBackdrop, UpdateModalPanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => UpdateModalBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(UpdateModalBackdrop, UpdateModalPanel);
     }
 
     private void UpdateOpenGitHub_Click(object sender, RoutedEventArgs e)
@@ -1669,10 +2089,18 @@ public sealed partial class MainWindow : Window
     {
         if (ViewModel.IsHardwareLocked)
         {
-            if (e.Key == VirtualKey.Escape && UnsupportedCompatBackdrop.Visibility == Visibility.Visible)
+            if (e.Key == VirtualKey.Escape)
             {
-                UnsupportedCancel_Click(this, new RoutedEventArgs());
-                e.Handled = true;
+                if (DiagPrivilegeBackdrop.Visibility == Visibility.Visible)
+                {
+                    DiagPrivilegeDismiss_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                else if (UnsupportedCompatBackdrop.Visibility == Visibility.Visible)
+                {
+                    UnsupportedCancel_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
             }
             return;
         }
@@ -1703,10 +2131,12 @@ public sealed partial class MainWindow : Window
         else if (e.Key == VirtualKey.Escape)
         {
             if (PageContentHost.Content is BluetoothPage btPage && btPage.TryCloseModalOnEscape()) { e.Handled = true; return; }
+            if (DiagPrivilegeBackdrop.Visibility == Visibility.Visible) { DiagPrivilegeDismiss_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
             if (CommandPaletteBackdrop.Visibility == Visibility.Visible) CloseCommandPalette();
             if (MuxConfirmBackdrop.Visibility == Visibility.Visible) MuxCancel_Click(this, new RoutedEventArgs());
             if (CloseConfirmBackdrop.Visibility == Visibility.Visible) CloseConfirmCancel_Click(this, new RoutedEventArgs());
             if (UpdateModalBackdrop.Visibility == Visibility.Visible) UpdateModalLater_Click(this, new RoutedEventArgs());
+            if (DriverGuideBackdrop.Visibility == Visibility.Visible) DriverGuideClose_Click(this, new RoutedEventArgs());
         }
     }
 
@@ -1717,19 +2147,13 @@ public sealed partial class MainWindow : Window
         if (_allCommands.Count == 0) _allCommands = ViewModel.BuildCommandCatalog();
         CommandSearchBox.Text = "";
         CommandResultsList.ItemsSource = _allCommands;
-        CommandPaletteBackdrop.Visibility = Visibility.Visible;
-        BezierMotionSystem.AnimateModalVisibility(CommandPaletteBackdrop, CommandPalettePanel, show: true);
+        BezierMotionSystem.ShowModal(CommandPaletteBackdrop, CommandPalettePanel);
         CommandSearchBox.Focus(FocusState.Programmatic);
     }
 
     private void CloseCommandPalette()
     {
-        BezierMotionSystem.AnimateModalVisibility(CommandPaletteBackdrop, CommandPalettePanel, show: false);
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromMilliseconds(160);
-        t.IsRepeating = false;
-        t.Tick += (_, _) => CommandPaletteBackdrop.Visibility = Visibility.Collapsed;
-        t.Start();
+        BezierMotionSystem.HideModal(CommandPaletteBackdrop, CommandPalettePanel);
     }
 
     private void CommandSearchBox_TextChanged(object sender, TextChangedEventArgs e)

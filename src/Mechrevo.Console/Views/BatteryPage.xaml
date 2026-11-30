@@ -55,37 +55,37 @@
           <Grid Grid.Row="0" Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="电池健康度" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatHealthBig" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource AccentGreenBrush}" />
+              <TextBlock x:Name="BatHealthBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource AccentGreenBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="0" Grid.Column="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="累计充电循环" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatCyclesBig" Text="18 次" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="BatCyclesBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="0" Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="当前电芯温度" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatTempBig" Text="31.0 °C" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock x:Name="BatTempBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource AccentTealBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="当前端电压" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatVoltBig" Text="12.10 V" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="BatVoltBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" Grid.Column="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="实时充放功率" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatPowerBig" Text="0.0 W" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="BatPowerBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" Grid.Column="2" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="满充 / 设计容量" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatCapBig" Text="62.3 / 62.3 Wh" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="BatCapBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
         </Grid>

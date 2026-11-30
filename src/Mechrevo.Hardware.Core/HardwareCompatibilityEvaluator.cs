@@ -1,6 +1,9 @@
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
+using Mechrevo.Contracts;
 
 namespace Mechrevo.Hardware.Core;
 
@@ -17,12 +20,21 @@ public sealed record HardwareCompatibilityResult(
     string MatchedProfileId,
     string ShortModelName,
     string FullModelName,
-    string UserNotice);
+    string UserNotice,
+    HardwareCompatibilityTier Tier = HardwareCompatibilityTier.Blocked,
+    string HardwareFingerprint = "")
+{
+    public bool CanUnlockExperimental => Tier == HardwareCompatibilityTier.ExperimentalCandidate;
+    public bool IsExperimentalUnlocked => Tier == HardwareCompatibilityTier.ExperimentalUnlocked;
+}
 
 /// <summary>
-/// Pure, deterministic SMBIOS model resolver &amp; Hardware Compatibility Gate (ADR-0007).
-/// Filters generic OEM placeholder strings (e.g. "System Product Name", "To be filled by O.E.M."),
-/// falls back cleanly to motherboard model, and strictly permits only verified hardware profiles.
+/// Pure, deterministic SMBIOS model resolver &amp; Three-Tier Hardware Compatibility Gate (ADR-0007 / ADR-0009).
+/// 1. Verified: Explicitly verified hardware profiles (or placeholder SMBIOS with verified Mechrevo EC ProjectId).
+/// 2. ExperimentalCandidate / ExperimentalUnlocked: Unverified Mechrevo / Uniwill / TongFang laptops with
+///    an active EC channel or OEM environment — locked by default, opt-in unlockable with SMBIOS-bound consent.
+/// 3. Blocked: Unrelated PCs (e.g. third-party desktops/laptops) — strictly locked without unlock option.
+/// Always preserves real SMBIOS model names so sharing an EC ProjectId never mislabels another model as Kuangshi 16 Pro.
 /// </summary>
 public static partial class HardwareCompatibilityEvaluator
 {
@@ -86,6 +98,24 @@ public static partial class HardwareCompatibilityEvaluator
         return false;
     }
 
+    /// <summary>
+    /// Computes an anonymous deterministic hardware fingerprint from SMBIOS platform fields
+    /// (never uses serial numbers, UUIDs, usernames, or computer names).
+    /// </summary>
+    public static string ComputeHardwareFingerprint(SmbiosIdentity smbios)
+    {
+        static string Norm(string? s) => string.IsNullOrWhiteSpace(s) ? "" : WhitespaceRegex().Replace(s.Trim(), " ").ToUpperInvariant();
+        string payload = string.Join("|",
+            Norm(smbios.SystemManufacturer),
+            Norm(smbios.SystemModel),
+            Norm(smbios.ProductName),
+            Norm(smbios.BaseBoardManufacturer),
+            Norm(smbios.BaseBoardProduct));
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
+        return Convert.ToHexString(hash)[..16];
+    }
+
     public static string NormalizeVendorName(string? rawVendor)
     {
         if (IsPlaceholderValue(rawVendor)) return "";
@@ -119,13 +149,19 @@ public static partial class HardwareCompatibilityEvaluator
         SmbiosIdentity smbios,
         bool ecChannelReady,
         int? ecProjectId,
-        bool forceCompatible = false)
+        bool forceCompatible = false,
+        bool oemEnvironmentDetected = false,
+        string? acceptedExperimentalFingerprint = null)
     {
-        var matchedProfile = MatchVerifiedProfileBySmbios(smbios);
+        string fingerprint = ComputeHardwareFingerprint(smbios);
+        var matchedBySmbios = MatchVerifiedProfileBySmbios(smbios);
         bool isMechrevoVendor = IsMechrevoPlatformVendor(smbios);
+        bool hasDistinctModel = HasDistinctRealModelName(smbios);
 
-        // Rule 2: Vendor is Mechrevo/Uniwill/TongFang AND EC returns a verified ProjectId
-        if (matchedProfile is null && isMechrevoVendor && ecChannelReady && ecProjectId.HasValue)
+        // Fallback to EC ProjectId ONLY when SMBIOS lacks a real model string (all placeholders)
+        // so another Mechrevo laptop sharing ProjectId 16 (e.g. Aurora X) is NEVER mislabeled as Kuangshi 16 Pro.
+        VerifiedHardwareProfile? matchedProfile = matchedBySmbios;
+        if (matchedProfile is null && !hasDistinctModel && isMechrevoVendor && ecChannelReady && ecProjectId.HasValue)
         {
             matchedProfile = VerifiedProfiles.FirstOrDefault(p => p.ExpectedEcProjectId == ecProjectId.Value);
         }
@@ -142,16 +178,54 @@ public static partial class HardwareCompatibilityEvaluator
             (shortName, fullName) = ResolveGenericModelDisplay(smbios);
         }
 
-        bool isCompatible = forceCompatible || matchedProfile is not null;
-        string profileId = matchedProfile?.ProfileId ?? (forceCompatible ? "DEV_OVERRIDE" : "");
-        string notice = isCompatible ? "" : "暂不支持此机型";
+        if (forceCompatible || matchedProfile is not null)
+        {
+            return new HardwareCompatibilityResult(
+                IsCompatible: true,
+                MatchedProfileId: matchedProfile?.ProfileId ?? "DEV_OVERRIDE",
+                ShortModelName: shortName,
+                FullModelName: fullName,
+                UserNotice: "",
+                Tier: HardwareCompatibilityTier.Verified,
+                HardwareFingerprint: fingerprint);
+        }
 
+        // Tier 2: Unverified Mechrevo / Uniwill / TongFang platform with EC channel or OEM environment
+        bool isExperimentalEligible =
+            (isMechrevoVendor && (ecChannelReady || oemEnvironmentDetected)) ||
+            (ecChannelReady && ecProjectId.HasValue && ecProjectId.Value > 0);
+
+        if (isExperimentalEligible)
+        {
+            bool unlocked = !string.IsNullOrWhiteSpace(acceptedExperimentalFingerprint) &&
+                            string.Equals(acceptedExperimentalFingerprint.Trim(), fingerprint, StringComparison.OrdinalIgnoreCase);
+
+            return new HardwareCompatibilityResult(
+                IsCompatible: unlocked,
+                MatchedProfileId: unlocked ? "EXPERIMENTAL" : "",
+                ShortModelName: shortName,
+                FullModelName: fullName,
+                UserNotice: unlocked ? "试验性兼容模式已启用" : "同平台待验证机型 · 可解锁试验性兼容模式",
+                Tier: unlocked ? HardwareCompatibilityTier.ExperimentalUnlocked : HardwareCompatibilityTier.ExperimentalCandidate,
+                HardwareFingerprint: fingerprint);
+        }
+
+        // Tier 3: Unrelated PC — strictly blocked
         return new HardwareCompatibilityResult(
-            IsCompatible: isCompatible,
-            MatchedProfileId: profileId,
+            IsCompatible: false,
+            MatchedProfileId: "",
             ShortModelName: shortName,
             FullModelName: fullName,
-            UserNotice: notice);
+            UserNotice: "暂不支持此机型",
+            Tier: HardwareCompatibilityTier.Blocked,
+            HardwareFingerprint: fingerprint);
+    }
+
+    private static bool HasDistinctRealModelName(SmbiosIdentity smbios)
+    {
+        return !IsPlaceholderValue(smbios.SystemModel) ||
+               !IsPlaceholderValue(smbios.ProductName) ||
+               !IsPlaceholderValue(smbios.BaseBoardProduct);
     }
 
     private static VerifiedHardwareProfile? MatchVerifiedProfileBySmbios(SmbiosIdentity smbios)
@@ -206,26 +280,40 @@ public static partial class HardwareCompatibilityEvaluator
         if (string.IsNullOrEmpty(vendor))
             vendor = NormalizeVendorName(smbios.BaseBoardManufacturer);
 
-        string candidate = !IsPlaceholderValue(smbios.ProductName)
-            ? smbios.ProductName.Trim()
-            : (!IsPlaceholderValue(smbios.SystemModel)
-                ? smbios.SystemModel.Trim()
-                : (!IsPlaceholderValue(smbios.BaseBoardProduct)
-                    ? smbios.BaseBoardProduct.Trim()
-                    : ""));
+        string sysModel = !IsPlaceholderValue(smbios.SystemModel) ? smbios.SystemModel.Trim() : "";
+        string prodName = !IsPlaceholderValue(smbios.ProductName) ? smbios.ProductName.Trim() : "";
+        string boardProd = !IsPlaceholderValue(smbios.BaseBoardProduct) ? smbios.BaseBoardProduct.Trim() : "";
 
-        if (string.IsNullOrWhiteSpace(candidate))
+        // Prefer SystemModel / ProductName (matching OEM Win32_ComputerSystem.Model), fall back to BaseBoardProduct
+        string primary = !string.IsNullOrEmpty(sysModel)
+            ? sysModel
+            : (!string.IsNullOrEmpty(prodName) ? prodName : boardProd);
+
+        if (string.IsNullOrWhiteSpace(primary))
         {
-            string fallback = string.IsNullOrWhiteSpace(Environment.MachineName) ? "当前电脑" : Environment.MachineName;
+            string fallback = string.IsNullOrEmpty(vendor) ? "当前电脑" : $"{vendor} 笔记本";
             return (fallback, fallback);
         }
 
-        string combined = !string.IsNullOrEmpty(vendor) && !candidate.Contains(vendor, StringComparison.OrdinalIgnoreCase)
-            ? $"{vendor} {candidate}"
-            : candidate;
+        // If ProductName carries an extra distinct code (e.g. SystemModel="JiaoLong 16 Pro", ProductName="JL16P"), include it in FullName
+        string fullCore = primary;
+        if (!string.IsNullOrEmpty(sysModel) &&
+            !string.IsNullOrEmpty(prodName) &&
+            !sysModel.Contains(prodName, StringComparison.OrdinalIgnoreCase) &&
+            !prodName.Contains(sysModel, StringComparison.OrdinalIgnoreCase))
+        {
+            fullCore = $"{sysModel} ({prodName})";
+        }
 
-        string shortName = combined.Length > 34 ? combined[..34].TrimEnd() + "…" : combined;
-        return (shortName, combined);
+        string combinedShort = !string.IsNullOrEmpty(vendor) && !primary.Contains(vendor, StringComparison.OrdinalIgnoreCase)
+            ? $"{vendor} {primary}"
+            : primary;
+        string combinedFull = !string.IsNullOrEmpty(vendor) && !fullCore.Contains(vendor, StringComparison.OrdinalIgnoreCase)
+            ? $"{vendor} {fullCore}"
+            : fullCore;
+
+        string shortName = combinedShort.Length > 34 ? combinedShort[..34].TrimEnd() + "…" : combinedShort;
+        return (shortName, combinedFull);
     }
 
     public static string FormatShortCpuName(string? cpuName)
@@ -316,8 +404,63 @@ public static partial class HardwareCompatibilityEvaluator
         return new SmbiosIdentity(sysMfg, sysModel, prodName, boardMfg, boardProd, biosVer);
     }
 
-    public static (string ResolutionAndHz, string PanelDescription) ProbePrimaryDisplayInfo()
+    public static string ProbeEcFirmwareVersion()
     {
+        try
+        {
+            using var bios = new ManagementObjectSearcher("SELECT EmbeddedControllerMajorVersion, EmbeddedControllerMinorVersion FROM Win32_BIOS");
+            foreach (ManagementObject o in bios.Get())
+            {
+                if (o["EmbeddedControllerMajorVersion"] is not null && o["EmbeddedControllerMinorVersion"] is not null)
+                {
+                    int maj = Convert.ToInt32(o["EmbeddedControllerMajorVersion"]);
+                    int min = Convert.ToInt32(o["EmbeddedControllerMinorVersion"]);
+                    if (maj >= 0 && maj < 255 && min >= 0 && min < 255 && (maj > 0 || min > 0))
+                        return $"{maj}.{min:D2}";
+                }
+                break;
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    /// <summary>
+    /// Extracts the 7-character PnP/EDID panel hardware ID (e.g. BOE0A3B, CSO1620, LGD0706, AUO9799)
+    /// from WMI WmiMonitorID (preferring built-in / active panels).
+    /// </summary>
+    public static string ProbePrimaryPanelHardwareId()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, Active FROM WmiMonitorID");
+            string fallback = "";
+            foreach (ManagementObject o in searcher.Get())
+            {
+                string inst = o["InstanceName"]?.ToString() ?? "";
+                string id = ParseMonitorHardwareId(inst);
+                if (string.IsNullOrEmpty(id)) continue;
+
+                bool active = o["Active"] is bool b && b;
+                if (active) return id;
+                if (string.IsNullOrEmpty(fallback)) fallback = id;
+            }
+            if (!string.IsNullOrEmpty(fallback)) return fallback;
+        }
+        catch { }
+        return "";
+    }
+
+    public static string ParseMonitorHardwareId(string? instanceOrDeviceId)
+    {
+        if (string.IsNullOrWhiteSpace(instanceOrDeviceId)) return "";
+        var m = MonitorHardwareIdRegex().Match(instanceOrDeviceId);
+        return m.Success ? m.Groups[1].Value.ToUpperInvariant() : "";
+    }
+
+    public static (string ResolutionAndHz, string PanelDescription, string PanelHardwareId) ProbePrimaryDisplayInfo()
+    {
+        string panelId = ProbePrimaryPanelHardwareId();
         try
         {
             var dm = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
@@ -325,11 +468,14 @@ public static partial class HardwareCompatibilityEvaluator
             {
                 string hz = dm.dmDisplayFrequency > 0 ? $" · {dm.dmDisplayFrequency}Hz" : "";
                 string summary = $"{dm.dmPelsWidth}×{dm.dmPelsHeight}{hz}";
-                return (summary, $"{dm.dmPelsWidth} × {dm.dmPelsHeight}{hz}");
+                string desc = string.IsNullOrEmpty(panelId)
+                    ? $"{dm.dmPelsWidth} × {dm.dmPelsHeight}{hz}"
+                    : $"{dm.dmPelsWidth} × {dm.dmPelsHeight}{hz} ({panelId})";
+                return (summary, desc, panelId);
             }
         }
         catch { }
-        return ("—", "主显示器");
+        return ("—", string.IsNullOrEmpty(panelId) ? "主显示器" : $"主显示器 ({panelId})", panelId);
     }
 
     private const int ENUM_CURRENT_SETTINGS = -1;
@@ -382,6 +528,9 @@ public static partial class HardwareCompatibilityEvaluator
 
     [GeneratedRegex(@"Ryzen\s+(?:AI\s+)?[3579]\s+\d{4}[A-Z0-9]{0,4}", RegexOptions.IgnoreCase)]
     private static partial Regex AmdRyzenRegex();
+
+    [GeneratedRegex(@"(?:DISPLAY|MONITOR)\\([A-Z]{3}[0-9A-F]{4})(?:\\|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex MonitorHardwareIdRegex();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();

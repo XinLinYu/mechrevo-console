@@ -25,8 +25,10 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(CheckUpdateBtn, CheckUpdateIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopySpecsBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(CopyDiagBtn);
         BezierMotionSystem.AttachFlatButtonMotion(TakeoverActionBtn);
         BezierMotionSystem.AttachFlatButtonMotion(RestoreOemBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(RevokeExperimentalBtn);
 
         AppVersionBadgeText.Text = _vm.AppVersionDisplay;
         _vm.UpdateStateChanged += RefreshUpdateControl;
@@ -70,11 +72,21 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         AutoRestoreSwitch.SetStateSilently(st.Preferences.AutoRestoreOnCrashEnabled);
 
         bool svcActive = st.Takeover.NewServiceRunning;
-        TakeoverStatusTitle.Text = svcActive ? "独立硬件服务已接管" : "当前未启用后台硬件服务";
-        TakeoverStatusSub.Text = svcActive
-            ? "原厂服务已安全暂停且完整保留，随时可一键恢复"
-            : "点击启用接管可屏蔽原厂冲突并解锁独显直连与摄像头控制";
+        bool driverMissing = c.IsCompatibilityEvaluated && !c.AcpiDriverReady;
+        TakeoverStatusTitle.Text = driverMissing
+            ? "系统底层硬件驱动未就绪"
+            : (svcActive ? "独立硬件服务已接管" : "当前未启用后台硬件服务");
+        TakeoverStatusSub.Text = driverMissing
+            ? "请检查设备管理器中的机械革命 ACPI 驱动，或重装原厂驱动恢复"
+            : (svcActive
+                ? "原厂服务与自启入口已安全屏蔽且完整保留，随时可一键还原"
+                : "启用接管可屏蔽原厂冲突并解锁独显直连与摄像头控制");
+        ToolTipService.SetToolTip(TakeoverStatusSub, TakeoverStatusSub.Text);
         TakeoverActionBtn.Visibility = svcActive ? Visibility.Collapsed : Visibility.Visible;
+
+        ExperimentalModeRow.Visibility = c.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         RefreshTelemetry(st.Telemetry);
         _suppress = false;
@@ -265,5 +277,52 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         dp.SetText(text);
         Clipboard.SetContent(dp);
         _vm.TriggerOsd(new HardwareOsdEvent { Title = "配置清单已复制", Subtitle = "已将整机硬件配置复制到剪贴板" });
+    }
+
+    private async void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(CopyDiagIco, scalePeak: 1.16f);
+        if (App.CurrentMainWindow is { } mainWindow)
+        {
+            await mainWindow.RequestCopyDiagnosticsAsync(CopyDiagBtn);
+            return;
+        }
+
+        await UiAsyncHelper.RunBusyControlsAsync(
+            DispatcherQueue,
+            new Control[] { CopyDiagBtn },
+            async () =>
+            {
+                string report = await _vm.BuildDiagnosticReportAsync();
+                var dp = new DataPackage();
+                dp.SetText(report);
+                Clipboard.SetContent(dp);
+                _vm.TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "适配诊断信息已复制",
+                    Subtitle = "已自动隐去隐私信息，可直接粘贴到反馈页面协助新机型适配",
+                    AccentHex = "#14B8A6"
+                });
+            },
+            iconToSpin: CopyDiagIco);
+    }
+
+    private async void RevokeExperimental_Click(object sender, RoutedEventArgs e)
+    {
+        RevokeExperimentalBtn.IsEnabled = false;
+        try
+        {
+            var (ok, msg) = await _vm.SetExperimentalCompatibilityAsync(false);
+            _vm.TriggerOsd(new HardwareOsdEvent
+            {
+                Title = ok ? "已关闭试验性兼容模式" : "操作未完成",
+                Subtitle = ok ? "控制功能已重新锁定保护，如需继续使用可随时重新开启" : msg,
+                AccentHex = ok ? "#14B8A6" : "#F43F5E"
+            });
+        }
+        finally
+        {
+            RevokeExperimentalBtn.IsEnabled = true;
+        }
     }
 }

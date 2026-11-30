@@ -56,7 +56,7 @@ Stock OEM laptop utilities are often heavy, slow to open, trigger UAC prompts on
 | **Game Auto-Switching** | One-click import from **Steam, Epic, Ubisoft & EA** with real `.exe` icons; respects manual switches in-game and always restores pre-game mode on exit | Manual setup or missing |
 | **Bluetooth & Taskbar Battery** | Dedicated Bluetooth device viewer (10 vector SVGs + liquid wave charging orb) + **Windows taskbar battery widget** (6 styles, auto-avoids existing icons, centered quick flyout) | Not available |
 | **Design & Experience** | Native WinUI 3 flat design, Dark / Light / System themes, 240Hz Bezier motion, `Ctrl + K` command palette | Legacy UI |
-| **Safety & Reversibility** | **Hardware compatibility gate** locks controls on unadapted PCs; **100% lossless takeover** with 1-click restore to OEM anytime | Requires manual uninstall / repair |
+| **Safety & Reversibility** | **3-tier compatibility gate** (Verified / Experimental Mode / Blocked); **100% snapshot-based lossless takeover** blocks all stock OEM autostart entries with 1-click restore anytime | Requires manual uninstall / repair |
 
 ---
 
@@ -88,20 +88,48 @@ Stock OEM laptop utilities are often heavy, slow to open, trigger UAC prompts on
 - **Battery Health Protection**: Choose `100% Full`, `80% Balanced`, `60% Longevity`, or custom charge start/stop thresholds to preserve battery lifespan during long plugged-in sessions.
 - **Display & Color Management**: 7 real-time visual presets (Standard, Vibrant, Reading, Video, Low Blue Light, Cinema, Photo), live color temperature/vibrance/contrast/gamma/RGB tuning, and one-click factory ICC color calibration loading.
 - **General & MUX Switch**: Toggle Hybrid vs Discrete-Only GPU output (with reboot confirmation), Win-key lock, Precision TouchPad, USB sleep charging, Fn-lock, webcam, hardware OSD overlay, and instant display off.
-- **Multi-Layer Hardware Safety**:
-  - **Hardware Compatibility Gate**: Dynamically detects the real PC model; if accidentally launched on an unadapted computer, shows a clear warning modal (`Cancel` / `Exit`) and automatically disables all interactive controls and background daemons to prevent unsafe hardware writes.
+- **Multi-Layer Hardware Safety & Deep Diagnostics**:
+  - **Three-Tier Hardware Compatibility Gate**: Dynamically reads the real PC model & panel; verified models unlock immediately, other Mechrevo / TongFang laptops default to locked with an opt-in **Experimental Compatibility Mode**, and unrelated PCs remain strictly locked to prevent unsafe hardware writes.
+  - **One-Click Privacy-Sanitized Deep Diagnostics**: Guides users to capture a complete read-only hardware report (OEM capability matrix, UEFI/EC baselines, GPU TGP bounds, HID VID/PID, plus an 8-item verification checklist) with zero personal identifiers so new models can be adapted remotely.
   - **Thermal Floor & Battery Guardrail**: Enforces a minimum fan curve floor above 85°C, restricts high-power OC profiles on battery, and rolls back automatically after unexpected power loss or crash.
 
 ---
 
 ## Supported Hardware
 
-> [!NOTE]
-> - **Fully Verified Hardware**: **Mechrevo Kuangshi 16 Pro / 机械革命 旷世 16 Pro (`GM6PQ7X`)** (i9-13900HX + RTX 4070 + 2560×1600 240Hz).
-> - **Automatic Protection on Unadapted PCs**: Because EC/UEFI register layouts differ across laptop models and BIOS versions, launching on an unverified computer automatically triggers a compatibility notice and locks all controls + background services for hardware safety.
-> - **Keep OEM ACPI Driver Intact**: Do **not** uninstall the stock factory ACPI driver or OEM Control Center beforehand — Mechrevo Console performs a 100% lossless takeover and can restore the original OEM setup in one click.
+> [!IMPORTANT]
+> **Currently, only the Mechrevo Kuangshi 16 Pro (`GM6PQ7X`) has been fully adapted and verified end-to-end on physical hardware.** Other Mechrevo models can be tested via Experimental Compatibility Mode — please review the details below before use.
 
-Want support for another Mechrevo / TongFang chassis? Feel free to open an [Issue](https://github.com/XinLinYu/mechrevo-console/issues) with your SMBIOS model and hardware details!
+### 1. Fully Verified Hardware Configuration
+
+| Component | Verified Hardware (Mechrevo Kuangshi 16 Pro) |
+| :--- | :--- |
+| **Model / Chassis** | Mechrevo Kuangshi 16 Pro (`GM6PQ7X` / TongFang chassis · EC `ProjectId = 16`) |
+| **Processor** | Intel Core i9-13900HX (PL1/PL2/PL4 power limits, TCC offset & core voltage offset verified) |
+| **Discrete GPU** | NVIDIA GeForce RTX 4070 Laptop GPU (115W cTGP + 25W Dynamic Boost, MUX switch, clock offsets, thermal limit & WhisperMode 2.0 verified) |
+| **Built-in Display** | 16" 2560 × 1600 · 240Hz (`BOE0A3B`, factory ICC calibration & real-time color presets verified) |
+| **Cooling & Fans** | Dual-fan RAM Fan 1.5 (16-point curves + 85°C safety floor + One-Click Fan Boost) |
+| **Keyboard & Battery** | Single-zone EC RGB keyboard (dual AC/DC brightness) · 3-tier & custom charge limits (62.32 Wh) |
+| **Hardware Channels** | Stock `UWACPIDriver` kernel driver + BIOS WMI + UEFI `UniWillVariable` + NVAPI |
+
+### 2. Other Mechrevo Models: Experimental Compatibility Mode
+
+- **Eligible Models**: Other **TongFang / Uniwill** Mechrevo laptops (e.g., Aurora X / 极光 X, JiaoLong / 蛟龙, YaoShi / 耀世, YiLong / 翼龙, WuJie / 无界) with the stock OEM ACPI driver or Control Center environment intact.
+- **How to Try**: On first launch, the app detects the real model name and offers **Enable Experimental Compatibility Mode**. All safety guardrails (85°C thermal floor, battery power lock, crash rollback) stay active, and you can revoke or restore the stock OEM console in one click inside **My Device**.
+- **Expectations**: Intel dual-fan models sharing the same TongFang EC protocol (such as Aurora X) typically work well out of the box; models with AMD CPUs, USB HID 4-zone/per-key RGB keyboards, tri-fan/liquid cooling, or no hardware MUX may need targeted model profiles.
+- **Unrelated PCs**: Launching on non-Mechrevo / non-TongFang PCs automatically locks all controls and background services.
+
+### 3. Reporting Issues or Requesting New Model Adaptation (Diagnostic Report First!)
+
+> [!TIP]
+> **If you encounter an issue or want your Mechrevo model officially adapted, please attach a diagnostic report BEFORE describing the issue:**
+> 1. Click **Copy Diagnostics** in the startup prompt or under **My Device → Adaptation Diagnostics**.
+> 2. Follow the in-app prompt to **Enable Takeover & Copy Full Report** or **Relaunch as Administrator & Auto-Copy** (strictly read-only — never modifies hardware settings, and automatically strips usernames, serial numbers, UUIDs, and MAC addresses).
+> 3. Open a [GitHub Issue](https://github.com/XinLinYu/mechrevo-console/issues), paste the full report, check off the built-in **8-item verification checklist**, and describe what worked or didn't work.
+
+### 4. Keep Stock ACPI Driver Intact (100% Lossless Takeover)
+
+- Do **not** uninstall the stock Mechrevo ACPI driver or OEM Control Center beforehand. Mechrevo Console performs a **snapshot-based lossless takeover** that cleanly suppresses all OEM UWP / Run / Scheduled Task / Startup entries (so the stock app will not pop up after reboot) and can restore the original OEM setup 100% in one click anytime.
 
 ---
 
@@ -167,6 +195,7 @@ dotnet publish .\src\Mechrevo.Console\Mechrevo.Console.csproj -c Release -p:Plat
   - [ADR-0006: Safe Hardware Write Routing & Bounded Platform Game Discovery](docs/adr/0006-hardware-write-safety-and-bounded-game-import.md)
   - [ADR-0007: Compatibility Gate, Non-Blocking Bluetooth Observer & Unified Exit Restore](docs/adr/0007-compatibility-gate-bluetooth-observer-and-binding-restore.md)
   - [ADR-0008: Zero-Injection Taskbar Bluetooth Battery Widget & Bidirectional Sync](docs/adr/0008-taskbar-bluetooth-battery-widget.md)
+  - [ADR-0009: Three-Tier Compatibility Gate, Experimental Mode & Snapshot Lossless Takeover](docs/adr/0009-tiered-compatibility-and-snapshot-takeover.md)
 
 ```text
 src/

@@ -151,12 +151,15 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
         IccProfilesGrid.Children.Clear();
         IccProfilesGrid.RowDefinitions.Clear();
 
+        string panelHwId = _vm.State.Capabilities.PanelHardwareId;
+        string panelLabel = string.IsNullOrWhiteSpace(panelHwId) ? "本机内置屏幕" : $"本机屏幕 ({panelHwId})";
+
         if (files.Count == 0)
         {
             IccProfilesGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             var emptyText = new TextBlock
             {
-                Text = "未在本机原厂校色目录或 Windows 色彩目录检测到 BOE0A3B 出厂 ICC 配置文件。",
+                Text = $"未在本机原厂校色目录或系统色彩目录检测到适用于{panelLabel}的出厂校色文件。",
                 FontSize = 12.5,
                 Foreground = ThemeBrushHelper.Get("TextMutedBrush", light),
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -168,14 +171,17 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             return;
         }
 
+        bool IsFactoryPanelProfile(string file) =>
+            !file.StartsWith("sRGB", StringComparison.OrdinalIgnoreCase);
+
         var items = files.Take(4).Select((f, idx) => (
             File: f,
-            Title: f.StartsWith("BOE", StringComparison.OrdinalIgnoreCase)
-                ? (idx == 0 ? $"原厂面板校色方案 ({f})" : $"出厂校色档案 ({f})")
+            Title: IsFactoryPanelProfile(f)
+                ? (idx == 0 ? $"原厂屏幕校色方案 ({f})" : $"出厂校色档案 ({f})")
                 : $"系统标准色域 ({f})",
-            Desc: f.StartsWith("BOE", StringComparison.OrdinalIgnoreCase)
-                ? "面向本机 BOE0A3B 屏幕的出厂逐台校色文件 · 精准还原真实色域"
-                : "Windows WCS 标准 sRGB 色彩配置文件"
+            Desc: IsFactoryPanelProfile(f)
+                ? $"面向{panelLabel}的出厂逐台校色文件 · 精准还原真实色域"
+                : "Windows 系统标准 sRGB 色彩配置文件"
         )).ToList();
 
         for (int i = 0; i < items.Count; i++)

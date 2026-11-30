@@ -27,6 +27,8 @@ public static class ConsolePaths
     public static string LogsDirectory => Path.Combine(GetDataRoot(), "logs");
     public static string UpdatesDirectory => Path.Combine(GetDataRoot(), "updates");
     public static string StateFilePath => Path.Combine(ConfigDirectory, "console-state.json");
+    public static string OemTakeoverSnapshotPath => Path.Combine(GetDataRoot(), "oem-takeover-snapshot.json");
+    public static string OemStartupBackupDirectory => Path.Combine(GetDataRoot(), "oem-startup-backup");
     public static string TakeoverLogPath => Path.Combine(LogsDirectory, "takeover.log");
     public static string UiErrorLogPath => Path.Combine(LogsDirectory, "ui-errors.log");
     public static string UpdateLogPath => Path.Combine(LogsDirectory, "update.log");
