@@ -118,6 +118,9 @@ Copy-Item -Path (Join-Path $RepoRoot 'tools\Install-Takeover.ps1') -Destination 
 Copy-Item -Path (Join-Path $RepoRoot 'tools\Restore-OriginalConsole.ps1') -Destination $stageTools -Force
 Copy-Item -Path (Join-Path $RepoRoot 'LICENSE') -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RepoRoot 'README.md') -Destination $StageDir -Force
+if (Test-Path (Join-Path $RepoRoot 'README.zh-CN.md')) {
+    Copy-Item -Path (Join-Path $RepoRoot 'README.zh-CN.md') -Destination $StageDir -Force
+}
 
 # [4/6] Compile Inno Setup 6 Installer
 Write-Host "`n[4/6] Building Inno Setup 6 installer..." -ForegroundColor Cyan
