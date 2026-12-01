@@ -36,8 +36,7 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
         Loaded += (_, _) =>
         {
             RefreshFromState(_vm.State);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandBanner, PresetStrip, BandBottom });
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandBanner, PresetStrip, BandBottom });
             _hasShown = true;
         };
     }
@@ -76,12 +75,22 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             DisplayPresetMode.Custom => "自定义",
             _ => "标准"
         };
-        DisplayTitleBanner.Text = d.FactoryCalibrationActive
-            ? "出厂校色 · ICC 已激活"
-            : $"{presetCn} · {d.ColorTempKelvin}K";
-        DisplaySubBanner.Text = !string.IsNullOrWhiteSpace(st.Capabilities.DisplaySummary)
+        string modeTitle = d.FactoryCalibrationActive ? "出厂校色 · ICC" : presetCn;
+        string panelSummary = !string.IsNullOrWhiteSpace(st.Capabilities.DisplaySummary)
             ? st.Capabilities.DisplaySummary
             : "sRGB / 硬件伽马曲线";
+        ColorCalibrationCanvas.IsLightTheme = light;
+        ColorCalibrationCanvas.SetCalibration(
+            modeTitle,
+            panelSummary,
+            d.ColorTempKelvin,
+            d.Vibrance,
+            d.Contrast,
+            d.Gamma,
+            d.RedGain,
+            d.GreenGain,
+            d.BlueGain,
+            d.ColorFeatureEnabled);
 
         (Button Btn, TextBlock Lbl, DisplayPresetMode Mode)[] presets =
         {
@@ -125,6 +134,7 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
     public void OnThemeChanged(bool isLightTheme)
     {
         ColorFeatureSwitch.IsLightTheme = isLightTheme;
+        ColorCalibrationCanvas.IsLightTheme = isLightTheme;
         RefreshFromState(_vm.State);
     }
 
@@ -283,13 +293,26 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
     private void DisplaySlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppress) return;
-        KelvinText.Text = $"{(int)KelvinSlider.Value} K";
-        VibranceText.Text = $"{(int)Math.Round(VibranceSlider.Value * 100)}%";
-        ContrastText.Text = $"{(int)Math.Round(ContrastSlider.Value * 100)}%";
-        GammaText.Text = $"{GammaSlider.Value:0.00}";
-        RedGainText.Text = $"{(int)Math.Round(RedGainSlider.Value / 1.28)}%";
-        GreenGainText.Text = $"{(int)Math.Round(GreenGainSlider.Value / 1.28)}%";
-        BlueGainText.Text = $"{(int)Math.Round(BlueGainSlider.Value / 1.28)}%";
+        int kelvin = (int)KelvinSlider.Value;
+        double vibrance = Math.Round(VibranceSlider.Value, 2);
+        double contrast = Math.Round(ContrastSlider.Value, 2);
+        double gamma = Math.Round(GammaSlider.Value, 2);
+        double rGain = RedGainSlider.Value;
+        double gGain = GreenGainSlider.Value;
+        double bGain = BlueGainSlider.Value;
+
+        KelvinText.Text = $"{kelvin} K";
+        VibranceText.Text = $"{(int)Math.Round(vibrance * 100)}%";
+        ContrastText.Text = $"{(int)Math.Round(contrast * 100)}%";
+        GammaText.Text = $"{gamma:0.00}";
+        RedGainText.Text = $"{(int)Math.Round(rGain / 1.28)}%";
+        GreenGainText.Text = $"{(int)Math.Round(gGain / 1.28)}%";
+        BlueGainText.Text = $"{(int)Math.Round(bGain / 1.28)}%";
+
+        string panelSummary = !string.IsNullOrWhiteSpace(_vm.State.Capabilities.DisplaySummary)
+            ? _vm.State.Capabilities.DisplaySummary
+            : "sRGB / 硬件伽马曲线";
+        ColorCalibrationCanvas.SetCalibration("自定义", panelSummary, kelvin, vibrance, contrast, gamma, rGain, gGain, bGain, featureEnabled: true);
         _sliderCommitter.Schedule();
     }
 

@@ -58,8 +58,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         Loaded += (_, _) =>
         {
             RefreshFromState(_vm.State);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, PerfModeStrip, BandSliders, BandCurve });
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, PerfModeStrip, BandSliders, BandCurve });
             _hasShown = true;
         };
     }

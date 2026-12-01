@@ -40,6 +40,7 @@ public sealed class FanCurveEditorControl : UserControl
     private double _liveTempC = 55;
     private double _displayTempC = 55;
     private bool _isLightTheme;
+    private bool _isLoaded;
 
     // Magnetic 85°C+ safety rubber-band & spring state
     private float _rubberPullPx;
@@ -58,13 +59,36 @@ public sealed class FanCurveEditorControl : UserControl
             {
                 _editGpu = value;
                 SyncTargetDutiesImmediate(smooth: true);
+                WakeAnimation();
             }
         }
     }
 
-    public bool SafetyFloorEnabled { get => _safetyFloor; set => _safetyFloor = value; }
-    public double LiveTempC { get => _liveTempC; set => _liveTempC = value; }
-    public bool IsLightTheme { get => _isLightTheme; set => _isLightTheme = value; }
+    public bool SafetyFloorEnabled
+    {
+        get => _safetyFloor;
+        set { _safetyFloor = value; WakeAnimation(); }
+    }
+
+    public double LiveTempC
+    {
+        get => _liveTempC;
+        set
+        {
+            if (Math.Abs(_liveTempC - value) > 0.25)
+            {
+                _liveTempC = value;
+                WakeAnimation();
+            }
+        }
+    }
+
+    public bool IsLightTheme
+    {
+        get => _isLightTheme;
+        set { _isLightTheme = value; WakeAnimation(); }
+    }
+
     public bool ShowLabels { get; set; } = true;
 
     public FanCurveEditorControl()
@@ -73,17 +97,24 @@ public sealed class FanCurveEditorControl : UserControl
         {
             MinHeight = 170,
             ClearColor = Colors.Transparent,
-            TargetElapsedTime = TimeSpan.FromMilliseconds(16.6)
+            TargetElapsedTime = TimeSpan.FromMilliseconds(16.6),
+            Paused = true
         };
         _canvas.Update += OnUpdate;
         _canvas.Draw += OnDraw;
         _canvas.PointerPressed += OnPointerPressed;
         _canvas.PointerMoved += OnPointerMoved;
         _canvas.PointerReleased += OnPointerReleased;
-        _canvas.PointerCaptureLost += (_, _) => { _dragIndex = -1; };
-        Loaded += (_, _) => _canvas.Paused = false;
-        Unloaded += (_, _) => _canvas.Paused = true;
+        _canvas.PointerCaptureLost += (_, _) => { _dragIndex = -1; WakeAnimation(); };
+        Loaded += (_, _) => { _isLoaded = true; WakeAnimation(); };
+        Unloaded += (_, _) => { _isLoaded = false; _canvas.Paused = true; };
         Content = _canvas;
+    }
+
+    private void WakeAnimation()
+    {
+        if (_isLoaded) _canvas.Paused = false;
+        _canvas.Invalidate();
     }
 
     public void SetCurves(IReadOnlyList<FanCurvePoint> cpu, IReadOnlyList<FanCurvePoint> gpu)
@@ -95,6 +126,7 @@ public sealed class FanCurveEditorControl : UserControl
             SyncTargetDutiesImmediate(smooth: false);
             _displayInitialized = true;
         }
+        WakeAnimation();
     }
 
     private void SyncTargetDutiesImmediate(bool smooth)
@@ -130,6 +162,7 @@ public sealed class FanCurveEditorControl : UserControl
             ? TimeSpan.FromMilliseconds(33.3)
             : TimeSpan.FromMilliseconds(16.6);
 
+        bool anyMoving = _dragIndex >= 0;
         var active = _editGpu ? _gpuPoints : _cpuPoints;
         if (active.Count >= VisibleCount)
         {
@@ -137,11 +170,29 @@ public sealed class FanCurveEditorControl : UserControl
             for (int i = 0; i < VisibleCount; i++)
             {
                 float target = active[_visibleIndices[i]].DutyPercent;
-                _displayDuties[i] += (target - _displayDuties[i]) * alpha;
+                float diff = target - _displayDuties[i];
+                if (Math.Abs(diff) > 0.15f)
+                {
+                    _displayDuties[i] += diff * alpha;
+                    anyMoving = true;
+                }
+                else
+                {
+                    _displayDuties[i] = target;
+                }
             }
         }
 
-        _displayTempC += (_liveTempC - _displayTempC) * 0.14;
+        double tempDiff = _liveTempC - _displayTempC;
+        if (Math.Abs(tempDiff) > 0.15)
+        {
+            _displayTempC += tempDiff * 0.14;
+            anyMoving = true;
+        }
+        else
+        {
+            _displayTempC = _liveTempC;
+        }
 
         if (_dragIndex < 0 && (Math.Abs(_rubberPullPx) > 0.05f || Math.Abs(_rubberVelocity) > 0.05f))
         {
@@ -155,10 +206,20 @@ public sealed class FanCurveEditorControl : UserControl
                 _rubberPullPx = 0f;
                 _rubberVelocity = 0f;
             }
+            else
+            {
+                anyMoving = true;
+            }
         }
 
         if (_dangerPulseAlpha > 0.005f)
+        {
             _dangerPulseAlpha = Math.Max(0f, _dangerPulseAlpha - dt * 2.1f);
+            anyMoving = true;
+        }
+
+        if (!anyMoving)
+            _canvas.Paused = true;
     }
 
     private (float L, float T, float W, float H) PlotRect(float width, float height)
@@ -408,6 +469,7 @@ public sealed class FanCurveEditorControl : UserControl
             _rubberPullPx = 0f;
             _rubberVelocity = 0f;
             _canvas.CapturePointer(e.Pointer);
+            WakeAnimation();
         }
     }
 
@@ -458,11 +520,17 @@ public sealed class FanCurveEditorControl : UserControl
             for (int i = 0; i < VisibleCount; i++)
                 _displayDuties[i] = list[_visibleIndices[i]].DutyPercent;
 
+            WakeAnimation();
             CurveChanged?.Invoke(list.ToList(), _editGpu);
         }
         else
         {
-            _hoverIndex = HitTest(pos);
+            int nextHover = HitTest(pos);
+            if (nextHover != _hoverIndex)
+            {
+                _hoverIndex = nextHover;
+                _canvas.Invalidate();
+            }
         }
     }
 
@@ -473,6 +541,7 @@ public sealed class FanCurveEditorControl : UserControl
             var list = _editGpu ? _gpuPoints : _cpuPoints;
             _dragIndex = -1;
             _canvas.ReleasePointerCapture(e.Pointer);
+            WakeAnimation();
             if (list.Count >= VisibleCount)
                 CurveCommitted?.Invoke(list.ToList(), _editGpu);
         }
@@ -489,13 +558,19 @@ public sealed class SingleZoneKeyboardControl : UserControl
     private KeyboardLightingSettings _settings = new();
     private bool _onBattery;
     private bool _isLightTheme;
+    private bool _isLoaded;
 
     private Color _prevColor = Color.FromArgb(255, 20, 184, 166);
     private Color _targetColor = Color.FromArgb(255, 20, 184, 166);
     private double _waveElapsed = 10.0;
     private const double WaveSweepDuration = 0.28;
 
-    public bool IsLightTheme { get => _isLightTheme; set => _isLightTheme = value; }
+    public bool IsLightTheme
+    {
+        get => _isLightTheme;
+        set { _isLightTheme = value; UpdatePauseState(); _canvas.Invalidate(); }
+    }
+
     public bool ShowLabels { get; set; } = true;
 
     // Every row: Main block = 15.00u, Gap = 0.35u, Numpad = 4.00u -> Total = 19.35u exactly!
@@ -515,18 +590,37 @@ public sealed class SingleZoneKeyboardControl : UserControl
         {
             MinHeight = 84,
             ClearColor = Colors.Transparent,
-            TargetElapsedTime = TimeSpan.FromMilliseconds(16.6)
+            TargetElapsedTime = TimeSpan.FromMilliseconds(16.6),
+            Paused = true
         };
         _canvas.Update += (_, args) =>
         {
             double dt = args.Timing.ElapsedTime.TotalSeconds / Math.Max(0.25, BezierMotionSystem.DurationMultiplier);
             if (_waveElapsed < WaveSweepDuration + 0.35)
                 _waveElapsed += dt;
+            if (!NeedsContinuousLoop())
+                _canvas.Paused = true;
         };
         _canvas.Draw += OnDraw;
-        Unloaded += (_, _) => _canvas.Paused = true;
-        Loaded += (_, _) => _canvas.Paused = false;
+        Unloaded += (_, _) => { _isLoaded = false; _canvas.Paused = true; };
+        Loaded += (_, _) => { _isLoaded = true; UpdatePauseState(); _canvas.Invalidate(); };
         Content = _canvas;
+    }
+
+    private bool NeedsContinuousLoop()
+    {
+        int level = _onBattery ? _settings.DcBrightnessLevel : _settings.AcBrightnessLevel;
+        bool dynamicMode = _settings.PowerOn && level > 0 &&
+            (_settings.Effect == KeyboardEffectMode.Breathing ||
+             _settings.Effect == KeyboardEffectMode.Rainbow ||
+             _settings.Effect == KeyboardEffectMode.ManualCycle);
+        bool sweeping = _waveElapsed < WaveSweepDuration + 0.22;
+        return dynamicMode || sweeping;
+    }
+
+    private void UpdatePauseState()
+    {
+        _canvas.Paused = !(_isLoaded && NeedsContinuousLoop());
     }
 
     public void UpdateLighting(KeyboardLightingSettings settings, bool onBattery)
@@ -543,6 +637,8 @@ public sealed class SingleZoneKeyboardControl : UserControl
         _canvas.TargetElapsedTime = BezierMotionSystem.BatteryPowerDisciplineActive
             ? TimeSpan.FromMilliseconds(33.3)
             : TimeSpan.FromMilliseconds(16.6);
+        UpdatePauseState();
+        _canvas.Invalidate();
     }
 
     private void OnDraw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
@@ -560,7 +656,8 @@ public sealed class SingleZoneKeyboardControl : UserControl
         if (_settings.PowerOn && level > 0 && _settings.Effect == KeyboardEffectMode.Breathing)
             intensity *= 0.24 + 0.76 * (0.5 + 0.5 * Math.Sin(t * 2.1));
 
-        var stageBg = _isLightTheme ? Color.FromArgb(255, 21, 25, 33) : Color.FromArgb(255, 13, 16, 21);
+        // Dark: matte carbon deck | Light: anodized brushed silver-aluminum C-deck
+        var stageBg = _isLightTheme ? Color.FromArgb(255, 232, 236, 243) : Color.FromArgb(255, 13, 16, 21);
         ds.FillRectangle(0, 0, w, h, stageBg);
 
         float padX = h < 140 ? 18f : 32f;
@@ -569,11 +666,18 @@ public sealed class SingleZoneKeyboardControl : UserControl
         float usableW = Math.Min(w - padX * 2, h < 140 ? w - padX * 2 : 840f);
         // Exact pitch math: total width = 19.35 * pitch - gap => pitch = (usableW + gap) / 19.35
         float pitch = (usableW + gap) / 19.35f;
-        float unitW = pitch - gap;
         float startX = (w - usableW) / 2f;
         float keyH = Math.Max(7f, Math.Min(30f, (h - padY * 2 - 5f * gap) / 6f));
         float startY = (h - (6f * keyH + 5f * gap)) / 2f;
         bool drawLabels = ShowLabels && keyH >= 14f;
+
+        if (_isLightTheme)
+        {
+            float trayPad = h < 140 ? 6f : 10f;
+            float trayH = 6f * keyH + 5f * gap;
+            ds.FillRoundedRectangle(startX - trayPad, startY - trayPad, usableW + trayPad * 2, trayH + trayPad * 2, 5, 5, Color.FromArgb(255, 222, 227, 236));
+            ds.DrawRoundedRectangle(startX - trayPad, startY - trayPad, usableW + trayPad * 2, trayH + trayPad * 2, 5, 5, Color.FromArgb(255, 203, 213, 225), 1f);
+        }
 
         using var fmt = new CanvasTextFormat
         {
@@ -582,6 +686,10 @@ public sealed class SingleZoneKeyboardControl : UserControl
             HorizontalAlignment = CanvasHorizontalAlignment.Center,
             VerticalAlignment = CanvasVerticalAlignment.Center
         };
+
+        var keycapFill = _isLightTheme ? Color.FromArgb(255, 248, 250, 252) : Color.FromArgb(255, 23, 27, 34);
+        var offStroke = _isLightTheme ? Color.FromArgb(255, 203, 213, 225) : Color.FromArgb(115, 51, 58, 70);
+        var offText = _isLightTheme ? Color.FromArgb(200, 100, 116, 139) : Color.FromArgb(100, 107, 114, 128);
 
         for (int row = 0; row < Rows.Length; row++)
         {
@@ -608,15 +716,24 @@ public sealed class SingleZoneKeyboardControl : UserControl
                     b = (byte)(_prevColor.B + (_targetColor.B - _prevColor.B) * eased);
                 }
 
+                // In Light mode, preserve contrast for ultra-bright / near-white RGB hues on pearl keycaps
+                byte dr = r, dg = g, db = b;
+                if (_isLightTheme && (0.299 * r + 0.587 * g + 0.114 * b) > 190)
+                {
+                    dr = (byte)(r * 0.56);
+                    dg = (byte)(g * 0.58);
+                    db = (byte)(b * 0.64);
+                }
+
                 var stroke = intensity > 0.02
-                    ? Color.FromArgb((byte)Math.Clamp(85 + 150 * intensity, 45, 240), r, g, b)
-                    : Color.FromArgb(115, 51, 58, 70);
+                    ? Color.FromArgb((byte)Math.Clamp((_isLightTheme ? 105 : 85) + 145 * intensity, 45, 240), dr, dg, db)
+                    : offStroke;
                 var textCol = intensity > 0.02
-                    ? Color.FromArgb((byte)Math.Clamp(120 + 125 * intensity, 80, 245), r, g, b)
-                    : Color.FromArgb(100, 107, 114, 128);
+                    ? Color.FromArgb((byte)Math.Clamp((_isLightTheme ? 145 : 120) + 110 * intensity, 90, 245), dr, dg, db)
+                    : offText;
 
                 float rad = drawLabels ? 3.5f : 2f;
-                ds.FillRoundedRectangle(x, y, rectW, keyH, rad, rad, Color.FromArgb(255, 23, 27, 34));
+                ds.FillRoundedRectangle(x, y, rectW, keyH, rad, rad, keycapFill);
                 ds.DrawRoundedRectangle(x, y, rectW, keyH, rad, rad, stroke, drawLabels ? 1.1f : 0.85f);
                 if (drawLabels) ds.DrawText(lbl, new Rect(x, y, rectW, keyH), textCol, fmt);
                 x += kw * pitch;
@@ -768,8 +885,14 @@ public sealed class ThermalRingGaugeControl : UserControl
     private string _subLabel = "处理器";
     private Color _accentColor = Color.FromArgb(255, 20, 184, 166);
     private bool _isLightTheme;
+    private bool _isLoaded;
 
-    public bool IsLightTheme { get => _isLightTheme; set => _isLightTheme = value; }
+    public bool IsLightTheme
+    {
+        get => _isLightTheme;
+        set { _isLightTheme = value; _canvas.Invalidate(); }
+    }
+
     public bool ShowLabels { get; set; } = true;
 
     public ThermalRingGaugeControl()
@@ -779,12 +902,22 @@ public sealed class ThermalRingGaugeControl : UserControl
             Width = 68,
             Height = 68,
             ClearColor = Colors.Transparent,
-            TargetElapsedTime = TimeSpan.FromMilliseconds(33.3)
+            TargetElapsedTime = TimeSpan.FromMilliseconds(33.3),
+            Paused = true
         };
         _canvas.Update += (_, _) =>
         {
-            double alpha = BezierMotionSystem.DurationMultiplier > 1.5 ? 0.08 : 0.22;
-            _displayProgress += (_targetProgress - _displayProgress) * alpha;
+            double diff = _targetProgress - _displayProgress;
+            if (Math.Abs(diff) > 0.002)
+            {
+                double alpha = BezierMotionSystem.DurationMultiplier > 1.5 ? 0.08 : 0.22;
+                _displayProgress += diff * alpha;
+            }
+            else
+            {
+                _displayProgress = _targetProgress;
+                _canvas.Paused = true;
+            }
             var desired = BezierMotionSystem.BatteryPowerDisciplineActive
                 ? TimeSpan.FromMilliseconds(50.0)
                 : TimeSpan.FromMilliseconds(33.3);
@@ -792,8 +925,13 @@ public sealed class ThermalRingGaugeControl : UserControl
                 _canvas.TargetElapsedTime = desired;
         };
         _canvas.Draw += OnDraw;
-        Unloaded += (_, _) => _canvas.Paused = true;
-        Loaded += (_, _) => _canvas.Paused = false;
+        Unloaded += (_, _) => { _isLoaded = false; _canvas.Paused = true; };
+        Loaded += (_, _) =>
+        {
+            _isLoaded = true;
+            if (Math.Abs(_targetProgress - _displayProgress) > 0.002) _canvas.Paused = false;
+            _canvas.Invalidate();
+        };
         Content = _canvas;
     }
 
@@ -804,6 +942,9 @@ public sealed class ThermalRingGaugeControl : UserControl
         _subLabel = subLabel;
         _accentColor = accent;
         if (Math.Abs(_canvas.Width - size) > 1) { _canvas.Width = size; _canvas.Height = size; }
+        if (_isLoaded && Math.Abs(_targetProgress - _displayProgress) > 0.002)
+            _canvas.Paused = false;
+        _canvas.Invalidate();
     }
 
     private void OnDraw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
@@ -868,8 +1009,13 @@ public sealed class TurbineFanSpinnerControl : UserControl
     private double _displayRpm = 0;
     private Color _bladeColor = Color.FromArgb(255, 20, 184, 166);
     private bool _isLightTheme;
+    private bool _isLoaded;
 
-    public bool IsLightTheme { get => _isLightTheme; set => _isLightTheme = value; }
+    public bool IsLightTheme
+    {
+        get => _isLightTheme;
+        set { _isLightTheme = value; _canvas.Invalidate(); }
+    }
 
     public TurbineFanSpinnerControl()
     {
@@ -878,7 +1024,8 @@ public sealed class TurbineFanSpinnerControl : UserControl
             Width = 24,
             Height = 24,
             ClearColor = Colors.Transparent,
-            TargetElapsedTime = TimeSpan.FromMilliseconds(16.6)
+            TargetElapsedTime = TimeSpan.FromMilliseconds(16.6),
+            Paused = true
         };
         _canvas.Update += (_, args) =>
         {
@@ -887,13 +1034,25 @@ public sealed class TurbineFanSpinnerControl : UserControl
             double blend = 1.0 - Math.Exp(-dt / tau);
             _displayRpm += (_targetRpm - _displayRpm) * blend;
 
+            if (_targetRpm <= 0.5 && _displayRpm < 12.0)
+            {
+                _displayRpm = 0.0;
+                _canvas.Paused = true;
+                return;
+            }
+
             double speedScale = BezierMotionSystem.DurationMultiplier > 1.5 ? 0.35 : 1.0;
             float omega = (float)((_displayRpm / 1400.0) * Math.PI * 0.92 * speedScale);
             _angleRad = (_angleRad + omega * dt) % (MathF.PI * 2f);
         };
         _canvas.Draw += OnDraw;
-        Unloaded += (_, _) => _canvas.Paused = true;
-        Loaded += (_, _) => _canvas.Paused = false;
+        Unloaded += (_, _) => { _isLoaded = false; _canvas.Paused = true; };
+        Loaded += (_, _) =>
+        {
+            _isLoaded = true;
+            if (_targetRpm > 0.5 || _displayRpm > 12.0) _canvas.Paused = false;
+            _canvas.Invalidate();
+        };
         Content = _canvas;
     }
 
@@ -901,6 +1060,9 @@ public sealed class TurbineFanSpinnerControl : UserControl
     {
         _targetRpm = Math.Clamp(rpm, 0, 6200);
         _bladeColor = accent;
+        if (_isLoaded && (_targetRpm > 0.5 || _displayRpm > 12.0))
+            _canvas.Paused = false;
+        _canvas.Invalidate();
     }
 
     private void OnDraw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
@@ -1011,5 +1173,216 @@ public sealed class MiniSafetyCurveControl : UserControl
 
         ds.FillCircle(dot85, 3.0f, bg);
         ds.DrawCircle(dot85, 3.0f, danger, 1.6f);
+    }
+}
+
+/// <summary>
+/// Real-time reactive Win2D display color calibration canvas (spectrum + 16-step grayscale ramp + ColorChecker swatches)
+/// responding instantaneously to Kelvin, Vibrance, Contrast, Gamma, and RGB channel gains with zero idle GPU cost.
+/// </summary>
+public sealed class ColorCalibrationCanvasControl : UserControl
+{
+    private readonly CanvasControl _canvas;
+    private bool _isLightTheme;
+    private string _modeTitle = "标准";
+    private string _panelSummary = "sRGB / 硬件伽马曲线";
+    private int _kelvin = 6500;
+    private double _vibrance = 1.0;
+    private double _contrast = 1.0;
+    private double _gamma = 1.0;
+    private double _redGain = 128.0;
+    private double _greenGain = 128.0;
+    private double _blueGain = 128.0;
+    private bool _featureEnabled = true;
+
+    private static readonly (byte R, byte G, byte B)[] ReferenceSwatches =
+    {
+        (194, 150, 130), (98, 122, 157), (87, 108, 67), (133, 128, 177),
+        (103, 189, 170), (214, 126, 44), (220, 56, 72), (56, 152, 224)
+    };
+
+    public bool IsLightTheme
+    {
+        get => _isLightTheme;
+        set { _isLightTheme = value; _canvas.Invalidate(); }
+    }
+
+    public ColorCalibrationCanvasControl()
+    {
+        _canvas = new CanvasControl { MinHeight = 128 };
+        _canvas.Draw += OnDraw;
+        Content = _canvas;
+    }
+
+    public void SetCalibration(
+        string modeTitle,
+        string panelSummary,
+        int kelvin,
+        double vibrance,
+        double contrast,
+        double gamma,
+        double redGain,
+        double greenGain,
+        double blueGain,
+        bool featureEnabled)
+    {
+        _modeTitle = modeTitle;
+        _panelSummary = panelSummary;
+        _kelvin = Math.Clamp(kelvin, 4000, 9500);
+        _vibrance = Math.Clamp(vibrance, 0.5, 1.8);
+        _contrast = Math.Clamp(contrast, 0.5, 1.6);
+        _gamma = Math.Clamp(gamma, 0.5, 1.8);
+        _redGain = Math.Clamp(redGain, 50.0, 200.0);
+        _greenGain = Math.Clamp(greenGain, 50.0, 200.0);
+        _blueGain = Math.Clamp(blueGain, 50.0, 200.0);
+        _featureEnabled = featureEnabled;
+        _canvas.Invalidate();
+    }
+
+    private Color TransformRgb(double r, double g, double b)
+    {
+        if (!_featureEnabled)
+            return Color.FromArgb(255, (byte)Math.Clamp(r, 0, 255), (byte)Math.Clamp(g, 0, 255), (byte)Math.Clamp(b, 0, 255));
+
+        double tNorm = (_kelvin - 6500.0) / 3000.0;
+        double kR = tNorm < 0 ? 1.0 : 1.0 - tNorm * 0.22;
+        double kG = 1.0 - Math.Abs(tNorm) * 0.05;
+        double kB = tNorm > 0 ? 1.0 : 1.0 + tNorm * 0.30;
+
+        double invGamma = 1.0 / Math.Max(0.4, _gamma);
+        double rr = Math.Pow(Math.Clamp(r / 255.0, 0.0, 1.0), invGamma);
+        double gg = Math.Pow(Math.Clamp(g / 255.0, 0.0, 1.0), invGamma);
+        double bb = Math.Pow(Math.Clamp(b / 255.0, 0.0, 1.0), invGamma);
+
+        rr = (rr - 0.5) * _contrast + 0.5;
+        gg = (gg - 0.5) * _contrast + 0.5;
+        bb = (bb - 0.5) * _contrast + 0.5;
+
+        double luma = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+        rr = luma + (rr - luma) * _vibrance;
+        gg = luma + (gg - luma) * _vibrance;
+        bb = luma + (bb - luma) * _vibrance;
+
+        rr *= kR * (_redGain / 128.0);
+        gg *= kG * (_greenGain / 128.0);
+        bb *= kB * (_blueGain / 128.0);
+
+        return Color.FromArgb(
+            255,
+            (byte)Math.Round(Math.Clamp(rr, 0.0, 1.0) * 255.0),
+            (byte)Math.Round(Math.Clamp(gg, 0.0, 1.0) * 255.0),
+            (byte)Math.Round(Math.Clamp(bb, 0.0, 1.0) * 255.0));
+    }
+
+    private static (double R, double G, double B) HslToRgb(double hDeg, double s, double l)
+    {
+        double c = (1.0 - Math.Abs(2.0 * l - 1.0)) * s;
+        double x = c * (1.0 - Math.Abs(((hDeg / 60.0) % 2.0) - 1.0));
+        double m = l - c / 2.0;
+        (double r, double g, double b) = hDeg switch
+        {
+            < 60 => (c, x, 0.0),
+            < 120 => (x, c, 0.0),
+            < 180 => (0.0, c, x),
+            < 240 => (0.0, x, c),
+            < 300 => (x, 0.0, c),
+            _ => (c, 0.0, x)
+        };
+        return ((r + m) * 255.0, (g + m) * 255.0, (b + m) * 255.0);
+    }
+
+    private void OnDraw(CanvasControl sender, CanvasDrawEventArgs args)
+    {
+        var ds = args.DrawingSession;
+        float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
+        if (w < 160 || h < 80) return;
+
+        var surfaceBg = _isLightTheme ? Color.FromArgb(255, 250, 251, 253) : Color.FromArgb(255, 19, 22, 28);
+        var hairline = _isLightTheme ? Color.FromArgb(255, 229, 231, 235) : Color.FromArgb(255, 35, 40, 51);
+        var primary = _isLightTheme ? Color.FromArgb(255, 17, 24, 39) : Color.FromArgb(255, 243, 244, 246);
+        var muted = Color.FromArgb(255, 107, 114, 128);
+        var accent = _isLightTheme ? Color.FromArgb(255, 13, 148, 136) : Color.FromArgb(255, 20, 184, 166);
+
+        ds.FillRectangle(0, 0, w, h, surfaceBg);
+
+        float metaW = Math.Clamp(w * 0.28f, 210f, 290f);
+        ds.DrawLine(metaW, 0, metaW, h, hairline, 1f);
+
+        using var titleFmt = new CanvasTextFormat
+        {
+            FontFamily = "Segoe UI Variable Text",
+            FontSize = 13.5f,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = CanvasVerticalAlignment.Top
+        };
+        using var heroFmt = new CanvasTextFormat
+        {
+            FontFamily = "Cascadia Mono",
+            FontSize = 27f,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = CanvasVerticalAlignment.Center
+        };
+        using var monoFmt = new CanvasTextFormat
+        {
+            FontFamily = "Cascadia Mono",
+            FontSize = 10.5f,
+            VerticalAlignment = CanvasVerticalAlignment.Center
+        };
+
+        float padL = 24f;
+        ds.DrawText(_featureEnabled ? _modeTitle : $"{_modeTitle} · 已停用", new Rect(padL, 14, metaW - padL - 12, 20), primary, titleFmt);
+        ds.DrawText($"{_kelvin}K", new Rect(padL, 34, metaW - padL - 12, 36), _featureEnabled ? accent : muted, heroFmt);
+        ds.DrawText(_panelSummary, new Rect(padL, 74, metaW - padL - 12, 16), muted, monoFmt);
+
+        // Live white-point swatch + numeric telemetry
+        var wpCol = TransformRgb(245, 245, 245);
+        ds.FillRectangle(padL, h - 28, 12, 12, wpCol);
+        ds.DrawRectangle(padL, h - 28, 12, 12, hairline, 1f);
+        string stats = $"γ {_gamma:0.00}  CON {(int)Math.Round(_contrast * 100)}%  VIB {(int)Math.Round(_vibrance * 100)}%";
+        ds.DrawText(stats, new Rect(padL + 18, h - 30, metaW - padL - 26, 16), muted, monoFmt);
+
+        // Right Interactive Spectrum + 16-Step Luminance Ramp + ColorChecker Swatches
+        float sx = metaW + 20f;
+        float sw = Math.Max(80f, w - sx - 24f);
+        float topPad = 14f;
+        float botPad = 14f;
+        float gap = 7f;
+        float availH = Math.Max(48f, h - topPad - botPad - gap * 2f);
+        float specH = availH * 0.40f;
+        float rampH = availH * 0.28f;
+        float chipH = availH * 0.32f;
+
+        // Band 1: Continuous live hue spectrum
+        const int specCols = 120;
+        float colW = sw / specCols;
+        for (int i = 0; i < specCols; i++)
+        {
+            var (r, g, b) = HslToRgb((i / (double)specCols) * 360.0, 0.84, 0.52);
+            ds.FillRectangle(sx + i * colW, topPad, colW + 0.6f, specH, TransformRgb(r, g, b));
+        }
+        ds.DrawRectangle(sx, topPad, sw, specH, hairline, 1f);
+
+        // Band 2: 16-step grayscale luminance ramp
+        float rampY = topPad + specH + gap;
+        const int graySteps = 16;
+        float stepW = sw / graySteps;
+        for (int i = 0; i < graySteps; i++)
+        {
+            double v = (i / (double)(graySteps - 1)) * 255.0;
+            ds.FillRectangle(sx + i * stepW, rampY, stepW + 0.5f, rampH, TransformRgb(v, v, v));
+        }
+        ds.DrawRectangle(sx, rampY, sw, rampH, hairline, 1f);
+
+        // Band 3: 8 ColorChecker reference swatches
+        float chipY = rampY + rampH + gap;
+        float chipGap = 5f;
+        float chipW = (sw - chipGap * (ReferenceSwatches.Length - 1)) / ReferenceSwatches.Length;
+        for (int i = 0; i < ReferenceSwatches.Length; i++)
+        {
+            var swc = ReferenceSwatches[i];
+            float cx = sx + i * (chipW + chipGap);
+            ds.FillRectangle(cx, chipY, chipW, chipH, TransformRgb(swc.R, swc.G, swc.B));
+            ds.DrawRectangle(cx, chipY, chipW, chipH, hairline, 1f);
+        }
     }
 }

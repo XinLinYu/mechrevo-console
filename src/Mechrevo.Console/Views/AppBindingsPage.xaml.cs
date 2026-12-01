@@ -33,7 +33,6 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
     private bool _suppress = true;
-    private bool _hasShown;
     private bool _refreshingSnapshot;
     private HashSet<string> _runningSnapshot = new(StringComparer.OrdinalIgnoreCase);
 
@@ -57,9 +56,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
         Loaded += async (_, _) =>
         {
             RefreshFromState(_vm.State);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandToolbar, RulesScroll });
-            _hasShown = true;
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandToolbar, RulesScroll });
             await RefreshRunningSnapshotAsync();
         };
 

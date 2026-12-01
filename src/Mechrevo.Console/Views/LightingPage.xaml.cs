@@ -44,8 +44,7 @@ public sealed partial class LightingPage : UserControl, IConsoleModuleView
         Loaded += (_, _) =>
         {
             RefreshFromState(_vm.State);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandStage, BandControls });
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandStage, BandControls });
             _hasShown = true;
         };
     }

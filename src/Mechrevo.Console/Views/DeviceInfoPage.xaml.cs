@@ -14,7 +14,6 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
     private bool _suppress = true;
-    private bool _hasShown;
 
     public DeviceInfoPage(MainViewModel vm, Action<string> navigate)
     {
@@ -43,9 +42,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         {
             RefreshFromState(_vm.State);
             RefreshUpdateControl(_vm.UpdateState);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandMonitor, BandBottom, BandAttribution });
-            _hasShown = true;
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandMonitor, BandBottom, BandAttribution });
         };
     }
 

@@ -7,7 +7,7 @@
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
       <RowDefinition Height="48" />
-      <RowDefinition Height="92" />
+      <RowDefinition Height="138" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
@@ -27,31 +27,10 @@
       </StackPanel>
     </Grid>
 
-    <!-- Full-Bleed Color Spectrum Banner -->
-    <Grid x:Name="BandBanner" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <Grid.Background>
-        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-          <GradientStop Color="#1E293B" Offset="0" />
-          <GradientStop Color="#115E59" Offset="0.38" />
-          <GradientStop Color="#0369A1" Offset="0.72" />
-          <GradientStop Color="#4338CA" Offset="1" />
-        </LinearGradientBrush>
-      </Grid.Background>
-
-      <StackPanel VerticalAlignment="Center" Spacing="3">
-        <TextBlock x:Name="DisplayTitleBanner" Text="标准模式 · 6500K 自然白点" FontSize="16" FontWeight="Bold" Foreground="White" />
-        <TextBlock x:Name="DisplaySubBanner" Text="实时色彩管理与护眼调校，支持加载专业校色文件" FontSize="12" Foreground="#D9FFFFFF" />
-      </StackPanel>
-
-      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right">
-        <Rectangle Width="18" Height="18" Fill="#EF4444" />
-        <Rectangle Width="18" Height="18" Fill="#F59E0B" />
-        <Rectangle Width="18" Height="18" Fill="#22C55E" />
-        <Rectangle Width="18" Height="18" Fill="#14B8A6" />
-        <Rectangle Width="18" Height="18" Fill="#38BDF8" />
-        <Rectangle Width="18" Height="18" Fill="#FFFFFF" />
-      </StackPanel>
-    </Grid>
+    <!-- Full-Bleed Real-Time Reactive Win2D Color Calibration Canvas -->
+    <Border x:Name="BandBanner" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+      <ctrl:ColorCalibrationCanvasControl x:Name="ColorCalibrationCanvas" />
+    </Border>
 
     <!-- Flush 7-Preset Strip with Sliding 2px Bottom Rail (Case 1) -->
     <Grid x:Name="PresetStrip" Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">

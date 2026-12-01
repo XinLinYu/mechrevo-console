@@ -38,8 +38,7 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         Loaded += (_, _) =>
         {
             RefreshFromState(_vm.State);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, MuxStrip, BandLists });
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, MuxStrip, BandLists });
             _hasShown = true;
         };
     }

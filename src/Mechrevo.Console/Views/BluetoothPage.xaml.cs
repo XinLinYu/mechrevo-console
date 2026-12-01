@@ -84,8 +84,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         {
             _isVisible = true;
             HeroBatteryOrb.SetExternalPaused(false);
-            if (_hasLoadedOnce)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandSummary, BandStage });
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandSummary, BandStage });
             _hasLoadedOnce = true;
 
             if (!_vm.IsHardwareLocked)

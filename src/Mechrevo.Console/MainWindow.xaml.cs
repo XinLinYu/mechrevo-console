@@ -1418,9 +1418,6 @@ public sealed partial class MainWindow : Window
         UserControl view = GetOrCreatePage(pageKey);
         PageContentHost.Content = view;
 
-        if (animate)
-            BezierMotionSystem.AnimatePageEnter(view, fromOffsetY: 8f, fromScale: 1f);
-
         UpdateNavHighlight(pageKey, animate);
 
         if (view is IConsoleModuleView moduleView)

@@ -32,8 +32,7 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         Loaded += (_, _) =>
         {
             RefreshFromState(_vm.State);
-            if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandHero, BandStrategies });
+            BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandHero, BandStrategies });
             _hasShown = true;
         };
     }
