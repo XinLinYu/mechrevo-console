@@ -215,60 +215,65 @@ MAPI int32_t __stdcall McBatteryQuery(NativeBatteryInfo* outInfo) {
     HDEVINFO hdev = SetupDiGetClassDevsW(&kGuidDeviceBattery, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (hdev == INVALID_HANDLE_VALUE) return 0;
 
-    SP_DEVICE_INTERFACE_DATA did{};
-    did.cbSize = sizeof(did);
-    if (!SetupDiEnumDeviceInterfaces(hdev, nullptr, &kGuidDeviceBattery, 0, &did)) {
-        SetupDiDestroyDeviceInfoList(hdev);
-        return 0;
+    for (DWORD idx = 0; idx < 8; ++idx) {
+        SP_DEVICE_INTERFACE_DATA did{};
+        did.cbSize = sizeof(did);
+        if (!SetupDiEnumDeviceInterfaces(hdev, nullptr, &kGuidDeviceBattery, idx, &did)) {
+            break;
+        }
+
+        DWORD reqSize = 0;
+        SetupDiGetDeviceInterfaceDetailW(hdev, &did, nullptr, 0, &reqSize, nullptr);
+        if (reqSize == 0) continue;
+
+        std::vector<uint8_t> detailBuf(reqSize);
+        auto* detail = reinterpret_cast<PSP_DEVICE_INTERFACE_DETAIL_DATA_W>(detailBuf.data());
+        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+
+        if (!SetupDiGetDeviceInterfaceDetailW(hdev, &did, detail, reqSize, &reqSize, nullptr)) {
+            continue;
+        }
+
+        // Open read-only first so non-elevated Session 1 callers never get ACCESS_DENIED
+        HANDLE hBat = CreateFileW(detail->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hBat == INVALID_HANDLE_VALUE) {
+            hBat = CreateFileW(detail->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+        if (hBat == INVALID_HANDLE_VALUE) continue;
+
+        ULONG wait = 0, tag = 0;
+        DWORD returned = 0;
+        if (DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait), &tag, sizeof(tag), &returned, nullptr) && tag != 0) {
+            BATTERY_QUERY_INFORMATION bqi{};
+            bqi.BatteryTag = tag;
+            bqi.InformationLevel = BatteryInformation;
+            BATTERY_INFORMATION bi{};
+            if (DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_INFORMATION, &bqi, sizeof(bqi), &bi, sizeof(bi), &returned, nullptr)) {
+                outInfo->designCapacityMwh = static_cast<int32_t>(bi.DesignedCapacity);
+                outInfo->fullChargedCapacityMwh = static_cast<int32_t>(bi.FullChargedCapacity);
+                outInfo->cycleCount = static_cast<int32_t>(bi.CycleCount);
+                outInfo->valid = 1;
+            }
+
+            BATTERY_WAIT_STATUS bws{};
+            bws.BatteryTag = tag;
+            BATTERY_STATUS bs{};
+            if (DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_STATUS, &bws, sizeof(bws), &bs, sizeof(bs), &returned, nullptr)) {
+                outInfo->remainingCapacityMwh = static_cast<int32_t>(bs.Capacity);
+                outInfo->voltageMv = static_cast<int32_t>(bs.Voltage);
+                outInfo->rateMw = static_cast<int32_t>(bs.Rate);
+                outInfo->powerState = static_cast<int32_t>(bs.PowerState);
+                outInfo->valid = 1;
+            }
+        }
+
+        CloseHandle(hBat);
+        if (outInfo->valid && outInfo->fullChargedCapacityMwh > 0) {
+            break;
+        }
     }
 
-    DWORD reqSize = 0;
-    SetupDiGetDeviceInterfaceDetailW(hdev, &did, nullptr, 0, &reqSize, nullptr);
-    if (reqSize == 0) {
-        SetupDiDestroyDeviceInfoList(hdev);
-        return 0;
-    }
-
-    std::vector<uint8_t> detailBuf(reqSize);
-    auto* detail = reinterpret_cast<PSP_DEVICE_INTERFACE_DETAIL_DATA_W>(detailBuf.data());
-    detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
-
-    if (!SetupDiGetDeviceInterfaceDetailW(hdev, &did, detail, reqSize, &reqSize, nullptr)) {
-        SetupDiDestroyDeviceInfoList(hdev);
-        return 0;
-    }
-
-    HANDLE hBat = CreateFileW(detail->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     SetupDiDestroyDeviceInfoList(hdev);
-    if (hBat == INVALID_HANDLE_VALUE) return 0;
-
-    ULONG wait = 0, tag = 0;
-    DWORD returned = 0;
-    if (DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait), &tag, sizeof(tag), &returned, nullptr) && tag != 0) {
-        BATTERY_QUERY_INFORMATION bqi{};
-        bqi.BatteryTag = tag;
-        bqi.InformationLevel = BatteryInformation;
-        BATTERY_INFORMATION bi{};
-        if (DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_INFORMATION, &bqi, sizeof(bqi), &bi, sizeof(bi), &returned, nullptr)) {
-            outInfo->designCapacityMwh = static_cast<int32_t>(bi.DesignedCapacity);
-            outInfo->fullChargedCapacityMwh = static_cast<int32_t>(bi.FullChargedCapacity);
-            outInfo->cycleCount = static_cast<int32_t>(bi.CycleCount);
-            outInfo->valid = 1;
-        }
-
-        BATTERY_WAIT_STATUS bws{};
-        bws.BatteryTag = tag;
-        BATTERY_STATUS bs{};
-        if (DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_STATUS, &bws, sizeof(bws), &bs, sizeof(bs), &returned, nullptr)) {
-            outInfo->remainingCapacityMwh = static_cast<int32_t>(bs.Capacity);
-            outInfo->voltageMv = static_cast<int32_t>(bs.Voltage);
-            outInfo->rateMw = static_cast<int32_t>(bs.Rate);
-            outInfo->powerState = static_cast<int32_t>(bs.PowerState);
-            outInfo->valid = 1;
-        }
-    }
-
-    CloseHandle(hBat);
     return outInfo->valid;
 }
 

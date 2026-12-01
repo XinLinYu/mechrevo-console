@@ -214,9 +214,9 @@ internal static class TaskbarBluetoothRenderer
 
         var samples = new[]
         {
-            new BluetoothDeviceSnapshot { Id = "1", Name = "Xbox 无线控制器", Category = BluetoothDeviceCategory.Gamepad, IsConnected = true, BatteryPercent = 76, IsCharging = false },
-            new BluetoothDeviceSnapshot { Id = "2", Name = "WH-1000XM5", Category = BluetoothDeviceCategory.Headphones, IsConnected = true, BatteryPercent = 68, IsCharging = true },
-            new BluetoothDeviceSnapshot { Id = "3", Name = "MX Master 3S", Category = BluetoothDeviceCategory.Mouse, IsConnected = true, BatteryPercent = 18, IsCharging = false }
+            new BluetoothDeviceSnapshot { Id = "1", Name = "PRO X SUPERLIGHT 2", Category = BluetoothDeviceCategory.Mouse, Transport = BluetoothTransportKind.UsbWireless24G, IsConnected = true, ConnectionState = WirelessConnectionState.Connected, BatteryPercent = 82, IsCharging = false },
+            new BluetoothDeviceSnapshot { Id = "2", Name = "WH-1000XM5", Category = BluetoothDeviceCategory.Headphones, Transport = BluetoothTransportKind.Classic, IsConnected = true, ConnectionState = WirelessConnectionState.Connected, BatteryPercent = 68, IsCharging = true },
+            new BluetoothDeviceSnapshot { Id = "3", Name = "MX Master 3S", Category = BluetoothDeviceCategory.Mouse, Transport = BluetoothTransportKind.Ble, IsConnected = true, ConnectionState = WirelessConnectionState.Connected, BatteryPercent = 18, IsCharging = false }
         };
 
         var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
@@ -230,7 +230,7 @@ internal static class TaskbarBluetoothRenderer
         using var subBrush = new SolidBrush(pal.TextSub);
         using var linePen = new Pen(pal.Divider, 1f);
 
-        g.DrawString(isLight ? "Windows 11 浅色任务栏 · 6 种蓝牙电量样式实机绘制预览" : "Windows 11 深色任务栏 · 6 种蓝牙电量样式实机绘制预览",
+        g.DrawString(isLight ? "Windows 11 浅色任务栏 | 6 种外设电量样式实机绘制预览" : "Windows 11 深色任务栏 | 6 种外设电量样式实机绘制预览",
             hdrFont, txtBrush, 16 * sc, 13 * sc);
         g.DrawLine(linePen, 0, headerH - 1, w, headerH - 1);
 

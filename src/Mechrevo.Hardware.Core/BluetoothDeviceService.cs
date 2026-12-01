@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -29,14 +31,20 @@ public sealed record RawBluetoothNode(
     int? SignalDbm,
     DateTime? LastConnectedLocal,
     string? BatterySubLabel,
-    IReadOnlyList<string> ServiceHints);
+    IReadOnlyList<string> ServiceHints,
+    string? SourceChannel = null,
+    string? AepDeviceId = null,
+    bool IsAuxiliaryChild = false);
 
 /// <summary>
-/// Pure, deterministic 4-tier Bluetooth device classifier, multi-node container deduplicator,
-/// and BLE GATT battery/power-state parser (ADR-0007).
+/// Pure, deterministic 4-tier Bluetooth device classifier, order-independent multi-channel
+/// container/MAC deduplicator, and BLE GATT battery/power-state parser (ADR-0007 / ADR-0010).
 /// </summary>
 public static partial class BluetoothDeviceClassifier
 {
+    public const string ZeroContainerId = "{00000000-0000-0000-0000-000000000000}";
+    public const string LocalMachineContainerId = "{00000000-0000-0000-ffff-ffffffffffff}";
+
     public static string GetCategoryLabel(BluetoothDeviceCategory category) => category switch
     {
         BluetoothDeviceCategory.Headphones => "头戴式耳机",
@@ -48,7 +56,7 @@ public static partial class BluetoothDeviceClassifier
         BluetoothDeviceCategory.Phone => "智能手机",
         BluetoothDeviceCategory.TabletLaptop => "平板 / 电脑",
         BluetoothDeviceCategory.Wearable => "手表 / 手环",
-        _ => "其他蓝牙设备"
+        _ => "其他无线外设"
     };
 
     public static string GetTransportLabel(BluetoothTransportKind kind) => kind switch
@@ -56,7 +64,25 @@ public static partial class BluetoothDeviceClassifier
         BluetoothTransportKind.Classic => "经典蓝牙",
         BluetoothTransportKind.Ble => "低功耗蓝牙",
         BluetoothTransportKind.DualMode => "双模蓝牙",
-        _ => "蓝牙连接"
+        BluetoothTransportKind.UsbWireless24G => "2.4G 无线接收器",
+        BluetoothTransportKind.UsbWireless58G => "5.8G 无线接收器",
+        BluetoothTransportKind.UsbWirelessNearLink => "星闪无线接收器",
+        BluetoothTransportKind.UsbWirelessBolt => "Logi Bolt 无线接收器",
+        BluetoothTransportKind.UsbWirelessReceiver => "USB 无线接收器",
+        _ => "无线连接"
+    };
+
+    public static string GetShortProtocolBadge(BluetoothTransportKind kind) => kind switch
+    {
+        BluetoothTransportKind.DualMode => "双模蓝牙",
+        BluetoothTransportKind.Ble => "低功耗",
+        BluetoothTransportKind.Classic => "经典蓝牙",
+        BluetoothTransportKind.UsbWireless24G => "2.4G",
+        BluetoothTransportKind.UsbWireless58G => "5.8G",
+        BluetoothTransportKind.UsbWirelessNearLink => "星闪",
+        BluetoothTransportKind.UsbWirelessBolt => "Bolt",
+        BluetoothTransportKind.UsbWirelessReceiver => "USB 无线",
+        _ => ""
     };
 
     public static string FormatSignalLabel(int? dbm)
@@ -77,7 +103,58 @@ public static partial class BluetoothDeviceClassifier
         if (string.IsNullOrWhiteSpace(raw)) return "";
         string hex = NonHexRegex().Replace(raw.Trim(), "").ToUpperInvariant();
         if (hex.Length != 12) return "";
+        if (hex == "000000000000") return "";
         return string.Join(":", Enumerable.Range(0, 6).Select(i => hex.Substring(i * 2, 2)));
+    }
+
+    public static string? NormalizePeripheralContainerId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string s = raw.Trim().ToLowerInvariant();
+        if (!s.StartsWith('{') && Guid.TryParse(s, out var g))
+            s = g.ToString("B").ToLowerInvariant();
+        if (s.Equals(ZeroContainerId, StringComparison.OrdinalIgnoreCase) ||
+            s.Equals(LocalMachineContainerId, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return s;
+    }
+
+    public static bool IsSystemBluetoothInfrastructureNode(string? name, string? nodeId)
+    {
+        if (!string.IsNullOrWhiteSpace(nodeId))
+        {
+            string id = nodeId.Trim();
+            if (id.StartsWith(@"BTH\MS_", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith(@"ACPI\", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            string n = name.Trim();
+            if (n.Contains("Bluetooth Enumerator", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("蓝牙枚举器", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Bluetooth LE Enumerator", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("蓝牙 LE 枚举器", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("RFCOMM Protocol TDI", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Personal Area Network", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Generic Bluetooth Adapter", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public static string? ExtractMacFromInstanceId(string? instId)
+    {
+        if (string.IsNullOrWhiteSpace(instId)) return null;
+        var m = DevMacRegex().Match(instId);
+        if (m.Success) return m.Groups[1].Value;
+        m = AmpUnderscoreMacRegex().Match(instId);
+        if (m.Success) return m.Groups[1].Value;
+        m = TrailingUnderscoreMacRegex().Match(instId);
+        return m.Success ? m.Groups[1].Value : null;
     }
 
     public static ulong ParseBluetoothAddressUInt64(string? formattedOrRaw)
@@ -214,17 +291,17 @@ public static partial class BluetoothDeviceClassifier
             if (cat == 0x01) return BluetoothDeviceCategory.Phone;
             if (cat == 0x02) return BluetoothDeviceCategory.TabletLaptop;
             if (cat is 0x03 or 0x11) return BluetoothDeviceCategory.Wearable;
-            if (cat == 0x0F) return BluetoothDeviceCategory.Keyboard; // Generic HID fallback refined by name below
+            if (cat == 0x0F) return BluetoothDeviceCategory.Keyboard; // Generic HID fallback refined below if needed
             if (cat == 0x25) // Audio Sink
                 return app == 0x0941 ? BluetoothDeviceCategory.Speaker : BluetoothDeviceCategory.Headphones;
         }
 
-        // L4: Friendly name & service hints
+        // L4: Friendly name & HID/service hints
         if (ContainsAny(lowerName, "xbox", "dualsense", "dualshock", "gamepad", "controller", "pro controller", "joy-con", "8bitdo", "flydigi", "手柄"))
             return BluetoothDeviceCategory.Gamepad;
-        if (ContainsAny(lowerName, "mouse", "mx master", "mx anywhere", "g pro", "superlight", "deathadder", "viper", "basilisk", "magic mouse", "鼠标"))
+        if (ContainsAny(lowerName, "mouse", "mx master", "mx anywhere", "g pro", "superlight", "deathadder", "viper", "basilisk", "magic mouse", "pebble", "鼠标"))
             return BluetoothDeviceCategory.Mouse;
-        if (ContainsAny(lowerName, "keyboard", "keychron", "hhkb", "mx keys", "nuphy", "magic keyboard", "键盘"))
+        if (ContainsAny(lowerName, "keyboard", "keychron", "hhkb", "mx keys", "nuphy", "magic keyboard", "k380", "k580", "tkl", "azoth", "falchion", "blackwidow", "deathstalker", "apex pro", "键盘"))
             return BluetoothDeviceCategory.Keyboard;
         if (ContainsAny(lowerName, "wh-1000", "headphone", "headset", "quietcomfort", "qc35", "qc45", "airpods max", "beats studio", "momentum", "arctis", "cloud", "耳机", "头戴"))
             return BluetoothDeviceCategory.Headphones;
@@ -240,6 +317,12 @@ public static partial class BluetoothDeviceClassifier
         if (serviceHints is not null)
         {
             string joined = string.Join(" ", serviceHints).ToLowerInvariant();
+            if (ContainsAny(joined, "hid-compliant game", "game controller", "游戏控制器"))
+                return BluetoothDeviceCategory.Gamepad;
+            if (ContainsAny(joined, "hid-compliant mouse", "符合 hid 标准的鼠标", "pointing"))
+                return BluetoothDeviceCategory.Mouse;
+            if (ContainsAny(joined, "hid keyboard", "hid 键盘", "符合 hid 标准的键盘"))
+                return BluetoothDeviceCategory.Keyboard;
             if (joined.Contains("a2dp") || joined.Contains("hands-free") || joined.Contains("stereo"))
                 return BluetoothDeviceCategory.Headphones;
         }
@@ -264,53 +347,78 @@ public static partial class BluetoothDeviceClassifier
     }
 
     /// <summary>
-    /// Merges multiple Windows AEP/PnP nodes belonging to the same physical Bluetooth peripheral
-    /// (keyed by ContainerId or normalized MAC) into clean deduplicated snapshots.
+    /// Order-independent multi-channel deduplicator: merges WinRT AEP, CfgMgr32 PnP (BTHENUM/BTHLE/BTHLEDevice/HID),
+    /// and Win32 BluetoothAPIs nodes sharing a normalized MAC or non-local ContainerId into physical peripherals.
+    /// Live BatteryPercent / IsCharging / BatteryCells are strictly exposed only when IsConnected is true (ADR-0010).
     /// </summary>
     public static List<BluetoothDeviceSnapshot> MergeRawNodes(IEnumerable<RawBluetoothNode> nodes)
     {
-        var groups = new Dictionary<string, List<RawBluetoothNode>>(StringComparer.OrdinalIgnoreCase);
+        var buckets = new List<List<RawBluetoothNode>>();
+        var macToBucket = new Dictionary<string, List<RawBluetoothNode>>(StringComparer.OrdinalIgnoreCase);
+        var cidToBucket = new Dictionary<string, List<RawBluetoothNode>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var n in nodes)
         {
-            if (string.IsNullOrWhiteSpace(n.Name) && string.IsNullOrWhiteSpace(n.MacAddress))
+            if (IsSystemBluetoothInfrastructureNode(n.Name, n.NodeId))
                 continue;
 
             string normMac = NormalizeMacAddress(n.MacAddress);
-            string? normContainer = !string.IsNullOrWhiteSpace(n.ContainerId) &&
-                                    !n.ContainerId.Equals("{00000000-0000-0000-0000-000000000000}", StringComparison.OrdinalIgnoreCase)
-                ? n.ContainerId.Trim().ToLowerInvariant()
-                : null;
+            string? normCid = NormalizePeripheralContainerId(n.ContainerId);
 
-            string key = !string.IsNullOrEmpty(normMac)
-                ? $"mac:{normMac}"
-                : (!string.IsNullOrEmpty(normContainer) ? $"cid:{normContainer}" : $"id:{n.NodeId}");
+            if (string.IsNullOrWhiteSpace(n.Name) && string.IsNullOrEmpty(normMac) && string.IsNullOrEmpty(normCid))
+                continue;
 
-            // If we already have a group with matching ContainerId under a MAC key (or vice versa), merge them!
-            if (!groups.ContainsKey(key) && !string.IsNullOrEmpty(normContainer))
+            // Auxiliary HID/service nodes without a valid non-local ContainerId or MAC cannot be attributed safely
+            if (n.IsAuxiliaryChild && string.IsNullOrEmpty(normMac) && string.IsNullOrEmpty(normCid))
+                continue;
+
+            List<RawBluetoothNode>? byMac = !string.IsNullOrEmpty(normMac) && macToBucket.TryGetValue(normMac, out var mb) ? mb : null;
+            List<RawBluetoothNode>? byCid = !string.IsNullOrEmpty(normCid) && cidToBucket.TryGetValue(normCid, out var cb) ? cb : null;
+
+            List<RawBluetoothNode> target;
+            if (byMac is not null && byCid is not null)
             {
-                string? existingByContainer = groups
-                    .FirstOrDefault(kv => kv.Value.Any(x =>
-                        !string.IsNullOrWhiteSpace(x.ContainerId) &&
-                        x.ContainerId.Equals(n.ContainerId, StringComparison.OrdinalIgnoreCase)))
-                    .Key;
-                if (!string.IsNullOrEmpty(existingByContainer))
-                    key = existingByContainer;
+                target = byMac;
+                if (!ReferenceEquals(byMac, byCid))
+                {
+                    target.AddRange(byCid);
+                    buckets.Remove(byCid);
+                    foreach (var kv in macToBucket.Where(kv => ReferenceEquals(kv.Value, byCid)).Select(kv => kv.Key).ToList())
+                        macToBucket[kv] = target;
+                    foreach (var kv in cidToBucket.Where(kv => ReferenceEquals(kv.Value, byCid)).Select(kv => kv.Key).ToList())
+                        cidToBucket[kv] = target;
+                }
+            }
+            else if (byMac is not null)
+            {
+                target = byMac;
+            }
+            else if (byCid is not null)
+            {
+                target = byCid;
+            }
+            else
+            {
+                target = new List<RawBluetoothNode>();
+                buckets.Add(target);
             }
 
-            if (!groups.TryGetValue(key, out var list))
-            {
-                list = new List<RawBluetoothNode>();
-                groups[key] = list;
-            }
-            list.Add(n);
+            target.Add(n);
+            if (!string.IsNullOrEmpty(normMac)) macToBucket[normMac] = target;
+            if (!string.IsNullOrEmpty(normCid)) cidToBucket[normCid] = target;
         }
 
-        var results = new List<BluetoothDeviceSnapshot>(groups.Count);
-        foreach (var (key, list) in groups)
+        var results = new List<BluetoothDeviceSnapshot>(buckets.Count);
+        foreach (var list in buckets)
         {
             string bestName = PickCleanDeviceName(list);
             if (string.IsNullOrWhiteSpace(bestName)) continue;
+
+            string mac = list.Select(x => NormalizeMacAddress(x.MacAddress)).FirstOrDefault(m => !string.IsNullOrEmpty(m)) ?? "";
+            string? firstCid = list.Select(x => NormalizePeripheralContainerId(x.ContainerId)).FirstOrDefault(c => !string.IsNullOrEmpty(c));
+            string stableId = !string.IsNullOrEmpty(mac)
+                ? $"mac:{mac}"
+                : (!string.IsNullOrEmpty(firstCid) ? $"cid:{firstCid}" : $"id:{list[0].NodeId}");
 
             bool hasBle = list.Any(x => x.IsBle);
             bool hasClassic = list.Any(x => x.IsClassic);
@@ -322,11 +430,10 @@ public static partial class BluetoothDeviceClassifier
                 _ => BluetoothTransportKind.Unknown
             };
 
-            string mac = list.Select(x => NormalizeMacAddress(x.MacAddress)).FirstOrDefault(m => !string.IsNullOrEmpty(m)) ?? "";
             string manufacturer = list.Select(x => CleanOptionalValue(x.Manufacturer)).FirstOrDefault(s => !string.IsNullOrEmpty(s)) ?? "";
             string model = list.Select(x => CleanOptionalValue(x.ModelName)).FirstOrDefault(s => !string.IsNullOrEmpty(s)) ?? "";
             bool connected = list.Any(x => x.IsConnected);
-            bool paired = list.Any(x => x.IsPaired);
+            bool paired = list.Any(x => x.IsPaired) || connected;
             uint? cod = list.Select(x => x.ClassOfDevice).FirstOrDefault(c => c.HasValue && c.Value != 0);
             ushort? appearance = list.Select(x => x.BleAppearance).FirstOrDefault(a => a.HasValue && a.Value != 0);
             int? signal = list.Select(x => x.SignalDbm).FirstOrDefault(s => s.HasValue && s.Value != 0);
@@ -335,6 +442,12 @@ public static partial class BluetoothDeviceClassifier
 
             var allCats = list.SelectMany(x => x.ContainerCategories).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var allHints = list.SelectMany(x => x.ServiceHints).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var sources = list
+                .Select(x => x.SourceChannel)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             var category = Classify(bestName, allCats, cod, appearance, allHints);
 
@@ -354,17 +467,24 @@ public static partial class BluetoothDeviceClassifier
                 }
             }
 
-            int? mainBattery = batteryNodes.Count > 0 ? batteryNodes[0].BatteryPercent : null;
-            bool isCharging = list.Any(x => x.IsCharging == true);
+            int? rawBattery = batteryNodes.Count > 0 ? batteryNodes[0].BatteryPercent : null;
+            int? liveBattery = connected ? rawBattery : null;
+            bool isCharging = connected && list.Any(x => x.IsCharging == true);
+            var liveCells = connected ? cells : new List<BluetoothBatteryCell>();
+            string batSource = liveBattery.HasValue ? "PnP" : "";
 
-            var friendlyCaps = BuildFriendlyCapabilities(category, allHints, mainBattery.HasValue);
+            var friendlyCaps = BuildFriendlyCapabilities(category, allHints, rawBattery.HasValue);
 
-            string? bleId = list.FirstOrDefault(x => x.IsBle && x.NodeId.StartsWith("BluetoothLE#", StringComparison.OrdinalIgnoreCase))?.NodeId;
-            string? classicId = list.FirstOrDefault(x => x.IsClassic && x.NodeId.StartsWith("Bluetooth#", StringComparison.OrdinalIgnoreCase))?.NodeId;
+            string? bleId = list
+                .SelectMany(x => new[] { x.AepDeviceId, x.NodeId })
+                .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id) && id!.StartsWith("BluetoothLE#", StringComparison.OrdinalIgnoreCase));
+            string? classicId = list
+                .SelectMany(x => new[] { x.AepDeviceId, x.NodeId })
+                .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id) && id!.StartsWith("Bluetooth#", StringComparison.OrdinalIgnoreCase));
 
             results.Add(new BluetoothDeviceSnapshot
             {
-                Id = key,
+                Id = stableId,
                 Name = bestName,
                 Category = category,
                 CategoryLabel = GetCategoryLabel(category),
@@ -377,14 +497,18 @@ public static partial class BluetoothDeviceClassifier
                 Transport = transport,
                 TransportLabel = GetTransportLabel(transport),
                 IsConnected = connected,
+                ConnectionState = connected ? WirelessConnectionState.Connected : WirelessConnectionState.Offline,
                 IsPaired = paired,
-                BatteryPercent = mainBattery,
-                IsCharging = connected && isCharging,
+                BatteryPercent = liveBattery,
+                LastKnownBatteryPercent = rawBattery,
+                IsCharging = isCharging,
+                BatterySource = batSource,
+                DiscoverySources = sources,
                 SignalStrengthDbm = connected ? signal : null,
                 SignalLabel = connected ? FormatSignalLabel(signal) : "",
                 LastConnectedLocal = lastConn,
                 FriendlyCapabilities = friendlyCaps,
-                BatteryCells = cells
+                BatteryCells = liveCells
             });
         }
 
@@ -397,24 +521,49 @@ public static partial class BluetoothDeviceClassifier
 
     private static string PickCleanDeviceName(List<RawBluetoothNode> list)
     {
-        // Prefer primary AEP node name without Windows profile suffixes like "Hands-Free AG Audio" or "Avrcp Transport"
-        static bool IsProfileNoise(string s) =>
+        static bool IsProfileOrGenericNoise(string s) =>
             s.Contains("Hands-Free", StringComparison.OrdinalIgnoreCase) ||
             s.Contains("Avrcp", StringComparison.OrdinalIgnoreCase) ||
             s.Contains("Bluetooth LE Device", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("Bluetooth LE Generic", StringComparison.OrdinalIgnoreCase) ||
             s.Contains("Generic Attribute", StringComparison.OrdinalIgnoreCase) ||
-            s.Contains("Service", StringComparison.OrdinalIgnoreCase) && s.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase);
+            s.Contains("Generic Access", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("Device Information Service", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("Battery Service", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("HID-compliant", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("符合 HID 标准", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("HID Keyboard Device", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("HID 键盘设备", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("Bluetooth Low Energy GATT", StringComparison.OrdinalIgnoreCase) ||
+            (s.Contains("Service", StringComparison.OrdinalIgnoreCase) && s.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase));
 
-        string? clean = list
+        // 1. Strongly prefer clean names from primary (non-auxiliary) nodes
+        string? primaryClean = list
+            .Where(x => !x.IsAuxiliaryChild)
             .Select(x => x.Name?.Trim() ?? "")
-            .Where(s => !string.IsNullOrWhiteSpace(s) && !IsProfileNoise(s))
+            .Where(s => !string.IsNullOrWhiteSpace(s) && !IsProfileOrGenericNoise(s))
+            .OrderBy(s => s.StartsWith("LE-", StringComparison.OrdinalIgnoreCase) || s.StartsWith("LE_", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            .ThenBy(s => s.Length)
+            .FirstOrDefault();
+
+        if (!string.IsNullOrWhiteSpace(primaryClean))
+            return primaryClean;
+
+        // 2. Clean name from any node
+        string? anyClean = list
+            .Select(x => x.Name?.Trim() ?? "")
+            .Where(s => !string.IsNullOrWhiteSpace(s) && !IsProfileOrGenericNoise(s))
             .OrderBy(s => s.Length)
             .FirstOrDefault();
 
-        if (!string.IsNullOrWhiteSpace(clean))
-            return clean;
+        if (!string.IsNullOrWhiteSpace(anyClean))
+            return anyClean;
 
-        string fallback = list.Select(x => x.Name?.Trim() ?? "").FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? "";
+        // 3. Fallback: strip profile suffixes from primary node first, then any node
+        string fallback = list
+            .OrderBy(x => x.IsAuxiliaryChild ? 1 : 0)
+            .Select(x => x.Name?.Trim() ?? "")
+            .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? "";
         return ProfileSuffixRegex().Replace(fallback, "").Trim();
     }
 
@@ -423,7 +572,9 @@ public static partial class BluetoothDeviceClassifier
         if (string.IsNullOrWhiteSpace(raw)) return "";
         string s = raw.Trim();
         if (s.Equals("Microsoft", StringComparison.OrdinalIgnoreCase)) return "Microsoft";
-        if (s.Equals("Generic", StringComparison.OrdinalIgnoreCase) || s.Equals("(Standard system devices)", StringComparison.OrdinalIgnoreCase))
+        if (s.Equals("Generic", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("(Standard system devices)", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("(标准系统设备)", StringComparison.OrdinalIgnoreCase))
             return "";
         return s;
     }
@@ -446,7 +597,7 @@ public static partial class BluetoothDeviceClassifier
             Add("媒体控制");
         if (category == BluetoothDeviceCategory.Gamepad)
             Add("游戏输入");
-        else if (category is BluetoothDeviceCategory.Mouse or BluetoothDeviceCategory.Keyboard || all.Contains("hid") || all.Contains("hogp"))
+        else if (category is BluetoothDeviceCategory.Mouse or BluetoothDeviceCategory.Keyboard || all.Contains("hid") || all.Contains("hogp") || all.Contains("00001812") || all.Contains("00001124"))
             Add("键鼠输入");
         if (hasBattery || all.Contains("battery") || all.Contains("180f"))
             Add("电量显示");
@@ -459,15 +610,28 @@ public static partial class BluetoothDeviceClassifier
     [GeneratedRegex(@"[^0-9A-Fa-f]")]
     private static partial Regex NonHexRegex();
 
+    [GeneratedRegex(@"DEV_([0-9A-Fa-f]{12})", RegexOptions.IgnoreCase)]
+    private static partial Regex DevMacRegex();
+
+    [GeneratedRegex(@"&([0-9A-Fa-f]{12})_", RegexOptions.IgnoreCase)]
+    private static partial Regex AmpUnderscoreMacRegex();
+
+    [GeneratedRegex(@"_([0-9A-Fa-f]{12})(?:\\|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex TrailingUnderscoreMacRegex();
+
     [GeneratedRegex(@"\s*(Hands-Free.*|Stereo|Avrcp.*|AG Audio)$", RegexOptions.IgnoreCase)]
     private static partial Regex ProfileSuffixRegex();
 }
 
 /// <summary>
-/// Session-1 Non-Blocking Two-Stage Bluetooth Device Observer (ADR-0007):
-/// - Stage 1: Fast PnP + AEP metadata snapshot (hard timeout 2.5s, zero radio wakeups).
-/// - Stage 2: Concurrency-capped (max 2) async BLE GATT battery/power-state/DIS enrichment
-///            ONLY for currently connected BLE devices (hard timeout 1.8s per device).
+/// Session-1 Non-Blocking Multi-Channel Bluetooth Device Observer (ADR-0007 / ADR-0010):
+/// - Stage 1: Independent-timeout parallel collection across:
+///     1. Win32 Native CfgMgr32 PnP (BTHENUM / BTHLE / BTHLEDevice / Bluetooth HID children)
+///     2. Win32 BluetoothAPIs.dll (Classic paired/connected records + active radio handles)
+///     3. WinRT AEP (Classic &amp; BLE Association Endpoints)
+///   plus 4-tier adapter power-state resolution and privacy-sanitized diagnostics.
+/// - Stage 2: Concurrency-capped (max 2) async BLE GATT enrichment ONLY for connected BLE devices
+///   (hard timeout 1.8s per device, Cached -> Uncached fallback, preserving PnP battery on HID AccessDenied).
 /// </summary>
 public sealed class BluetoothDeviceService
 {
@@ -475,8 +639,9 @@ public sealed class BluetoothDeviceService
     private const string PropBtAddress = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1";
     private const string PropBtLastConnected = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 5";
     private const string PropBtCod = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 10";
-    private const string PropDevIsConnected = "{83DA6326-97A6-4088-9453-A1923F573B29} 15";
-    private const string PropContainerCategory = "{78C34FC8-104A-4ACA-9EA4-524D52996E57} 90";
+
+    private const string BleHidServiceGuid = "{00001812-0000-1000-8000-00805f9b34fb}";
+    private const string ClassicHidServiceGuid = "{00001124-0000-1000-8000-00805f9b34fb}";
 
     private static readonly Guid DisServiceUuid = GattServiceUuids.DeviceInformation; // 0x180A
     private static readonly Guid BatteryServiceUuid = GattServiceUuids.Battery;       // 0x180F
@@ -503,64 +668,209 @@ public sealed class BluetoothDeviceService
         "System.Devices.ModelNumber",
         "System.Devices.BatteryPlusCharging",
         "System.Devices.BatteryPlusChargingText",
+        "System.DeviceInterface.Bluetooth.DeviceAddress",
         PropBatteryLevel,
         PropBtAddress,
         PropBtLastConnected,
         PropBtCod
     };
 
-    private static readonly string[] PnpProps =
+    private static long _lastErrorLogTick;
+    private readonly UsbWirelessReceiverService _usbService = new();
+
+    public Task<BluetoothSnapshot> CaptureFastSnapshotAsync(CancellationToken ct = default) =>
+        CaptureFastSnapshotAsync(usbOverrides: null, ct);
+
+    public async Task<BluetoothSnapshot> CaptureFastSnapshotAsync(
+        WirelessUsbOverrideSettings? usbOverrides,
+        CancellationToken ct = default)
     {
-        "System.Devices.ContainerId",
-        "System.Devices.DeviceInstanceId",
-        "System.Devices.Manufacturer",
-        "System.Devices.ModelName",
-        "System.Devices.BatteryPlusCharging",
-        "System.Devices.BatteryPlusChargingText",
-        PropBatteryLevel,
-        PropBtAddress,
-        PropBtLastConnected,
-        PropBtCod,
-        PropDevIsConnected,
-        PropContainerCategory
-    };
-
-    public async Task<BluetoothSnapshot> CaptureFastSnapshotAsync(CancellationToken ct = default)
-    {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(2500);
-        var token = timeoutCts.Token;
-
-        var (hasAdapter, btOn, adapterName) = await ProbeAdapterStateAsync(token).ConfigureAwait(false);
-        var rawNodes = new List<RawBluetoothNode>();
-
-        // Always query Windows AEP/PnP paired records so users can still see paired devices even if radio is off
-        var classicTask = QueryAepNodesAsync(BluetoothDevice.GetDeviceSelectorFromPairingState(true), isBle: false, token);
-        var bleTask = QueryAepNodesAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true), isBle: true, token);
-        var pnpTask = QueryPnpBluetoothNodesAsync(token);
+        // All channels run in parallel with independent bounded timeouts so one slow WinRT call never starves fast Win32 channels.
+        var adapterTask = ProbeAdapterStateAsync(ct);
+        var pnpTask = Task.Run(() => QueryCfgMgrPnpBluetoothNodes(ct), ct);
+        var win32ClassicTask = Task.Run(() => QueryWin32ClassicBluetoothNodes(ct), ct);
+        var usbL1Task = Task.Run(() => _usbService.CaptureFastL1Snapshot(usbOverrides, ct), ct);
+        var aepClassicTask = QueryAepNodesWithIndependentTimeoutAsync(
+            "WinRT-Classic-AEP",
+            BluetoothDevice.GetDeviceSelectorFromPairingState(true),
+            isBle: false,
+            timeoutMs: 2500,
+            ct);
+        var aepBleTask = QueryAepNodesWithIndependentTimeoutAsync(
+            "WinRT-BLE-AEP",
+            BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
+            isBle: true,
+            timeoutMs: 2500,
+            ct);
 
         try
         {
-            await Task.WhenAll(classicTask, bleTask, pnpTask).ConfigureAwait(false);
+            await Task.WhenAll(adapterTask, pnpTask, win32ClassicTask, usbL1Task, aepClassicTask, aepBleTask).ConfigureAwait(false);
         }
         catch { }
 
-        if (classicTask.Status == TaskStatus.RanToCompletion) rawNodes.AddRange(classicTask.Result);
-        if (bleTask.Status == TaskStatus.RanToCompletion) rawNodes.AddRange(bleTask.Result);
-        if (pnpTask.Status == TaskStatus.RanToCompletion) rawNodes.AddRange(pnpTask.Result);
+        var (hasAdapter, btOn, adapterName, adapterSource) = adapterTask.Status == TaskStatus.RanToCompletion
+            ? adapterTask.Result
+            : (false, false, "", "ProbeTimeout");
 
-        var merged = BluetoothDeviceClassifier.MergeRawNodes(rawNodes);
-        if (!hasAdapter && merged.Count > 0)
+        var rawNodes = new List<RawBluetoothNode>();
+        var channelDiags = new List<BluetoothChannelDiagnostic>(5);
+
+        void CollectChannel(Task<(List<RawBluetoothNode> Nodes, BluetoothChannelDiagnostic Diag)> task, string fallbackName)
+        {
+            if (task.Status == TaskStatus.RanToCompletion)
+            {
+                rawNodes.AddRange(task.Result.Nodes);
+                channelDiags.Add(task.Result.Diag);
+            }
+            else
+            {
+                string err = task.Exception?.GetBaseException().Message ?? task.Status.ToString();
+                channelDiags.Add(new BluetoothChannelDiagnostic(fallbackName, false, 0, 0, err));
+            }
+        }
+
+        CollectChannel(pnpTask, "Win32-CfgMgr32-PnP");
+        CollectChannel(win32ClassicTask, "Win32-BluetoothAPIs");
+        CollectChannel(aepClassicTask, "WinRT-Classic-AEP");
+        CollectChannel(aepBleTask, "WinRT-BLE-AEP");
+
+        var mergedBt = BluetoothDeviceClassifier.MergeRawNodes(rawNodes);
+
+        // Reconcile Bluetooth adapter state using Bluetooth peripherals ONLY (never USB wireless receivers!)
+        if (mergedBt.Any(d => d.IsConnected))
+        {
             hasAdapter = true;
+            if (!btOn)
+            {
+                btOn = true;
+                adapterSource = string.IsNullOrEmpty(adapterSource)
+                    ? "ConnectedDeviceInference"
+                    : $"{adapterSource}+ConnectedDeviceInference";
+            }
+        }
+        else if (!hasAdapter && mergedBt.Count > 0)
+        {
+            hasAdapter = true;
+            if (string.IsNullOrEmpty(adapterSource))
+                adapterSource = "PairedRecordInference";
+        }
+
+        var usbDevices = new List<BluetoothDeviceSnapshot>();
+        var usbCandidates = new List<ExternalUsbDeviceCandidate>();
+        int usbReceiverCount = 0;
+        if (usbL1Task.Status == TaskStatus.RanToCompletion)
+        {
+            usbDevices = usbL1Task.Result.Devices;
+            usbCandidates = usbL1Task.Result.ExternalCandidates;
+            usbReceiverCount = usbL1Task.Result.PhysicalReceiverCount;
+            channelDiags.Add(usbL1Task.Result.Diagnostic);
+        }
+        else
+        {
+            string err = usbL1Task.Exception?.GetBaseException().Message ?? usbL1Task.Status.ToString();
+            channelDiags.Add(new BluetoothChannelDiagnostic("Win32-USB-Wireless-L1", false, 0, 0, err));
+        }
+
+        // Cross-bus non-merging (ADR-0011 Q8): keep Bluetooth and USB wireless receiver entries distinct
+        var combined = SortUnifiedDevices(mergedBt.Concat(usbDevices));
+
+        string resolvedAdapterName = string.IsNullOrWhiteSpace(adapterName)
+            ? (hasAdapter ? "本机蓝牙适配器" : "未检测到蓝牙模块")
+            : adapterName;
+
+        var diagSummary = BuildSanitizedDiagnostics(
+            hasAdapter,
+            btOn,
+            resolvedAdapterName,
+            adapterSource,
+            usbReceiverCount,
+            combined,
+            channelDiags);
 
         return new BluetoothSnapshot
         {
             HasBluetoothAdapter = hasAdapter,
             IsBluetoothEnabled = btOn,
-            AdapterName = string.IsNullOrWhiteSpace(adapterName) ? (hasAdapter ? "本机蓝牙适配器" : "未检测到蓝牙模块") : adapterName,
+            AdapterName = resolvedAdapterName,
+            UsbReceiverCount = usbReceiverCount,
             UpdatedAtLocal = DateTime.Now,
-            Devices = merged
+            Devices = combined,
+            ExternalUsbCandidates = usbCandidates,
+            Diagnostics = diagSummary
         };
+    }
+
+    public static List<BluetoothDeviceSnapshot> SortUnifiedDevices(IEnumerable<BluetoothDeviceSnapshot> devices) =>
+        devices
+            .OrderByDescending(d => d.EffectiveConnectionState == WirelessConnectionState.Connected)
+            .ThenByDescending(d => d.EffectiveConnectionState == WirelessConnectionState.ReceiverPresent)
+            .ThenByDescending(d => d.BatteryPercent.HasValue)
+            .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// Preserves prior Stage 2 USB L2 enriched entries (including expanded multi-slot :slotN devices and
+    /// live battery/online states) during Stage 1 lightweight refreshes, ONLY for physical USB receivers
+    /// that are still present in <paramref name="freshDevices"/>. Unplugged or newly ignored receivers
+    /// are dropped immediately, and receivers that only expose L1 standard battery take the fresh L1 value.
+    /// </summary>
+    public static List<BluetoothDeviceSnapshot> MergeWithPriorUsbEnrichment(
+        IReadOnlyList<BluetoothDeviceSnapshot> freshDevices,
+        IReadOnlyList<BluetoothDeviceSnapshot> previousDevices)
+    {
+        if (previousDevices.Count == 0)
+            return SortUnifiedDevices(freshDevices);
+
+        var prevUsb = previousDevices.Where(d => d.IsUsbWireless).ToList();
+        if (prevUsb.Count == 0)
+            return SortUnifiedDevices(freshDevices);
+
+        var merged = new List<BluetoothDeviceSnapshot>(freshDevices.Count);
+        foreach (var fresh in freshDevices)
+        {
+            if (!fresh.IsUsbWireless)
+            {
+                merged.Add(fresh);
+                continue;
+            }
+
+            string slotPrefix = fresh.Id + ":slot";
+            var priorForReceiver = prevUsb.Where(p =>
+                p.Id.Equals(fresh.Id, StringComparison.OrdinalIgnoreCase) ||
+                p.Id.StartsWith(slotPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            bool hasStage2Enrichment = priorForReceiver.Any(p =>
+                p.Id.StartsWith(slotPrefix, StringComparison.OrdinalIgnoreCase) ||
+                p.EffectiveConnectionState != WirelessConnectionState.ReceiverPresent ||
+                (!string.IsNullOrEmpty(p.BatterySource) &&
+                 !p.BatterySource.Equals("USB-PnP", StringComparison.OrdinalIgnoreCase) &&
+                 !p.BatterySource.Equals("HID-PowerPage", StringComparison.OrdinalIgnoreCase)));
+
+            if (hasStage2Enrichment)
+                merged.AddRange(priorForReceiver);
+            else
+                merged.Add(fresh);
+        }
+
+        return SortUnifiedDevices(merged);
+    }
+
+    /// <summary>
+    /// Stage 2 (USB L2): Runs allowlisted vendor protocol probes on detected USB wireless receivers.
+    /// Independent of Bluetooth radio power state; may expand 1 multi-slot receiver into N peripherals.
+    /// </summary>
+    public async Task<List<BluetoothDeviceSnapshot>> EnrichUsbWirelessDevicesAsync(
+        IReadOnlyList<BluetoothDeviceSnapshot> allDevices,
+        CancellationToken ct = default)
+    {
+        var usbOnly = allDevices.Where(d => d.IsUsbWireless).ToList();
+        if (usbOnly.Count == 0)
+            return allDevices.ToList();
+
+        var enrichedUsb = await _usbService.EnrichUsbWirelessDevicesAsync(usbOnly, ct).ConfigureAwait(false);
+        var btOnly = allDevices.Where(d => !d.IsUsbWireless);
+        return SortUnifiedDevices(btOnly.Concat(enrichedUsb));
     }
 
     /// <summary>
@@ -573,7 +883,7 @@ public sealed class BluetoothDeviceService
         CancellationToken ct = default)
     {
         var targets = devices
-            .Where(d => d.IsConnected && (!string.IsNullOrEmpty(d.BleDeviceId) || d.RawBluetoothAddress != 0 && d.Transport != BluetoothTransportKind.Classic))
+            .Where(d => !d.IsUsbWireless && d.IsConnected && (!string.IsNullOrEmpty(d.BleDeviceId) || (d.RawBluetoothAddress != 0 && d.Transport != BluetoothTransportKind.Classic)))
             .ToList();
 
         if (targets.Count == 0) return;
@@ -593,7 +903,10 @@ public sealed class BluetoothDeviceService
                 if (enriched is not null && !ct.IsCancellationRequested)
                     onDeviceEnriched(enriched);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LogBluetoothWarning($"BLE-GATT enrich failed ({dev.Category}): {ex.GetType().Name}: {ex.Message}");
+            }
             finally
             {
                 gate.Release();
@@ -607,38 +920,74 @@ public sealed class BluetoothDeviceService
     {
         try
         {
+            var access = await Radio.RequestAccessAsync().AsTask().ConfigureAwait(false);
+            if (access != RadioAccessStatus.Allowed)
+            {
+                LogBluetoothWarning($"SetBluetoothRadioEnabledAsync({enable}) denied by OS RadioAccessStatus={access}");
+                return false;
+            }
+
             var radios = await Radio.GetRadiosAsync().AsTask().ConfigureAwait(false);
-            var bt = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
-            if (bt is null) return false;
-            var res = await bt.SetStateAsync(enable ? RadioState.On : RadioState.Off).AsTask().ConfigureAwait(false);
-            return res == RadioAccessStatus.Allowed;
+            var btRadios = radios.Where(r => r.Kind == RadioKind.Bluetooth).ToList();
+            if (btRadios.Count == 0)
+            {
+                try
+                {
+                    var adapter = await BluetoothAdapter.GetDefaultAsync().AsTask().ConfigureAwait(false);
+                    var r = adapter is not null ? await adapter.GetRadioAsync().AsTask().ConfigureAwait(false) : null;
+                    if (r is not null) btRadios.Add(r);
+                }
+                catch { }
+            }
+            if (btRadios.Count == 0) return false;
+
+            bool anyOk = false;
+            foreach (var bt in btRadios)
+            {
+                var res = await bt.SetStateAsync(enable ? RadioState.On : RadioState.Off).AsTask().ConfigureAwait(false);
+                if (res == RadioAccessStatus.Allowed) anyOk = true;
+            }
+            return anyOk;
         }
-        catch
+        catch (Exception ex)
         {
+            LogBluetoothWarning($"SetBluetoothRadioEnabledAsync({enable}) failed: {ex.GetType().Name}: {ex.Message}");
             return false;
         }
     }
 
-    private static async Task<(bool HasAdapter, bool IsOn, string AdapterName)> ProbeAdapterStateAsync(CancellationToken ct)
+    private static async Task<(bool HasAdapter, bool IsOn, string AdapterName, string Source)> ProbeAdapterStateAsync(CancellationToken outerCt)
     {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+        cts.CancelAfter(2000);
+        var ct = cts.Token;
+
         bool hasAdapter = false;
         bool isOn = false;
         string name = "";
+        string source = "None";
 
+        // 1. WinRT Radio API (prefer any Bluetooth radio currently On when multiple adapters exist)
         try
         {
             var radios = await Radio.GetRadiosAsync().AsTask(ct).ConfigureAwait(false);
-            var btRadio = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
-            if (btRadio is not null)
+            var btRadios = radios.Where(r => r.Kind == RadioKind.Bluetooth).ToList();
+            if (btRadios.Count > 0)
             {
+                var best = btRadios.FirstOrDefault(r => r.State == RadioState.On) ?? btRadios[0];
                 hasAdapter = true;
-                isOn = btRadio.State == RadioState.On;
-                name = CleanAdapterName(btRadio.Name);
+                isOn = best.State == RadioState.On;
+                name = CleanAdapterName(best.Name);
+                source = $"WinRT-Radio({best.State})";
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LogBluetoothWarning($"ProbeAdapter WinRT Radio failed: {ex.GetType().Name}: {ex.Message}");
+        }
 
-        if (!hasAdapter)
+        // 2. WinRT BluetoothAdapter.GetDefaultAsync (covers cases where Radio.GetRadiosAsync returned empty or off)
+        if (!isOn)
         {
             try
             {
@@ -646,36 +995,82 @@ public sealed class BluetoothDeviceService
                 if (adapter is not null)
                 {
                     hasAdapter = true;
-                    var r = await adapter.GetRadioAsync().AsTask(ct).ConfigureAwait(false);
+                    Radio? r = null;
+                    try { r = await adapter.GetRadioAsync().AsTask(ct).ConfigureAwait(false); } catch { }
                     if (r is not null)
                     {
-                        isOn = r.State == RadioState.On;
+                        if (r.State == RadioState.On)
+                        {
+                            isOn = true;
+                            source = "WinRT-BluetoothAdapter(On)";
+                        }
+                        else if (source == "None")
+                        {
+                            source = $"WinRT-BluetoothAdapter({r.State})";
+                        }
                         if (string.IsNullOrWhiteSpace(name))
                             name = CleanAdapterName(r.Name);
                     }
+                    else if (adapter.BluetoothAddress != 0)
+                    {
+                        isOn = true;
+                        source = "WinRT-BluetoothAdapter(AddressActive)";
+                    }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LogBluetoothWarning($"ProbeAdapter BluetoothAdapter.GetDefaultAsync failed: {ex.GetType().Name}: {ex.Message}");
+            }
         }
 
-        // Also inspect Bluetooth PnP class nodes so an installed-but-disabled adapter is still recognized cleanly
+        // 3. Win32 BluetoothAPIs.dll BluetoothFindFirstRadio (bypasses WinRT privacy/elevation quirks; succeeds ONLY for active enabled radios!)
+        if (!isOn || string.IsNullOrWhiteSpace(name))
+        {
+            try
+            {
+                var (win32Found, win32Name) = Win32BluetoothNative.ProbeActiveRadio();
+                if (win32Found)
+                {
+                    hasAdapter = true;
+                    isOn = true;
+                    if (source == "None" || !source.Contains("On", StringComparison.OrdinalIgnoreCase))
+                        source = "Win32-BluetoothFindFirstRadio";
+                    if (string.IsNullOrWhiteSpace(name) || name.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase))
+                        name = CleanAdapterName(win32Name);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogBluetoothWarning($"ProbeAdapter Win32 BluetoothFindFirstRadio failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        // 4. PnP Bluetooth class adapter discovery for friendly hardware name (e.g. Intel Wireless Bluetooth)
         if (!hasAdapter || string.IsNullOrWhiteSpace(name) || name.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
                 const string aqs = "System.Devices.ClassGuid:=\"{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}\"";
-                var infos = await DeviceInformation.FindAllAsync(aqs, new[] { "System.Devices.DeviceInstanceId" }, DeviceInformationKind.Device)
+                var infos = await DeviceInformation.FindAllAsync(aqs, new[] { "System.Devices.DeviceInstanceId", "System.Devices.Present" }, DeviceInformationKind.Device)
                     .AsTask(ct).ConfigureAwait(false);
-                var radioDev = infos.FirstOrDefault(i =>
+
+                var candidates = infos.Where(i =>
                     !string.IsNullOrWhiteSpace(i.Name) &&
                     !i.Name.Contains("Enumerator", StringComparison.OrdinalIgnoreCase) &&
                     !i.Name.Contains("枚举器", StringComparison.OrdinalIgnoreCase) &&
                     !i.Name.Contains("RFCOMM", StringComparison.OrdinalIgnoreCase) &&
                     !i.Name.Contains("协议", StringComparison.OrdinalIgnoreCase) &&
-                    (i.Name.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase) || i.Name.Contains("蓝牙", StringComparison.OrdinalIgnoreCase)));
+                    (i.Name.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase) || i.Name.Contains("蓝牙", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                var radioDev = candidates.FirstOrDefault(i => GetBoolProp(i.Properties, "System.Devices.Present") == true)
+                    ?? candidates.FirstOrDefault();
+
                 if (radioDev is not null)
                 {
                     hasAdapter = true;
+                    if (source == "None") source = "PnP-BluetoothClass";
                     if (string.IsNullOrWhiteSpace(name) || name.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase))
                         name = CleanAdapterName(radioDev.Name);
                 }
@@ -683,7 +1078,7 @@ public sealed class BluetoothDeviceService
             catch { }
         }
 
-        return (hasAdapter, isOn, name);
+        return (hasAdapter, isOn, name, source);
     }
 
     private static string CleanAdapterName(string? raw)
@@ -696,9 +1091,19 @@ public sealed class BluetoothDeviceService
             .Trim();
     }
 
-    private static async Task<List<RawBluetoothNode>> QueryAepNodesAsync(string selector, bool isBle, CancellationToken ct)
+    private static async Task<(List<RawBluetoothNode> Nodes, BluetoothChannelDiagnostic Diag)> QueryAepNodesWithIndependentTimeoutAsync(
+        string channelName,
+        string selector,
+        bool isBle,
+        int timeoutMs,
+        CancellationToken outerCt)
     {
+        var sw = Stopwatch.StartNew();
         var nodes = new List<RawBluetoothNode>();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+        cts.CancelAfter(timeoutMs);
+        var ct = cts.Token;
+
         try
         {
             var found = await DeviceInformation.FindAllAsync(selector, AepProps, DeviceInformationKind.AssociationEndpoint)
@@ -707,12 +1112,16 @@ public sealed class BluetoothDeviceService
             {
                 if (ct.IsCancellationRequested) break;
                 var props = info.Properties;
-                string? addr = GetStringProp(props, "System.Devices.Aep.DeviceAddress") ?? GetStringProp(props, PropBtAddress);
+                string? addr = GetStringProp(props, "System.Devices.Aep.DeviceAddress")
+                    ?? GetStringProp(props, "System.DeviceInterface.Bluetooth.DeviceAddress")
+                    ?? GetStringProp(props, PropBtAddress);
                 bool isConn = GetBoolProp(props, "System.Devices.Aep.IsConnected") ?? false;
                 bool isPaired = GetBoolProp(props, "System.Devices.Aep.IsPaired") ?? true;
-                string? containerId = GetGuidStringProp(props, "System.Devices.Aep.ContainerId") ?? GetGuidStringProp(props, "System.Devices.ContainerId");
+                string? containerId = GetGuidStringProp(props, "System.Devices.Aep.ContainerId")
+                    ?? GetGuidStringProp(props, "System.Devices.ContainerId");
                 string? mfg = GetStringProp(props, "System.Devices.Manufacturer");
-                string? model = GetStringProp(props, "System.Devices.ModelName") ?? GetStringProp(props, "System.Devices.ModelNumber");
+                string? model = GetStringProp(props, "System.Devices.ModelName")
+                    ?? GetStringProp(props, "System.Devices.ModelNumber");
                 uint? cod = GetUInt32Prop(props, PropBtCod);
                 ushort? appearance = GetUInt16Prop(props, "System.Devices.Aep.Bluetooth.Le.Appearance");
                 int? rssi = GetInt32Prop(props, "System.Devices.Aep.SignalStrength");
@@ -740,76 +1149,229 @@ public sealed class BluetoothDeviceService
                     SignalDbm: rssi,
                     LastConnectedLocal: lastConn,
                     BatterySubLabel: null,
-                    ServiceHints: Array.Empty<string>()));
+                    ServiceHints: Array.Empty<string>(),
+                    SourceChannel: channelName,
+                    AepDeviceId: info.Id,
+                    IsAuxiliaryChild: false));
             }
+
+            return (nodes, new BluetoothChannelDiagnostic(channelName, true, sw.ElapsedMilliseconds, nodes.Count));
         }
-        catch { }
-        return nodes;
+        catch (OperationCanceledException)
+        {
+            string msg = outerCt.IsCancellationRequested ? "Cancelled" : $"Timeout({timeoutMs}ms)";
+            LogBluetoothWarning($"{channelName} {msg}");
+            return (nodes, new BluetoothChannelDiagnostic(channelName, false, sw.ElapsedMilliseconds, nodes.Count, msg));
+        }
+        catch (Exception ex)
+        {
+            string msg = $"{ex.GetType().Name}: {ex.Message}";
+            LogBluetoothWarning($"{channelName} failed: {msg}");
+            return (nodes, new BluetoothChannelDiagnostic(channelName, false, sw.ElapsedMilliseconds, nodes.Count, msg));
+        }
     }
 
-    private static async Task<List<RawBluetoothNode>> QueryPnpBluetoothNodesAsync(CancellationToken ct)
+    /// <summary>
+    /// Win32 CfgMgr32 native PnP Bluetooth enumerator (replaces broken WinRT AQS System.Devices.EnumeratorName).
+    /// Reads BTHENUM, BTHLE, BTHLEDevice, and Bluetooth HID children ({00001812} / {00001124}) directly
+    /// from the kernel PnP manager in &lt;10ms with full DEVPKEY battery, connection, and presence properties.
+    /// </summary>
+    private static (List<RawBluetoothNode> Nodes, BluetoothChannelDiagnostic Diag) QueryCfgMgrPnpBluetoothNodes(CancellationToken ct)
     {
+        const string channel = "Win32-CfgMgr32-PnP";
+        var sw = Stopwatch.StartNew();
         var nodes = new List<RawBluetoothNode>();
+
         try
         {
-            const string aqs = "System.Devices.EnumeratorName:=\"BTHENUM\" OR System.Devices.EnumeratorName:=\"BTHLE\" OR System.Devices.EnumeratorName:=\"BTHLEDevice\"";
-            var found = await DeviceInformation.FindAllAsync(aqs, PnpProps, DeviceInformationKind.Device)
-                .AsTask(ct).ConfigureAwait(false);
-
-            foreach (var info in found)
+            foreach (string enumerator in new[] { "BTHENUM", "BTHLE", "BTHLEDevice", "HID" })
             {
                 if (ct.IsCancellationRequested) break;
-                var props = info.Properties;
-                string? instId = GetStringProp(props, "System.Devices.DeviceInstanceId") ?? info.Id;
-                if (string.IsNullOrWhiteSpace(instId)) continue;
+                var instanceIds = CfgMgr32Native.GetDeviceInstanceIds(enumerator);
+                foreach (string instId in instanceIds)
+                {
+                    if (ct.IsCancellationRequested) break;
 
-                bool isBle = instId.StartsWith("BTHLE", StringComparison.OrdinalIgnoreCase);
-                bool isClassic = instId.StartsWith("BTHENUM", StringComparison.OrdinalIgnoreCase);
+                    bool isHidEnum = enumerator.Equals("HID", StringComparison.OrdinalIgnoreCase);
+                    bool isBleHid = isHidEnum && instId.Contains(BleHidServiceGuid, StringComparison.OrdinalIgnoreCase);
+                    bool isClassicHid = isHidEnum && instId.Contains(ClassicHidServiceGuid, StringComparison.OrdinalIgnoreCase);
+                    if (isHidEnum && !isBleHid && !isClassicHid)
+                        continue;
 
-                string? addr = GetStringProp(props, PropBtAddress) ?? ExtractMacFromInstanceId(instId);
-                string? containerId = GetGuidStringProp(props, "System.Devices.ContainerId");
-                if (string.IsNullOrWhiteSpace(addr) && string.IsNullOrWhiteSpace(containerId))
-                    continue;
+                    if (!CfgMgr32Native.TryLocateDevNode(instId, out uint devInst))
+                        continue;
 
-                bool isConn = GetBoolProp(props, PropDevIsConnected) ?? false;
-                string? mfg = GetStringProp(props, "System.Devices.Manufacturer");
-                string? model = GetStringProp(props, "System.Devices.ModelName");
-                uint? cod = GetUInt32Prop(props, PropBtCod);
-                int? bat = GetBatteryByteProp(props, PropBatteryLevel);
-                bool? charging = ParseChargingFromPnpProps(props);
-                DateTime? lastConn = GetDateTimeProp(props, PropBtLastConnected);
-                var cats = GetStringListProp(props, PropContainerCategory);
+                    string? containerId = CfgMgr32Native.ReadGuidProperty(devInst, CfgMgr32Native.DevPKeyContainerId);
+                    string? normCid = BluetoothDeviceClassifier.NormalizePeripheralContainerId(containerId);
 
-                var hints = new List<string>();
-                if (!string.IsNullOrWhiteSpace(info.Name)) hints.Add(info.Name);
-                if (!string.IsNullOrWhiteSpace(instId)) hints.Add(instId);
+                    string? addr = CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyBtAddress)
+                        ?? BluetoothDeviceClassifier.ExtractMacFromInstanceId(instId);
 
-                string? subLabel = DetectBatterySubLabel(info.Name);
+                    if (string.IsNullOrWhiteSpace(addr) && string.IsNullOrWhiteSpace(normCid))
+                        continue;
 
-                nodes.Add(new RawBluetoothNode(
-                    NodeId: instId,
-                    Name: info.Name,
-                    ContainerId: containerId,
-                    MacAddress: addr,
-                    IsBle: isBle,
-                    IsClassic: isClassic,
-                    IsConnected: isConn,
-                    IsPaired: true,
-                    Manufacturer: mfg,
-                    ModelName: model,
-                    ClassOfDevice: cod,
-                    BleAppearance: null,
-                    ContainerCategories: cats,
-                    BatteryPercent: bat,
-                    IsCharging: charging,
-                    SignalDbm: null,
-                    LastConnectedLocal: lastConn,
-                    BatterySubLabel: subLabel,
-                    ServiceHints: hints));
+                    string friendlyName = CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyFriendlyName)
+                        ?? CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyName)
+                        ?? CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyDeviceDesc)
+                        ?? "";
+                    string deviceDesc = CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyDeviceDesc) ?? "";
+
+                    if (BluetoothDeviceClassifier.IsSystemBluetoothInfrastructureNode(friendlyName, instId))
+                        continue;
+
+                    bool isBle = enumerator.Equals("BTHLE", StringComparison.OrdinalIgnoreCase)
+                        || enumerator.Equals("BTHLEDevice", StringComparison.OrdinalIgnoreCase)
+                        || isBleHid;
+                    bool isClassic = enumerator.Equals("BTHENUM", StringComparison.OrdinalIgnoreCase)
+                        || isClassicHid;
+
+                    bool isPrimaryDevNode =
+                        (enumerator.Equals("BTHLE", StringComparison.OrdinalIgnoreCase) && instId.StartsWith(@"BTHLE\DEV_", StringComparison.OrdinalIgnoreCase)) ||
+                        (enumerator.Equals("BTHENUM", StringComparison.OrdinalIgnoreCase) && instId.StartsWith(@"BTHENUM\DEV_", StringComparison.OrdinalIgnoreCase));
+                    bool isAuxiliary = !isPrimaryDevNode;
+
+                    bool? propConnected = CfgMgr32Native.ReadBoolProperty(devInst, CfgMgr32Native.DevPKeyIsConnected);
+                    bool? propPresent = CfgMgr32Native.ReadBoolProperty(devInst, CfgMgr32Native.DevPKeyIsPresent);
+                    bool startedHealthy = CfgMgr32Native.IsDevNodeStartedAndHealthy(devInst);
+
+                    // Connection truth across Bluetooth PnP & HID layers (ADR-0010):
+                    // - Any Bluetooth PnP node with DEVPKEY_Device_IsConnected == true is connected.
+                    // - For Bluetooth HID mouse/keyboard/gamepad interfaces (HID\{00001812}/{00001124} or BTHLEDevice\{00001812}),
+                    //   Windows keeps the DevNode present & DN_STARTED while linked (including shallow BLE sleep) and removes/stops it on disconnect.
+                    bool isBleHidGattService = enumerator.Equals("BTHLEDevice", StringComparison.OrdinalIgnoreCase) &&
+                        instId.Contains(BleHidServiceGuid, StringComparison.OrdinalIgnoreCase);
+                    bool isConnected = propConnected == true ||
+                        ((isHidEnum || isBleHidGattService) && propPresent == true && startedHealthy);
+
+                    int? bat = CfgMgr32Native.ReadBatteryPercentProperty(devInst, CfgMgr32Native.DevPKeyBatteryLevel);
+                    bool? charging = CfgMgr32Native.ReadBoolProperty(devInst, CfgMgr32Native.DevPKeyBatteryPlusCharging);
+                    string? mfg = CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyManufacturer);
+                    uint? cod = CfgMgr32Native.ReadUInt32Property(devInst, CfgMgr32Native.DevPKeyBtClassOfDevice);
+                    DateTime? lastConn = CfgMgr32Native.ReadFileTimeProperty(devInst, CfgMgr32Native.DevPKeyBtLastConnected);
+                    var cats = CfgMgr32Native.ReadStringListProperty(devInst, CfgMgr32Native.DevPKeyContainerCategory);
+                    string? aepId = CfgMgr32Native.ReadStringProperty(devInst, CfgMgr32Native.DevPKeyAepId);
+
+                    var hints = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(friendlyName)) hints.Add(friendlyName);
+                    if (!string.IsNullOrWhiteSpace(deviceDesc) && !deviceDesc.Equals(friendlyName, StringComparison.OrdinalIgnoreCase))
+                        hints.Add(deviceDesc);
+                    hints.Add(instId);
+
+                    nodes.Add(new RawBluetoothNode(
+                        NodeId: instId,
+                        Name: friendlyName,
+                        ContainerId: normCid,
+                        MacAddress: addr,
+                        IsBle: isBle,
+                        IsClassic: isClassic,
+                        IsConnected: isConnected,
+                        IsPaired: true,
+                        Manufacturer: mfg,
+                        ModelName: null,
+                        ClassOfDevice: cod,
+                        BleAppearance: null,
+                        ContainerCategories: cats,
+                        BatteryPercent: bat,
+                        IsCharging: charging,
+                        SignalDbm: null,
+                        LastConnectedLocal: lastConn,
+                        BatterySubLabel: DetectBatterySubLabel(friendlyName),
+                        ServiceHints: hints,
+                        SourceChannel: channel,
+                        AepDeviceId: aepId,
+                        IsAuxiliaryChild: isAuxiliary));
+                }
             }
+
+            return (nodes, new BluetoothChannelDiagnostic(channel, true, sw.ElapsedMilliseconds, nodes.Count));
         }
-        catch { }
-        return nodes;
+        catch (Exception ex)
+        {
+            string msg = $"{ex.GetType().Name}: {ex.Message}";
+            LogBluetoothWarning($"{channel} failed: {msg}");
+            return (nodes, new BluetoothChannelDiagnostic(channel, false, sw.ElapsedMilliseconds, nodes.Count, msg));
+        }
+    }
+
+    private static (List<RawBluetoothNode> Nodes, BluetoothChannelDiagnostic Diag) QueryWin32ClassicBluetoothNodes(CancellationToken ct)
+    {
+        const string channel = "Win32-BluetoothAPIs";
+        var sw = Stopwatch.StartNew();
+        var nodes = new List<RawBluetoothNode>();
+
+        try
+        {
+            foreach (var dev in Win32BluetoothNative.EnumerateClassicDevices(ct))
+            {
+                nodes.Add(new RawBluetoothNode(
+                    NodeId: $"Win32BT#{dev.MacHex}",
+                    Name: dev.Name,
+                    ContainerId: null,
+                    MacAddress: dev.MacHex,
+                    IsBle: false,
+                    IsClassic: true,
+                    IsConnected: dev.IsConnected,
+                    IsPaired: dev.IsPaired,
+                    Manufacturer: null,
+                    ModelName: null,
+                    ClassOfDevice: dev.ClassOfDevice,
+                    BleAppearance: null,
+                    ContainerCategories: Array.Empty<string>(),
+                    BatteryPercent: null,
+                    IsCharging: null,
+                    SignalDbm: null,
+                    LastConnectedLocal: dev.LastUsedLocal,
+                    BatterySubLabel: null,
+                    ServiceHints: Array.Empty<string>(),
+                    SourceChannel: channel,
+                    AepDeviceId: null,
+                    IsAuxiliaryChild: false));
+            }
+            return (nodes, new BluetoothChannelDiagnostic(channel, true, sw.ElapsedMilliseconds, nodes.Count));
+        }
+        catch (Exception ex)
+        {
+            string msg = $"{ex.GetType().Name}: {ex.Message}";
+            LogBluetoothWarning($"{channel} failed: {msg}");
+            return (nodes, new BluetoothChannelDiagnostic(channel, false, sw.ElapsedMilliseconds, nodes.Count, msg));
+        }
+    }
+
+    private static BluetoothDiagnosticSummary BuildSanitizedDiagnostics(
+        bool hasAdapter,
+        bool btOn,
+        string adapterName,
+        string adapterSource,
+        int usbReceiverCount,
+        IReadOnlyList<BluetoothDeviceSnapshot> devices,
+        List<BluetoothChannelDiagnostic> channels)
+    {
+        var lines = new List<string>(devices.Count);
+        foreach (var d in devices)
+        {
+            string srcs = d.DiscoverySources.Count > 0 ? string.Join("+", d.DiscoverySources) : "None";
+            string batInfo = d.BatteryPercent.HasValue
+                ? $"{(string.IsNullOrEmpty(d.BatterySource) ? "PnP" : d.BatterySource)}({d.BatteryPercent.Value}%{(d.IsCharging ? ",Charging" : "")})"
+                : (d.LastKnownBatteryPercent.HasValue ? $"CachedOnly({d.LastKnownBatteryPercent.Value}%)" : "None");
+            string stateStr = d.EffectiveConnectionState.ToString();
+            string protoStr = string.IsNullOrEmpty(d.ProtocolFamily) ? "" : $" | Proto={d.ProtocolFamily}";
+            lines.Add($"{d.Category} | {d.Transport} | {stateStr} | Sources={srcs}{protoStr} | Battery={batInfo}");
+        }
+
+        return new BluetoothDiagnosticSummary
+        {
+            HasBluetoothAdapter = hasAdapter,
+            IsBluetoothEnabled = btOn,
+            AdapterName = adapterName,
+            AdapterStateSource = adapterSource,
+            TotalDevices = devices.Count,
+            ConnectedDevices = devices.Count(d => d.EffectiveConnectionState == WirelessConnectionState.Connected),
+            ReceiverPresentDevices = devices.Count(d => d.EffectiveConnectionState == WirelessConnectionState.ReceiverPresent),
+            UsbReceiverCount = usbReceiverCount,
+            ConnectedWithBattery = devices.Count(d => d.IsOnlineOrReceiverPresent && d.BatteryPercent.HasValue),
+            Channels = channels,
+            SanitizedDeviceLines = lines
+        };
     }
 
     private static async Task<BluetoothDeviceSnapshot?> EnrichSingleBleDeviceAsync(BluetoothDeviceSnapshot dev, CancellationToken outerCt)
@@ -831,6 +1393,7 @@ public sealed class BluetoothDeviceService
 
             int? batPct = dev.BatteryPercent;
             bool isCharging = dev.IsCharging;
+            string batSource = dev.BatterySource;
             string manufacturer = dev.Manufacturer;
             string model = dev.ModelName;
             string firmware = dev.FirmwareVersion;
@@ -838,9 +1401,16 @@ public sealed class BluetoothDeviceService
             var cells = new List<BluetoothBatteryCell>(dev.BatteryCells);
             bool changed = false;
 
-            // 1. Read GATT Battery Service (0x180F)
+            // 1. Read GATT Battery Service (0x180F): Cached first, fallback once to Uncached (preserves PnP battery on HID AccessDenied)
             var batSvcRes = await bleDev.GetGattServicesForUuidAsync(BatteryServiceUuid, BluetoothCacheMode.Cached)
                 .AsTask(ct).ConfigureAwait(false);
+            if ((batSvcRes.Status != GattCommunicationStatus.Success || batSvcRes.Services.Count == 0) &&
+                batSvcRes.Status != GattCommunicationStatus.AccessDenied && !ct.IsCancellationRequested)
+            {
+                batSvcRes = await bleDev.GetGattServicesForUuidAsync(BatteryServiceUuid, BluetoothCacheMode.Uncached)
+                    .AsTask(ct).ConfigureAwait(false);
+            }
+
             if (batSvcRes.Status == GattCommunicationStatus.Success && batSvcRes.Services.Count > 0)
             {
                 var foundCells = new List<BluetoothBatteryCell>();
@@ -854,6 +1424,8 @@ public sealed class BluetoothDeviceService
                         bool? svcChg = null;
 
                         var charsRes = await svc.GetCharacteristicsAsync(BluetoothCacheMode.Cached).AsTask(ct).ConfigureAwait(false);
+                        if (charsRes.Status != GattCommunicationStatus.Success || charsRes.Characteristics.Count == 0)
+                            charsRes = await svc.GetCharacteristicsAsync(BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
                         if (charsRes.Status != GattCommunicationStatus.Success) continue;
 
                         foreach (var ch in charsRes.Characteristics)
@@ -902,6 +1474,7 @@ public sealed class BluetoothDeviceService
                 if (foundCells.Count > 0)
                 {
                     batPct = foundCells[0].Percent;
+                    batSource = "BLE-GATT";
                     if (foundCells.Any(c => c.IsCharging))
                         isCharging = true;
                     if (foundCells.Count >= 2)
@@ -969,7 +1542,9 @@ public sealed class BluetoothDeviceService
             return dev with
             {
                 BatteryPercent = batPct,
+                LastKnownBatteryPercent = batPct ?? dev.LastKnownBatteryPercent,
                 IsCharging = isCharging,
+                BatterySource = batSource,
                 Manufacturer = manufacturer,
                 ModelName = model,
                 FirmwareVersion = firmware,
@@ -978,14 +1553,34 @@ public sealed class BluetoothDeviceService
                 BatteryCells = cells
             };
         }
-        catch
+        catch (OperationCanceledException)
         {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            LogBluetoothWarning($"BLE-GATT read failed ({dev.Category}): {ex.GetType().Name}: {ex.Message}");
             return null;
         }
         finally
         {
             try { bleDev?.Dispose(); } catch { }
         }
+    }
+
+    private static void LogBluetoothWarning(string message)
+    {
+        try
+        {
+            long now = Environment.TickCount64;
+            long prev = Interlocked.Read(ref _lastErrorLogTick);
+            if (now - prev < 5000) return;
+            if (Interlocked.CompareExchange(ref _lastErrorLogTick, now, prev) != prev) return;
+
+            Directory.CreateDirectory(ConsolePaths.LogsDirectory);
+            File.AppendAllText(ConsolePaths.UiErrorLogPath, $"[{DateTime.Now:O}] [Bluetooth] {message}\n");
+        }
+        catch { }
     }
 
     private static string? DetectBatterySubLabel(string? nodeName)
@@ -995,14 +1590,6 @@ public sealed class BluetoothDeviceService
         if (nodeName.Contains("Right", StringComparison.OrdinalIgnoreCase) || nodeName.Contains("右耳")) return "右耳";
         if (nodeName.Contains("Case", StringComparison.OrdinalIgnoreCase) || nodeName.Contains("充电盒")) return "充电盒";
         return null;
-    }
-
-    private static string? ExtractMacFromInstanceId(string instId)
-    {
-        var m = Regex.Match(instId, @"DEV_([0-9A-Fa-f]{12})", RegexOptions.IgnoreCase);
-        if (m.Success) return m.Groups[1].Value;
-        m = Regex.Match(instId, @"_([0-9A-Fa-f]{12})(?:\\|$)", RegexOptions.IgnoreCase);
-        return m.Success ? m.Groups[1].Value : null;
     }
 
     private static bool? ParseChargingFromPnpProps(IReadOnlyDictionary<string, object> props)
@@ -1015,7 +1602,7 @@ public sealed class BluetoothDeviceService
         if (props.TryGetValue("System.Devices.BatteryPlusCharging", out var chgObj))
         {
             if (chgObj is bool b) return b;
-            if (chgObj is byte u8 && u8 > 100) return true; // Windows BatteryPlusCharging encodes charging flag on high bit in some stacks
+            if (chgObj is byte u8 && u8 > 100) return true;
         }
         return null;
     }
@@ -1087,5 +1674,368 @@ public sealed class BluetoothDeviceService
             list.Add(s.Trim());
         }
         return list;
+    }
+
+    private static class CfgMgr32Native
+    {
+        private const uint CR_SUCCESS = 0x00000000;
+        private const uint CR_BUFFER_SMALL = 0x0000001A;
+        private const uint CM_GETIDLIST_FILTER_ENUMERATOR = 0x00000001;
+        private const uint CM_LOCATE_DEVNODE_PHANTOM = 0x00000001;
+        private const uint DN_STARTED = 0x00000008;
+
+        private const uint DEVPROP_TYPE_BYTE = 0x00000003;
+        private const uint DEVPROP_TYPE_UINT32 = 0x00000007;
+        private const uint DEVPROP_TYPE_GUID = 0x0000000D;
+        private const uint DEVPROP_TYPE_FILETIME = 0x00000010;
+        private const uint DEVPROP_TYPE_BOOLEAN = 0x00000011;
+        private const uint DEVPROP_TYPE_STRING = 0x00000012;
+        private const uint DEVPROP_TYPE_STRING_LIST = 0x00002012;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public readonly struct DEVPROPKEY
+        {
+            public readonly Guid FmtId;
+            public readonly uint Pid;
+
+            public DEVPROPKEY(string guid, uint pid)
+            {
+                FmtId = new Guid(guid);
+                Pid = pid;
+            }
+        }
+
+        public static readonly DEVPROPKEY DevPKeyDeviceDesc = new("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 2);
+        public static readonly DEVPROPKEY DevPKeyManufacturer = new("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 13);
+        public static readonly DEVPROPKEY DevPKeyFriendlyName = new("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 14);
+        public static readonly DEVPROPKEY DevPKeyName = new("{B725F130-47EF-101A-A5F1-02608C9EEBAC}", 10);
+        public static readonly DEVPROPKEY DevPKeyContainerId = new("{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}", 2);
+        public static readonly DEVPROPKEY DevPKeyIsPresent = new("{540B947E-8B40-45BC-A8A2-6A0B894CBDA2}", 5);
+        public static readonly DEVPROPKEY DevPKeyIsConnected = new("{83DA6326-97A6-4088-9453-A1923F573B29}", 15);
+        public static readonly DEVPROPKEY DevPKeyBatteryLevel = new("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}", 2);
+        public static readonly DEVPROPKEY DevPKeyBatteryPlusCharging = new("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}", 3);
+        public static readonly DEVPROPKEY DevPKeyBtAddress = new("{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}", 1);
+        public static readonly DEVPROPKEY DevPKeyBtLastConnected = new("{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}", 5);
+        public static readonly DEVPROPKEY DevPKeyBtClassOfDevice = new("{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}", 10);
+        public static readonly DEVPROPKEY DevPKeyContainerCategory = new("{78C34FC8-104A-4ACA-9EA4-524D52996E57}", 90);
+        public static readonly DEVPROPKEY DevPKeyAepId = new("{3B2CE006-5E61-4FDE-BAB8-9B8AAC9B26DF}", 8);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Get_Device_ID_List_SizeW(out uint pulLen, string? pszFilter, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Get_Device_ID_ListW(string? pszFilter, [Out] char[] buffer, uint bufferLen, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern uint CM_Get_DevNode_Status(out uint pulStatus, out uint pulProblemNumber, uint dnDevInst, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Get_DevNode_PropertyW(
+            uint dnDevInst,
+            in DEVPROPKEY propertyKey,
+            out uint propertyType,
+            [Out] byte[]? propertyBuffer,
+            ref uint propertyBufferSize,
+            uint ulFlags);
+
+        public static List<string> GetDeviceInstanceIds(string enumerator)
+        {
+            var list = new List<string>();
+            if (CM_Get_Device_ID_List_SizeW(out uint len, enumerator, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS || len <= 1)
+                return list;
+
+            var buf = new char[len];
+            if (CM_Get_Device_ID_ListW(enumerator, buf, len, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS)
+                return list;
+
+            int start = 0;
+            for (int i = 0; i < buf.Length; i++)
+            {
+                if (buf[i] == '\0')
+                {
+                    if (i > start)
+                        list.Add(new string(buf, start, i - start));
+                    else
+                        break;
+                    start = i + 1;
+                }
+            }
+            return list;
+        }
+
+        public static bool TryLocateDevNode(string instanceId, out uint devInst) =>
+            CM_Locate_DevNodeW(out devInst, instanceId, CM_LOCATE_DEVNODE_PHANTOM) == CR_SUCCESS;
+
+        public static bool IsDevNodeStartedAndHealthy(uint devInst) =>
+            CM_Get_DevNode_Status(out uint status, out uint problem, devInst, 0) == CR_SUCCESS &&
+            (status & DN_STARTED) != 0 &&
+            problem == 0;
+
+        private static bool TryReadRawProperty(uint devInst, in DEVPROPKEY key, out uint propType, out byte[] data)
+        {
+            propType = 0;
+            data = Array.Empty<byte>();
+            uint size = 0;
+            uint cr = CM_Get_DevNode_PropertyW(devInst, in key, out propType, null, ref size, 0);
+            if ((cr != CR_BUFFER_SMALL && cr != CR_SUCCESS) || size == 0 || size > 65536)
+                return false;
+
+            var buf = new byte[size];
+            cr = CM_Get_DevNode_PropertyW(devInst, in key, out propType, buf, ref size, 0);
+            if (cr != CR_SUCCESS || size == 0)
+                return false;
+
+            data = size == buf.Length ? buf : buf[..(int)size];
+            return true;
+        }
+
+        public static string? ReadStringProperty(uint devInst, in DEVPROPKEY key)
+        {
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data) || type != DEVPROP_TYPE_STRING)
+                return null;
+            string s = Encoding.Unicode.GetString(data).TrimEnd('\0').Trim();
+            return string.IsNullOrWhiteSpace(s) ? null : s;
+        }
+
+        public static List<string> ReadStringListProperty(uint devInst, in DEVPROPKEY key)
+        {
+            var result = new List<string>();
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data))
+                return result;
+
+            if (type == DEVPROP_TYPE_STRING)
+            {
+                string s = Encoding.Unicode.GetString(data).TrimEnd('\0').Trim();
+                if (!string.IsNullOrWhiteSpace(s)) result.Add(s);
+            }
+            else if (type == DEVPROP_TYPE_STRING_LIST)
+            {
+                string all = Encoding.Unicode.GetString(data);
+                foreach (var part in all.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string trimmed = part.Trim();
+                    if (!string.IsNullOrWhiteSpace(trimmed))
+                        result.Add(trimmed);
+                }
+            }
+            return result;
+        }
+
+        public static string? ReadGuidProperty(uint devInst, in DEVPROPKEY key)
+        {
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data) || type != DEVPROP_TYPE_GUID || data.Length < 16)
+                return null;
+            return new Guid(data.AsSpan(0, 16)).ToString("B");
+        }
+
+        public static bool? ReadBoolProperty(uint devInst, in DEVPROPKEY key)
+        {
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data) || type != DEVPROP_TYPE_BOOLEAN || data.Length < 1)
+                return null;
+            return data[0] != 0;
+        }
+
+        public static int? ReadBatteryPercentProperty(uint devInst, in DEVPROPKEY key)
+        {
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data))
+                return null;
+            int val = type switch
+            {
+                DEVPROP_TYPE_BYTE when data.Length >= 1 => data[0],
+                DEVPROP_TYPE_UINT32 when data.Length >= 4 => unchecked((int)BitConverter.ToUInt32(data, 0)),
+                _ => -1
+            };
+            return val is >= 0 and <= 100 ? val : null;
+        }
+
+        public static uint? ReadUInt32Property(uint devInst, in DEVPROPKEY key)
+        {
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data) || type != DEVPROP_TYPE_UINT32 || data.Length < 4)
+                return null;
+            return BitConverter.ToUInt32(data, 0);
+        }
+
+        public static DateTime? ReadFileTimeProperty(uint devInst, in DEVPROPKEY key)
+        {
+            if (!TryReadRawProperty(devInst, in key, out uint type, out byte[] data) || type != DEVPROP_TYPE_FILETIME || data.Length < 8)
+                return null;
+            long ft = BitConverter.ToInt64(data, 0);
+            if (ft <= 0) return null;
+            try
+            {
+                var dt = DateTime.FromFileTime(ft);
+                return dt.Year > 1990 ? dt : null;
+            }
+            catch { return null; }
+        }
+    }
+
+    private static class Win32BluetoothNative
+    {
+        public sealed record Win32ClassicDevice(
+            string Name,
+            string MacHex,
+            uint ClassOfDevice,
+            bool IsConnected,
+            bool IsPaired,
+            DateTime? LastUsedLocal);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BLUETOOTH_FIND_RADIO_PARAMS
+        {
+            public uint dwSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct BLUETOOTH_RADIO_INFO
+        {
+            public uint dwSize;
+            public ulong address;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
+            public uint ulClassofDevice;
+            public ushort lmpSubversion;
+            public ushort manufacturer;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BLUETOOTH_DEVICE_SEARCH_PARAMS
+        {
+            public uint dwSize;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
+            [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
+            public byte cTimeoutMultiplier;
+            public IntPtr hRadio;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SYSTEMTIME
+        {
+            public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct BLUETOOTH_DEVICE_INFO
+        {
+            public uint dwSize;
+            public ulong Address;
+            public uint ulClassofDevice;
+            [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
+            [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
+            [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
+            public SYSTEMTIME stLastSeen;
+            public SYSTEMTIME stLastUsed;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
+        }
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern IntPtr BluetoothFindFirstRadio(ref BLUETOOTH_FIND_RADIO_PARAMS pbtfrp, out IntPtr phRadio);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern bool BluetoothFindNextRadio(IntPtr hFind, out IntPtr phRadio);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern bool BluetoothFindRadioClose(IntPtr hFind);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern uint BluetoothGetRadioInfo(IntPtr hRadio, ref BLUETOOTH_RADIO_INFO pRadioInfo);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS pbtsp, ref BLUETOOTH_DEVICE_INFO pbtdi);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern bool BluetoothFindNextDevice(IntPtr hFind, ref BLUETOOTH_DEVICE_INFO pbtdi);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern bool BluetoothFindDeviceClose(IntPtr hFind);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        public static (bool FoundActiveRadio, string RadioName) ProbeActiveRadio()
+        {
+            var p = new BLUETOOTH_FIND_RADIO_PARAMS { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_FIND_RADIO_PARAMS>() };
+            IntPtr hFind = BluetoothFindFirstRadio(ref p, out IntPtr hRadio);
+            if (hFind == IntPtr.Zero)
+                return (false, "");
+
+            string bestName = "";
+            try
+            {
+                do
+                {
+                    if (hRadio != IntPtr.Zero)
+                    {
+                        var info = new BLUETOOTH_RADIO_INFO { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_RADIO_INFO>() };
+                        if (BluetoothGetRadioInfo(hRadio, ref info) == 0 && string.IsNullOrWhiteSpace(bestName))
+                            bestName = info.szName?.Trim() ?? "";
+                        CloseHandle(hRadio);
+                    }
+                } while (BluetoothFindNextRadio(hFind, out hRadio));
+            }
+            finally
+            {
+                BluetoothFindRadioClose(hFind);
+            }
+            return (true, bestName);
+        }
+
+        public static List<Win32ClassicDevice> EnumerateClassicDevices(CancellationToken ct)
+        {
+            var results = new List<Win32ClassicDevice>();
+            var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS
+            {
+                dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_SEARCH_PARAMS>(),
+                fReturnAuthenticated = true,
+                fReturnRemembered = true,
+                fReturnUnknown = false,
+                fReturnConnected = true,
+                fIssueInquiry = false,
+                cTimeoutMultiplier = 0,
+                hRadio = IntPtr.Zero
+            };
+            var di = new BLUETOOTH_DEVICE_INFO { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>() };
+            IntPtr hFind = BluetoothFindFirstDevice(ref sp, ref di);
+            if (hFind == IntPtr.Zero)
+                return results;
+
+            try
+            {
+                do
+                {
+                    if (ct.IsCancellationRequested) break;
+                    string macHex = di.Address != 0 ? di.Address.ToString("X12", CultureInfo.InvariantCulture) : "";
+                    results.Add(new Win32ClassicDevice(
+                        Name: di.szName?.Trim() ?? "",
+                        MacHex: macHex,
+                        ClassOfDevice: di.ulClassofDevice,
+                        IsConnected: di.fConnected,
+                        IsPaired: di.fAuthenticated || di.fRemembered,
+                        LastUsedLocal: TryParseSystemTime(di.stLastUsed)));
+                    di = new BLUETOOTH_DEVICE_INFO { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>() };
+                } while (BluetoothFindNextDevice(hFind, ref di));
+            }
+            finally
+            {
+                BluetoothFindDeviceClose(hFind);
+            }
+            return results;
+        }
+
+        private static DateTime? TryParseSystemTime(SYSTEMTIME st)
+        {
+            if (st.wYear <= 1990 || st.wMonth is < 1 or > 12 || st.wDay is < 1 or > 31)
+                return null;
+            try
+            {
+                return new DateTime(st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, DateTimeKind.Utc).ToLocalTime();
+            }
+            catch { return null; }
+        }
     }
 }

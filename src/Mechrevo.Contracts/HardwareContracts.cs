@@ -168,6 +168,7 @@ public sealed record AppPreferences
     public bool SleepAutoOffBacklightEnabled { get; init; } = true;
     public string ExperimentalCompatibilityFingerprint { get; init; } = "";
     public TaskbarBluetoothSettings TaskbarBluetooth { get; init; } = new();
+    public WirelessUsbOverrideSettings WirelessUsbOverrides { get; init; } = new();
 }
 
 public sealed record GeneralSettings
@@ -466,6 +467,7 @@ public sealed record HardwareDiagnosticSnapshot
     public List<string> HidLightingDevices { get; init; } = new();
     public List<string> DiscoveredIccFiles { get; init; } = new();
     public List<OemStartupDiagnosticRecord> OemStartupEntries { get; init; } = new();
+    public BluetoothDiagnosticSummary? Bluetooth { get; init; }
 }
 
 public static class IpcConstants
@@ -496,11 +498,14 @@ public static class IpcConstants
     public const string CmdSyncFromHardware = "SyncFromHardware";
     public const string CmdSetExperimentalCompatibility = "SetExperimentalCompatibility";
     public const string CmdGetDeepDiagnostics = "GetDeepDiagnostics";
+    public const string CmdShutdownService = "ShutdownService";
 }
 
 [JsonSerializable(typeof(ConsoleFullState))]
 [JsonSerializable(typeof(HardwareCompatibilityTier))]
 [JsonSerializable(typeof(HardwareDiagnosticSnapshot))]
+[JsonSerializable(typeof(BluetoothDiagnosticSummary))]
+[JsonSerializable(typeof(BluetoothChannelDiagnostic))]
 [JsonSerializable(typeof(UefiCapabilityDiagnostic))]
 [JsonSerializable(typeof(EcRegisterDiagnostic))]
 [JsonSerializable(typeof(GpuPowerDiagnostic))]

@@ -50,6 +50,11 @@ public sealed class TelemetryEngine : IDisposable
     private double _lastNvidiaVramUsed = 0;
     private double _lastNvidiaVramTotal = 8.0;
     private DateTime _lastSmiPoll = DateTime.MinValue;
+    private double _lastAcpiCpuTemp;
+    private volatile TelemetrySnapshot? _latestSnapshot;
+    private long _lastSnapshotTickMs;
+    private int _bgSampleRunning;
+    private volatile bool _disposed;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FILETIME { public uint dwLowDateTime; public uint dwHighDateTime; }
@@ -136,6 +141,51 @@ public sealed class TelemetryEngine : IDisposable
         _ = Task.Run(ProbeStaticSmbiosAndCounters);
         (_lastRxBytes, _lastTxBytes) = ReadTotalNetBytes();
         _lastNetTime = DateTime.UtcNow;
+        TriggerBackgroundRefresh();
+    }
+
+    /// <summary>
+    /// Returns the most recent telemetry snapshot in &lt;5ms without ever blocking on nvidia-smi or WMI.
+    /// Triggers a single coalesced background refresh when the cached snapshot ages past 800ms.
+    /// </summary>
+    public TelemetrySnapshot GetLatestSnapshotFast()
+    {
+        var cached = _latestSnapshot;
+        if (cached is not null)
+        {
+            if (Environment.TickCount64 - Interlocked.Read(ref _lastSnapshotTickMs) >= 800)
+                TriggerBackgroundRefresh();
+            return cached;
+        }
+
+        var quick = SampleCore(allowSlowExternalQueries: false);
+        _latestSnapshot = quick;
+        Interlocked.Exchange(ref _lastSnapshotTickMs, Environment.TickCount64);
+        TriggerBackgroundRefresh();
+        return quick;
+    }
+
+    private void TriggerBackgroundRefresh()
+    {
+        if (_disposed) return;
+        if (Interlocked.CompareExchange(ref _bgSampleRunning, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (_disposed) return;
+                var fresh = SampleCore(allowSlowExternalQueries: true);
+                _latestSnapshot = fresh;
+                Interlocked.Exchange(ref _lastSnapshotTickMs, Environment.TickCount64);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _bgSampleRunning, 0);
+            }
+        });
     }
 
     private void EnsureIdentityProbed()
@@ -317,6 +367,14 @@ public sealed class TelemetryEngine : IDisposable
 
     public TelemetrySnapshot Sample()
     {
+        var snap = SampleCore(allowSlowExternalQueries: true);
+        _latestSnapshot = snap;
+        Interlocked.Exchange(ref _lastSnapshotTickMs, Environment.TickCount64);
+        return snap;
+    }
+
+    private TelemetrySnapshot SampleCore(bool allowSlowExternalQueries)
+    {
         double cpuLoad = 0;
         if (GetSystemTimes(out var fi, out var fk, out var fu))
         {
@@ -339,11 +397,16 @@ public sealed class TelemetryEngine : IDisposable
             catch { }
         }
 
-        PollNvidiaGpu();
-        if ((DateTime.UtcNow - _lastDiskPoll).TotalSeconds >= 30.0)
-            _ = Task.Run(PollDiskSmartHealth);
+        if (allowSlowExternalQueries)
+        {
+            PollNvidiaGpu();
+            if ((DateTime.UtcNow - _lastDiskPoll).TotalSeconds >= 30.0)
+                _ = Task.Run(PollDiskSmartHealth);
+        }
 
-        double cpuTemp = ReadAcpiThermalZoneTemp();
+        double cpuTemp = allowSlowExternalQueries
+            ? ReadAcpiThermalZoneTemp()
+            : (_lastAcpiCpuTemp > 0 ? _lastAcpiCpuTemp : (_lastNvidiaTemp > 0 ? Math.Round(_lastNvidiaTemp + 3.0, 1) : 0));
         int cpuFanRpm = -1, gpuFanRpm = -1, cpuDuty = -1, gpuDuty = -1;
         bool fanError = false;
 
@@ -421,16 +484,24 @@ public sealed class TelemetryEngine : IDisposable
     {
         try
         {
-            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            var opts = new System.Management.EnumerationOptions { Timeout = TimeSpan.FromMilliseconds(900), ReturnImmediately = true };
+            using var searcher = new ManagementObjectSearcher(
+                new ManagementScope(@"\\.\root\WMI"),
+                new ObjectQuery("SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"),
+                opts);
             foreach (ManagementObject obj in searcher.Get())
             {
                 double deciK = Convert.ToDouble(obj["CurrentTemperature"]);
                 double c = (deciK / 10.0) - 273.15;
-                if (c > 20 && c < 115) return Math.Round(c, 1);
+                if (c > 20 && c < 115)
+                {
+                    _lastAcpiCpuTemp = Math.Round(c, 1);
+                    return _lastAcpiCpuTemp;
+                }
             }
         }
         catch { }
-        return _lastNvidiaTemp > 0 ? Math.Round(_lastNvidiaTemp + 3.0, 1) : 0;
+        return _lastAcpiCpuTemp > 0 ? _lastAcpiCpuTemp : (_lastNvidiaTemp > 0 ? Math.Round(_lastNvidiaTemp + 3.0, 1) : 0);
     }
 
     private void PollNvidiaGpu()
@@ -461,11 +532,18 @@ public sealed class TelemetryEngine : IDisposable
             using var proc = Process.Start(new ProcessStartInfo("nvidia-smi",
                 "--query-gpu=name,temperature.gpu,utilization.gpu,clocks.current.graphics,clocks.current.memory,power.draw,memory.used,memory.total --format=csv,noheader,nounits")
             {
-                CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true
+                CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
             });
             if (proc is null) return;
-            string line = proc.StandardOutput.ReadLine() ?? "";
-            proc.WaitForExit(1500);
+
+            // Async read BEFORE WaitForExit so a hung nvidia-smi can NEVER deadlock the telemetry thread!
+            var readTask = proc.StandardOutput.ReadLineAsync();
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return;
+            }
+            string line = readTask.Wait(250) ? (readTask.Result ?? "") : "";
             var parts = line.Split(',').Select(p => p.Trim()).ToArray();
             if (parts.Length >= 8)
             {
@@ -503,6 +581,7 @@ public sealed class TelemetryEngine : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         try { _cpuPerfCounter?.Dispose(); } catch { }
     }
 }
@@ -524,6 +603,9 @@ public sealed class HardwareOrchestrator : IDisposable
     private ConsoleFullState _state;
     private DateTime? _lastBsodRestoredUtc;
     private ManagementEventWatcher? _wmiScanWatcher;
+    private bool _suppressAutoSaveDueToCorruptLoad;
+    private volatile TakeoverStatus? _cachedTakeover;
+    private long _lastTakeoverProbeTickMs;
 
     // Anti-feedback-loop timestamps: EC emits WMI scan codes (167 / 176) right after our own writes!
     private DateTime _lastSelfFanBoostWriteUtc = DateTime.MinValue;
@@ -563,17 +645,16 @@ public sealed class HardwareOrchestrator : IDisposable
 
     private ConsoleFullState LoadOrCreateInitialState()
     {
-        ConsoleFullState? loaded = null;
-        try
+        var loadRes = ConsoleStateStore.Load(_stateFilePath);
+        ConsoleFullState? loaded = loadRes.State;
+        if (loadRes.Outcome == ConsoleStateLoadOutcome.CorruptPreserved)
         {
-            if (File.Exists(_stateFilePath))
-                loaded = JsonSerializer.Deserialize<ConsoleFullState>(File.ReadAllText(_stateFilePath));
+            _suppressAutoSaveDueToCorruptLoad = true;
         }
-        catch { }
 
         var prefs = loaded?.Preferences ?? new AppPreferences();
         var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: prefs.ExperimentalCompatibilityFingerprint);
-        var tel = _telemetry.Sample();
+        var tel = _telemetry.GetLatestSnapshotFast();
         var iccList = _display.DiscoverIccProfiles(caps.PanelHardwareId);
 
         // Clean out legacy explorer.exe / dummy sample bindings from v1 state files
@@ -649,18 +730,49 @@ public sealed class HardwareOrchestrator : IDisposable
             Display = display,
             Safety = new SafetyGuardrailStatus { OnBatteryPower = !tel.AcOnline, FanSafetyFloorActive = perf.FanCurve.SafetyFloorEnabled },
             Telemetry = tel,
-            Takeover = ProbeTakeoverStatus(loaded?.Takeover.ConfiguredStartupMode ?? OperatingMode.Balanced),
+            Takeover = GetTakeoverStatusFast(loaded?.Takeover.ConfiguredStartupMode ?? OperatingMode.Balanced, forceRefresh: true),
             AppBinding = appBinding,
             Preferences = prefs
         };
     }
 
+    private TakeoverStatus GetTakeoverStatusFast(OperatingMode startupMode, bool forceRefresh = false)
+    {
+        var cached = _cachedTakeover;
+        long now = Environment.TickCount64;
+        if (!forceRefresh && cached is not null && now - Interlocked.Read(ref _lastTakeoverProbeTickMs) < 4000)
+        {
+            return cached.ConfiguredStartupMode == startupMode
+                ? cached
+                : cached with { ConfiguredStartupMode = startupMode };
+        }
+
+        var probed = ProbeTakeoverStatus(startupMode);
+        _cachedTakeover = probed;
+        Interlocked.Exchange(ref _lastTakeoverProbeTickMs, now);
+        return probed;
+    }
+
     public ConsoleFullState SyncFromHardware()
     {
+        string expFp;
+        OperatingMode startupMode;
         lock (_gate)
         {
-            var tel = _telemetry.Sample();
-            var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: _state.Preferences.ExperimentalCompatibilityFingerprint);
+            expFp = _state.Preferences.ExperimentalCompatibilityFingerprint;
+            startupMode = _state.Takeover.ConfiguredStartupMode;
+        }
+
+        // Run potentially slow telemetry/WMI/ServiceController probes OUTSIDE _gate
+        var tel = _telemetry.Sample();
+        var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: expFp);
+        int brightness = _general.GetScreenBrightness();
+        var muxMode = _general.ReadMuxMode();
+        bool? hwCam = _general.ReadWebcamEnabled();
+        var takeover = GetTakeoverStatusFast(startupMode, forceRefresh: true);
+
+        lock (_gate)
+        {
             var perf = _state.Performance;
             if (_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
                 perf = perf with { Mode = hwMode, FanBoostEnabled = hwBoost };
@@ -676,11 +788,10 @@ public sealed class HardwareOrchestrator : IDisposable
                     AcRecoveryEnabled = acRec
                 };
             }
-            bool? hwCam = _general.ReadWebcamEnabled();
             general = general with
             {
-                ScreenBrightnessPercent = _general.GetScreenBrightness(),
-                CurrentMuxMode = _general.ReadMuxMode(),
+                ScreenBrightnessPercent = brightness,
+                CurrentMuxMode = muxMode,
                 WebcamEnabled = hwCam ?? general.WebcamEnabled
             };
 
@@ -708,7 +819,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 Battery = battery,
                 Lighting = lighting,
                 Safety = _state.Safety with { OnBatteryPower = !tel.AcOnline },
-                Takeover = ProbeTakeoverStatus(_state.Takeover.ConfiguredStartupMode)
+                Takeover = takeover
             };
             return _state;
         }
@@ -764,9 +875,14 @@ public sealed class HardwareOrchestrator : IDisposable
 
     public ConsoleFullState GetFullState()
     {
+        // Never hold _gate while querying telemetry or ServiceController (ADR-0010)!
+        var tel = _telemetry.GetLatestSnapshotFast();
+        OperatingMode startupMode;
+        lock (_gate) { startupMode = _state.Takeover.ConfiguredStartupMode; }
+        var takeover = GetTakeoverStatusFast(startupMode);
+
         lock (_gate)
         {
-            var tel = _telemetry.Sample();
             // Keep FanBoost / Mode synced with real EC if changed externally
             var perf = _state.Performance;
             if (_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
@@ -778,7 +894,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 Telemetry = tel,
                 Performance = perf,
                 Safety = _state.Safety with { OnBatteryPower = !tel.AcOnline },
-                Takeover = ProbeTakeoverStatus(_state.Takeover.ConfiguredStartupMode)
+                Takeover = takeover
             };
             return _state;
         }
@@ -786,12 +902,15 @@ public sealed class HardwareOrchestrator : IDisposable
 
     public TelemetrySnapshot GetTelemetryOnly()
     {
-        var tel = _telemetry.Sample();
+        var tel = _telemetry.GetLatestSnapshotFast();
         lock (_gate) { _state = _state with { Telemetry = tel }; }
         return tel;
     }
 
-    public (bool Success, string Message, ConsoleFullState State) SetOperatingMode(OperatingMode mode, bool raiseOsd = false)
+    public (bool Success, string Message, ConsoleFullState State) SetOperatingMode(
+        OperatingMode mode,
+        bool raiseOsd = false,
+        bool persistState = true)
     {
         lock (_gate)
         {
@@ -818,7 +937,8 @@ public sealed class HardwareOrchestrator : IDisposable
                 Performance = nextPerf,
                 Safety = _state.Safety with { OnBatteryPower = onBattery, BatteryOcLockActive = !allowed, LastGuardrailNotice = notice }
             };
-            SaveState();
+            if (persistState)
+                SaveState(isExplicitUserWrite: true);
             if (raiseOsd) RaiseModeOsd(effectiveMode);
             return (allowed, allowed ? $"已切换至 {ModeDisplayName(effectiveMode)}" : notice, _state);
         }
@@ -846,7 +966,7 @@ public sealed class HardwareOrchestrator : IDisposable
 
             var nextPerf = _state.Performance with { FanBoostEnabled = enabled };
             _state = _state with { Performance = nextPerf };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
 
             if (raiseOsd)
             {
@@ -922,7 +1042,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 Performance = clean,
                 Safety = _state.Safety with { FanSafetyFloorActive = clean.FanCurve.SafetyFloorEnabled }
             };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return _state;
         }
     }
@@ -1011,7 +1131,7 @@ public sealed class HardwareOrchestrator : IDisposable
             };
 
             _state = _state with { General = effective };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return (allOk, allOk ? "设置已生效" : string.Join("；", errors), _state);
         }
     }
@@ -1027,7 +1147,7 @@ public sealed class HardwareOrchestrator : IDisposable
             if (ok)
             {
                 _state = _state with { General = _state.General with { PendingMuxMode = target } };
-                SaveState();
+                SaveState(isExplicitUserWrite: true);
             }
             return (ok, msg, _state);
         }
@@ -1042,7 +1162,7 @@ public sealed class HardwareOrchestrator : IDisposable
             if (IsHardwareWriteBlocked) return _state;
             _rgb.Apply(updated, !_state.Telemetry.AcOnline);
             _state = _state with { Lighting = updated };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return _state;
         }
     }
@@ -1066,7 +1186,7 @@ public sealed class HardwareOrchestrator : IDisposable
             bool ok = _battery.Apply(updated);
             if (!ok) return (false, "EC 硬件通道未就绪，电池上限未写入", _state);
             _state = _state with { Battery = updated };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return (true, "电池养护策略已更新", _state);
         }
     }
@@ -1077,7 +1197,7 @@ public sealed class HardwareOrchestrator : IDisposable
         {
             _display.ApplyColorSettings(updated);
             _state = _state with { Display = updated with { FactoryCalibrationActive = false } };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return _state;
         }
     }
@@ -1096,7 +1216,7 @@ public sealed class HardwareOrchestrator : IDisposable
                     ActiveIccProfile = ok ? fileName : _state.Display.ActiveIccProfile
                 }
             };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return (ok, _state);
         }
     }
@@ -1108,7 +1228,7 @@ public sealed class HardwareOrchestrator : IDisposable
             _display.ResetToNeutral();
             var neutral = DisplayColorEngine.CreatePreset(DisplayPresetMode.Standard, _state.Display) with { ColorFeatureEnabled = true, FactoryCalibrationActive = false };
             _state = _state with { Display = neutral };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return _state;
         }
     }
@@ -1118,7 +1238,7 @@ public sealed class HardwareOrchestrator : IDisposable
         lock (_gate)
         {
             _state = _state with { Takeover = _state.Takeover with { ConfiguredStartupMode = startupMode } };
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return _state;
         }
     }
@@ -1142,7 +1262,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 HandleCompatibilityTransitionLocked(wasBlocked);
             }
 
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
             return _state;
         }
     }
@@ -1169,7 +1289,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 Preferences = nextPrefs
             };
             HandleCompatibilityTransitionLocked(wasBlocked);
-            SaveState();
+            SaveState(isExplicitUserWrite: true);
 
             if (enable && nextCaps.IsHardwareCompatible)
                 return (true, "已开启试验性兼容模式", SyncFromHardware());
@@ -1206,7 +1326,7 @@ public sealed class HardwareOrchestrator : IDisposable
         lock (_gate)
         {
             _state = _state with { AppBinding = config };
-            SaveState();
+            SaveState(isExplicitUserWrite: true, allowEmptyAppBindingsOverwrite: true);
             return _state;
         }
     }
@@ -1416,15 +1536,15 @@ public sealed class HardwareOrchestrator : IDisposable
         }
     }
 
-    private void SaveState()
+    private void SaveState(bool isExplicitUserWrite = false, bool allowEmptyAppBindingsOverwrite = false)
     {
-        try
-        {
-            string? dir = Path.GetDirectoryName(_stateFilePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(_stateFilePath, JsonSerializer.Serialize(_state, new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch { }
+        if (_suppressAutoSaveDueToCorruptLoad && !isExplicitUserWrite)
+            return;
+
+        if (isExplicitUserWrite)
+            _suppressAutoSaveDueToCorruptLoad = false;
+
+        ConsoleStateStore.SaveAtomic(_stateFilePath, _state, allowEmptyAppBindingsOverwrite: allowEmptyAppBindingsOverwrite);
     }
 
     public void Dispose()

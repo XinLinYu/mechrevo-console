@@ -435,6 +435,28 @@ try {
     & sc.exe description $ServiceName "Mechrevo Console Independent Hardware Engine (ACPI EC / RAM Fan 1.5 / UEFI NVRAM / BatteryProtection2)" | Out-Null
     & sc.exe failure $ServiceName reset= 86400 actions= restart/3000/restart/5000/""/0 | Out-Null
 
+    # Grant Authenticated Users narrow Start/Stop/Query permissions (RP/WP/LC) ONLY on MechrevoConsoleService (ADR-0010)
+    # so "彻底退出" cleanly stops the service and reopening Console restarts it with zero UAC (cannot alter config/binPath/DACL).
+    try {
+        $sdRaw = ((& sc.exe sdshow $ServiceName 2>&1) | Where-Object { $_ -match '^D:' } | Select-Object -First 1)
+        if (-not [string]::IsNullOrWhiteSpace($sdRaw)) {
+            $sdTrim = $sdRaw.Trim()
+            $auAce = '(A;;CCLCSWRPWPLOCRRC;;;AU)'
+            if ($sdTrim.IndexOf($auAce, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                $saclIdx = $sdTrim.IndexOf('S:(')
+                $newSddl = if ($saclIdx -gt 0) {
+                    $sdTrim.Insert($saclIdx, $auAce)
+                } else {
+                    $sdTrim + $auAce
+                }
+                $sdSetOut = (& sc.exe sdset $ServiceName $newSddl 2>&1) -join ' '
+                Write-TakeoverLog "  -> 已配置服务受控启停权限 (AU RP/WP/LC): exit=$LASTEXITCODE $sdSetOut" 'Gray'
+            }
+        }
+    } catch {
+        Write-TakeoverLog "  -> WARN: 配置服务受控启停权限跳过: $($_.Exception.Message)" 'Yellow'
+    }
+
     try {
         Start-Service -Name $ServiceName -ErrorAction Stop
     } catch {

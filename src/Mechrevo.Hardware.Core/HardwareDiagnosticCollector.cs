@@ -85,6 +85,7 @@ public static partial class HardwareDiagnosticCollector
         var startupEntries = OemEnvironmentDiscovery.ProbeOemStartupInventory()
             .Select(e => new OemStartupDiagnosticRecord(e.Kind, e.Name, e.State))
             .ToList();
+        BluetoothDiagnosticSummary? btDiag = collectedByElevatedService ? null : ProbeSession1BluetoothDiagnostics();
 
         return new HardwareDiagnosticSnapshot
         {
@@ -107,13 +108,15 @@ public static partial class HardwareDiagnosticCollector
             GpuBounds = gpuBounds,
             HidLightingDevices = hidDevices,
             DiscoveredIccFiles = iccFiles,
-            OemStartupEntries = startupEntries
+            OemStartupEntries = startupEntries,
+            Bluetooth = btDiag
         };
     }
 
     /// <summary>
-    /// Merges Session-1 HKCU startup entries (UWP StartupTasks, HKCU Run, user Startup folder)
-    /// and discovered ICC profile filenames into a snapshot collected by the Session-0 elevated service.
+    /// Merges Session-1 HKCU startup entries (UWP StartupTasks, HKCU Run, user Startup folder),
+    /// discovered ICC profile filenames, and Session-1 privacy-sanitized Bluetooth probe diagnostics
+    /// into a snapshot collected by the Session-0 elevated service.
     /// </summary>
     public static HardwareDiagnosticSnapshot MergeSession1Data(HardwareDiagnosticSnapshot backend)
     {
@@ -132,11 +135,30 @@ public static partial class HardwareDiagnosticCollector
         foreach (var file in ProbeDiscoveredIccFileNames())
             mergedIcc.Add(file);
 
+        var btDiag = backend.Bluetooth ?? ProbeSession1BluetoothDiagnostics();
+
         return backend with
         {
             OemStartupEntries = mergedEntries,
-            DiscoveredIccFiles = mergedIcc.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList()
+            DiscoveredIccFiles = mergedIcc.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList(),
+            Bluetooth = btDiag
         };
+    }
+
+    private static BluetoothDiagnosticSummary? ProbeSession1BluetoothDiagnostics()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(3200);
+            var svc = new BluetoothDeviceService();
+            var overrides = ConsoleStateStore.TryReadSnapshot(ConsolePaths.StateFilePath)?.Preferences?.WirelessUsbOverrides;
+            var snap = svc.CaptureFastSnapshotAsync(overrides, cts.Token).GetAwaiter().GetResult();
+            return snap.Diagnostics;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public static string DetectPlatformVendor(string? cpuName, IReadOnlyDictionary<string, string>? oemItemSupport)
@@ -418,12 +440,13 @@ public static partial class HardwareDiagnosticCollector
 
             using var proc = Process.Start(psi);
             if (proc is null) return null;
-            string output = proc.StandardOutput.ReadToEnd();
+            var readTask = proc.StandardOutput.ReadToEndAsync();
             if (!proc.WaitForExit(1500))
             {
-                try { proc.Kill(); } catch { }
+                try { proc.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
+            string output = readTask.Wait(300) ? readTask.Result : "";
             if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(output))
                 return null;
 
@@ -667,6 +690,25 @@ public static partial class HardwareDiagnosticCollector
                 sb.AppendLine($"- `{hid}`");
         }
         sb.AppendLine();
+
+        // Privacy-sanitized Unified Wireless Peripheral & Bluetooth Multi-Channel Probe Diagnostics (ADR-0010 / ADR-0011)
+        if (deep.Bluetooth is { } bt)
+        {
+            sb.AppendLine("#### 无线外设与蓝牙观测通道诊断（已去敏，不含设备名称与 MAC）");
+            sb.AppendLine($"- **适配器状态**：`HasAdapter={bt.HasBluetoothAdapter}` | `Enabled={bt.IsBluetoothEnabled}` | `Adapter={OemEnvironmentDiscovery.SanitizeUserPaths(bt.AdapterName)}` | `Source={bt.AdapterStateSource}` | `UsbReceivers={bt.UsbReceiverCount}`");
+            sb.AppendLine($"- **设备统计**：`Total={bt.TotalDevices}` | `Connected={bt.ConnectedDevices}` | `ReceiverPresent={bt.ReceiverPresentDevices}` | `ConnectedWithBattery={bt.ConnectedWithBattery}`");
+            foreach (var ch in bt.Channels)
+            {
+                string errPart = string.IsNullOrWhiteSpace(ch.ErrorSummary) ? "" : $" | Err=`{OemEnvironmentDiscovery.SanitizeUserPaths(ch.ErrorSummary)}`";
+                sb.AppendLine($"- **通道 `{ch.Channel}`**：`Ok={ch.Succeeded}` | `Nodes={ch.NodeCount}` | `Elapsed={ch.ElapsedMs}ms`{errPart}");
+            }
+            if (bt.SanitizedDeviceLines.Count > 0)
+            {
+                foreach (var line in bt.SanitizedDeviceLines.Take(12))
+                    sb.AppendLine($"- **外设摘要**：`{line}`");
+            }
+            sb.AppendLine();
+        }
     }
 
     internal static void AppendCommunityChecklistMarkdown(StringBuilder sb)

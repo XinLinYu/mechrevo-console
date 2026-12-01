@@ -114,8 +114,11 @@ public static class AppVersionInfo
 {
     public const string GitHubOwner = "XinLinYu";
     public const string GitHubRepo = "mechrevo-console";
+    public const string GitHubRepoSlug = $"{GitHubOwner}/{GitHubRepo}";
+    public const string GitHubProfileUrl = $"https://github.com/{GitHubOwner}";
+    public const string GitHubRepoUrl = $"https://github.com/{GitHubOwner}/{GitHubRepo}";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{GitHubOwner}/{GitHubRepo}/releases/latest";
-    public const string ReleasesPageUrl = $"https://github.com/{GitHubOwner}/{GitHubRepo}/releases";
+    public const string ReleasesPageUrl = $"{GitHubRepoUrl}/releases";
 
     public static SemVersion CurrentSemVersion { get; } = ResolveCurrentVersion();
     public static string CurrentVersionString => CurrentSemVersion.ToBareString();

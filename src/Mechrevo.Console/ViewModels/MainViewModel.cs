@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Mechrevo.Console.Services;
 using Mechrevo.Contracts;
@@ -5,6 +6,7 @@ using Mechrevo.Controls;
 using Mechrevo.Hardware.Core;
 using Mechrevo.Motion;
 using Microsoft.UI.Dispatching;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Mechrevo.Console.ViewModels;
 
@@ -132,8 +134,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             var svc = new BluetoothDeviceService();
-            var snap = await svc.CaptureFastSnapshotAsync();
-            _dispatcher.TryEnqueue(() => NotifyBluetoothSummary(snap.Devices.Count(d => d.IsConnected), snap.IsBluetoothEnabled));
+            var overrides = State.Preferences?.WirelessUsbOverrides;
+            var snap = await svc.CaptureFastSnapshotAsync(overrides);
+            int activeCount = snap.Devices.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || snap.IsBluetoothEnabled));
+            _dispatcher.TryEnqueue(() => NotifyBluetoothSummary(activeCount, snap.IsBluetoothEnabled));
         }
         catch { }
     }
@@ -236,6 +240,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _pollingBusy = true;
         try
         {
+            if (!_backend.ConnectedToElevatedService)
+            {
+                var promoted = await _backend.TryPromoteToElevatedServiceAsync();
+                if (promoted is not null)
+                {
+                    ApplyState(promoted);
+                    TelemetrySampled?.Invoke(promoted.Telemetry);
+                    return;
+                }
+            }
+
             var snap = await _backend.GetTelemetryAsync();
             State = State with
             {
@@ -534,6 +549,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (toast is not null) TriggerOsd(toast);
     }
 
+    public async Task UpdateWirelessUsbOverridesAsync(WirelessUsbOverrideSettings updated, HardwareOsdEvent? toast = null)
+    {
+        var normalized = updated.Normalized();
+        var nextPrefs = (State.Preferences ?? new AppPreferences()) with { WirelessUsbOverrides = normalized };
+        var st = await _backend.UpdatePreferencesAsync(nextPrefs);
+        ApplyState(st);
+        if (toast is not null) TriggerOsd(toast);
+    }
+
     public async Task UpdateAppBindingsAsync(AppBindingConfig config, HardwareOsdEvent? toast = null)
     {
         var st = await _backend.UpdateAppBindingsAsync(config);
@@ -588,6 +612,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OsdRequested?.Invoke(evt);
     }
 
+    public void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            var dp = new DataPackage();
+            dp.SetText(url);
+            Clipboard.SetContent(dp);
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "无法自动打开浏览器，已复制链接",
+                Subtitle = url,
+                AccentHex = "#14B8A6"
+            });
+        }
+    }
+
     public void DismissBanner() => IsStatusBannerVisible = false;
 
     public List<CommandPaletteItem> BuildCommandCatalog() => new()
@@ -599,8 +643,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         new("go-light", "前往：键盘背光", "自定义键盘灯光色彩、动态灯效与亮度", "页面", LucideGlyph.Keyboard, "lighting", () => NavigateRequested?.Invoke("lighting")),
         new("go-bat", "前往：电池养护", "设置 100% / 80% / 60% 充电保护上限", "页面", LucideGlyph.Battery, "battery", () => NavigateRequested?.Invoke("battery")),
         new("go-disp", "前往：显示与色彩", "护眼低蓝光、色温调节与出厂专业校色", "页面", LucideGlyph.Monitor, "display", () => NavigateRequested?.Invoke("display")),
-        new("go-bt", "前往：蓝牙设备", "查看已连接与已配对的蓝牙外设及实时电量", "页面", LucideGlyph.Bluetooth, "bluetooth", () => NavigateRequested?.Invoke("bluetooth")),
-        new("go-bt-taskbar", "配置：任务栏蓝牙电量显示", "自定义任务栏右侧电量样式、同屏数量与避让微调", "页面", LucideGlyph.Monitor, "bluetooth", () => NavigateRequested?.Invoke("bluetooth:taskbar")),
+        new("go-bt", "前往：无线外设", "查看蓝牙与 2.4G / 5.8G / 星闪 USB 无线接收器外设状态及实时电量", "页面", LucideGlyph.Bluetooth, "bluetooth", () => NavigateRequested?.Invoke("bluetooth")),
+        new("go-bt-taskbar", "配置：任务栏外设电量显示", "自定义任务栏右侧无线外设电量样式、同屏数量与避让微调", "页面", LucideGlyph.Monitor, "bluetooth", () => NavigateRequested?.Invoke("bluetooth:taskbar")),
         new("go-info", "前往：我的设备", "整机硬件配置清单、开机自启与原厂恢复设置", "页面", LucideGlyph.Cpu, "device", () => NavigateRequested?.Invoke("device")),
         new("mode-office", "切换至：办公静音", "安静低噪，适合会议办公与长续航", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Office)),
         new("mode-bal", "切换至：智能均衡", "日常推荐，自动平衡性能与温控", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Balanced)),
@@ -609,7 +653,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = UpdateGeneralAsync(State.General with { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
         new("bat-80", "开启电池 80% 均衡养护", "插电使用更护电芯，延长电池寿命", "快捷操作", LucideGlyph.Battery, "battery", () => _ = UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 })),
         new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync()),
-        new("check-update", "检查软件更新", $"当前版本 {AppVersionInfo.DisplayVersion}，查询 GitHub 最新正式版", "系统", LucideGlyph.ArrowUpCircle, "device", () => _ = CheckForUpdatesAsync(isManual: true))
+        new("check-update", "检查软件更新", $"当前版本 {AppVersionInfo.DisplayVersion}，查询 GitHub 最新正式版", "系统", LucideGlyph.ArrowUpCircle, "device", () => _ = CheckForUpdatesAsync(isManual: true)),
+        new("open-github", "前往：GitHub 项目主页", $"{AppVersionInfo.GitHubRepoSlug} · 查看源码、发布版与反馈问题", "开源", LucideGlyph.Github, "device", () => OpenExternalUrl(AppVersionInfo.GitHubRepoUrl))
     };
 
     public static string GetModeShortTitle(OperatingMode mode) => mode switch

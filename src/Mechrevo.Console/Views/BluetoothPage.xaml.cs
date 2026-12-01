@@ -28,16 +28,20 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
     private DeviceWatcher? _classicWatcher;
     private DeviceWatcher? _bleWatcher;
+    private DeviceWatcher? _usbHidWatcher;
     private CancellationTokenSource? _refreshCts;
     private BluetoothSnapshot _snapshot = new();
     private string? _selectedDeviceId;
     private string _activeFilter = "All";
     private DateTime _lastGattEnrichUtc = DateTime.MinValue;
+    private DateTime _lastUsbL2EnrichUtc = DateTime.MinValue;
     private bool _suppressSwitch;
     private bool _suppressTaskbarControls;
     private bool _hasLoadedOnce;
     private bool _isVisible;
     private bool _refreshInFlight;
+    private bool _pendingRefresh;
+    private bool _pendingAllowBleGatt;
 
     public BluetoothPage(MainViewModel vm, Action<string> navigate)
     {
@@ -46,19 +50,25 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         _navigate = navigate;
 
         BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
+        BezierMotionSystem.AttachFlatButtonMotion(ManageUsbBtn, ManageUsbIco);
         BezierMotionSystem.AttachFlatButtonMotion(TaskbarSettingsBtn, TaskbarSettingsIco);
         BezierMotionSystem.AttachFlatButtonMotion(RefreshBtBtn, RefreshBtIco);
         BezierMotionSystem.AttachFlatButtonMotion(OpenSysBtBtn, OpenSysBtIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopyBtInfoBtn, CopyBtInfoIco);
+        BezierMotionSystem.AttachFlatButtonMotion(CopyUsbDiagBtn, CopyUsbDiagIco);
 
-        // Adaptive 30s lightweight PnP refresh ONLY while BluetoothPage is active & foreground
+        // Adaptive 30s lightweight PnP refresh & 60s BLE GATT / USB L2 enrichment ONLY while active & foreground
         _pollTimer = DispatcherQueue.CreateTimer();
         _pollTimer.Interval = TimeSpan.FromSeconds(30);
         _pollTimer.IsRepeating = true;
         _pollTimer.Tick += (_, _) =>
         {
             if (_isVisible && !_vm.IsHardwareLocked)
-                _ = RefreshAsync(allowBleGatt: (DateTime.UtcNow - _lastGattEnrichUtc).TotalSeconds >= 60, showSpinner: false);
+            {
+                bool allowDeep = (DateTime.UtcNow - _lastGattEnrichUtc).TotalSeconds >= 60 ||
+                                 (DateTime.UtcNow - _lastUsbL2EnrichUtc).TotalSeconds >= 60;
+                _ = RefreshAsync(allowBleGatt: allowDeep, showSpinner: false);
+            }
         };
 
         // 400ms event debounce for OS Bluetooth device arrival/removal/update notifications
@@ -127,6 +137,8 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         HeroBatteryOrb.IsLightTheme = isLightTheme;
         RenderAll();
         SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
+        if (UsbManageBackdrop.Visibility == Visibility.Visible)
+            RebuildUsbCandidatesList();
     }
 
     private void StartWatchers()
@@ -157,6 +169,16 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             _bleWatcher.Start();
         }
         catch { }
+
+        try
+        {
+            const string hidSelector = "System.Devices.InterfaceClassGuid:=\"{4D1E55B2-F16F-11CF-88CB-001111000030}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
+            _usbHidWatcher = DeviceInformation.CreateWatcher(hidSelector);
+            _usbHidWatcher.Added += (_, _) => TriggerDebouncedRefresh();
+            _usbHidWatcher.Removed += (_, _) => TriggerDebouncedRefresh();
+            _usbHidWatcher.Start();
+        }
+        catch { }
     }
 
     private void StopWatchers()
@@ -174,6 +196,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         }
         StopOne(ref _classicWatcher);
         StopOne(ref _bleWatcher);
+        StopOne(ref _usbHidWatcher);
     }
 
     private void TriggerDebouncedRefresh()
@@ -199,8 +222,15 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
     private async Task RefreshAsync(bool allowBleGatt, bool showSpinner)
     {
-        if (_refreshInFlight) return;
+        if (_refreshInFlight)
+        {
+            _pendingRefresh = true;
+            _pendingAllowBleGatt |= allowBleGatt;
+            return;
+        }
         _refreshInFlight = true;
+        _pendingRefresh = false;
+        _pendingAllowBleGatt = false;
         CancelRefresh();
         var cts = new CancellationTokenSource();
         _refreshCts = cts;
@@ -223,37 +253,77 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
         try
         {
-            // Stage 1: Fast zero-wakeup PnP + AEP snapshot (<200ms typical, 2.5s hard timeout)
-            var snap = await _btService.CaptureFastSnapshotAsync(ct);
+            // Stage 1: Multi-channel zero-wakeup Bluetooth + USB L1 wireless receiver snapshot
+            var usbOverrides = _vm.State.Preferences?.WirelessUsbOverrides;
+            var snap = await _btService.CaptureFastSnapshotAsync(usbOverrides, ct);
             if (ct.IsCancellationRequested || !_isVisible) return;
 
-            _snapshot = snap;
-            _vm.NotifyBluetoothSummary(snap.Devices.Count(d => d.IsConnected), snap.IsBluetoothEnabled);
+            var rawFreshDevices = snap.Devices;
+            var mergedStage1 = BluetoothDeviceService.MergeWithPriorUsbEnrichment(rawFreshDevices, _snapshot.Devices);
+            _snapshot = snap with { Devices = mergedStage1 };
+            _vm.NotifyBluetoothSummary(
+                _snapshot.Devices.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || _snapshot.IsBluetoothEnabled)),
+                snap.IsBluetoothEnabled);
+            BezierMotionSystem.StopSpinnerRotation(ListLoadingSpinner);
+            ListLoadingPanel.Visibility = Visibility.Collapsed;
             EnsureValidSelection();
             RenderAll();
+            if (UsbManageBackdrop.Visibility == Visibility.Visible)
+                RebuildUsbCandidatesList();
 
-            // Stage 2: Bounded-concurrency BLE GATT enrichment ONLY for connected BLE devices
-            if (allowBleGatt && snap.IsBluetoothEnabled && snap.Devices.Any(d => d.IsConnected))
+            // Stage 2: Concurrency-capped BLE GATT (if BT on) + USB L2 protocol enrichment (independent of BT switch!)
+            if (allowBleGatt)
             {
-                _lastGattEnrichUtc = DateTime.UtcNow;
-                await _btService.EnrichConnectedBleDevicesAsync(
-                    snap.Devices,
-                    enriched =>
+                var enrichTasks = new List<Task>(2);
+
+                if (snap.IsBluetoothEnabled && rawFreshDevices.Any(d => !d.IsUsbWireless && d.IsConnected))
+                {
+                    _lastGattEnrichUtc = DateTime.UtcNow;
+                    enrichTasks.Add(_btService.EnrichConnectedBleDevicesAsync(
+                        rawFreshDevices,
+                        enriched =>
+                        {
+                            DispatcherQueue.TryEnqueue(() =>
+                            {
+                                if (ct.IsCancellationRequested || !_isVisible) return;
+                                int idx = _snapshot.Devices.FindIndex(d => d.Id == enriched.Id);
+                                if (idx >= 0)
+                                {
+                                    var updatedList = _snapshot.Devices.ToList();
+                                    updatedList[idx] = enriched;
+                                    _snapshot = _snapshot with { Devices = BluetoothDeviceService.SortUnifiedDevices(updatedList), UpdatedAtLocal = DateTime.Now };
+                                    RenderAll();
+                                }
+                            });
+                        },
+                        ct));
+                }
+
+                if (rawFreshDevices.Any(d => d.IsUsbWireless))
+                {
+                    _lastUsbL2EnrichUtc = DateTime.UtcNow;
+                    enrichTasks.Add(Task.Run(async () =>
                     {
+                        var enrichedAll = await _btService.EnrichUsbWirelessDevicesAsync(rawFreshDevices, ct).ConfigureAwait(false);
+                        if (ct.IsCancellationRequested) return;
                         DispatcherQueue.TryEnqueue(() =>
                         {
                             if (ct.IsCancellationRequested || !_isVisible) return;
-                            int idx = _snapshot.Devices.FindIndex(d => d.Id == enriched.Id);
-                            if (idx >= 0)
-                            {
-                                var updatedList = _snapshot.Devices.ToList();
-                                updatedList[idx] = enriched;
-                                _snapshot = _snapshot with { Devices = updatedList, UpdatedAtLocal = DateTime.Now };
-                                RenderAll();
-                            }
+                            var currentBt = _snapshot.Devices.Where(d => !d.IsUsbWireless);
+                            var updatedUsb = enrichedAll.Where(d => d.IsUsbWireless);
+                            var merged = BluetoothDeviceService.SortUnifiedDevices(currentBt.Concat(updatedUsb));
+                            _snapshot = _snapshot with { Devices = merged, UpdatedAtLocal = DateTime.Now };
+                            _vm.NotifyBluetoothSummary(
+                                merged.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || _snapshot.IsBluetoothEnabled)),
+                                _snapshot.IsBluetoothEnabled);
+                            EnsureValidSelection();
+                            RenderAll();
                         });
-                    },
-                    ct);
+                    }, ct));
+                }
+
+                if (enrichTasks.Count > 0)
+                    await Task.WhenAll(enrichTasks);
             }
         }
         catch { }
@@ -267,6 +337,14 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 RefreshBtBtn.IsEnabled = !_vm.IsHardwareLocked;
             }
             _refreshInFlight = false;
+
+            if (_pendingRefresh && _isVisible && !_vm.IsHardwareLocked)
+            {
+                bool nextGatt = _pendingAllowBleGatt;
+                _pendingRefresh = false;
+                _pendingAllowBleGatt = false;
+                DispatcherQueue.TryEnqueue(() => _ = RefreshAsync(allowBleGatt: nextGatt, showSpinner: false));
+            }
         }
     }
 
@@ -291,49 +369,67 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         BtMasterSwitch.SetStateSilently(snap.IsBluetoothEnabled);
         _suppressSwitch = false;
 
-        SummaryAdapterText.Text = string.IsNullOrWhiteSpace(snap.AdapterName) ? "未检测到蓝牙" : snap.AdapterName;
+        string btPart = !snap.HasBluetoothAdapter
+            ? "无蓝牙模块"
+            : (!snap.IsBluetoothEnabled ? "系统蓝牙已关闭" : (string.IsNullOrWhiteSpace(snap.AdapterName) ? "本机蓝牙" : snap.AdapterName));
+        SummaryAdapterText.Text = snap.UsbReceiverCount > 0
+            ? $"{btPart} / {snap.UsbReceiverCount} 个接收器"
+            : btPart;
 
-        int connectedCount = snap.Devices.Count(d => d.IsConnected);
-        int totalCount = snap.Devices.Count;
-        SummaryConnText.Text = !snap.HasBluetoothAdapter
-            ? "未检测到适配器"
-            : (!snap.IsBluetoothEnabled ? "蓝牙已关闭" : $"{connectedCount} 台已连接 · 共 {totalCount} 台");
-        SummaryConnText.Foreground = ThemeBrushHelper.Get(
-            snap.IsBluetoothEnabled && connectedCount > 0 ? "AccentTealBrush" : "TextMutedBrush", light);
+        int connectedCount = snap.Devices.Count(d => d.EffectiveConnectionState == WirelessConnectionState.Connected);
+        int receiverPresentCount = snap.Devices.Count(d => d.EffectiveConnectionState == WirelessConnectionState.ReceiverPresent);
+        int activeCount = connectedCount + receiverPresentCount;
+        int offlineCount = snap.Devices.Count - activeCount;
 
-        var connectedWithBat = snap.Devices.Where(d => d.IsConnected && d.BatteryPercent.HasValue).ToList();
-        int chargingCount = connectedWithBat.Count(d => d.IsCharging);
-        if (!snap.IsBluetoothEnabled)
+        if (activeCount > 0)
         {
-            SummaryBatText.Text = "—";
-            SummaryBatText.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+            SummaryConnText.Text = receiverPresentCount > 0
+                ? $"{connectedCount} 台已连接 / {receiverPresentCount} 台接收器已接入"
+                : $"{connectedCount} 台已连接 / 共 {snap.Devices.Count} 台";
+            SummaryConnText.Foreground = ThemeBrushHelper.Get(connectedCount > 0 ? "AccentTealBrush" : "TextPrimaryBrush", light);
         }
-        else if (connectedWithBat.Count == 0)
+        else if (!snap.HasBluetoothAdapter && snap.UsbReceiverCount == 0)
         {
-            SummaryBatText.Text = connectedCount > 0 ? "暂无电量信息" : "—";
+            SummaryConnText.Text = "未检测到蓝牙与接收器";
+            SummaryConnText.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+        }
+        else
+        {
+            SummaryConnText.Text = !snap.IsBluetoothEnabled && snap.UsbReceiverCount == 0 ? "蓝牙已关闭" : $"0 台在线 / 共 {snap.Devices.Count} 台";
+            SummaryConnText.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+        }
+
+        // Battery summary covers ALL active peripherals (Bluetooth when BT is on + USB wireless regardless of BT switch!)
+        var activeWithBat = snap.Devices
+            .Where(d => d.IsOnlineOrReceiverPresent && d.BatteryPercent.HasValue && (d.IsUsbWireless || snap.IsBluetoothEnabled))
+            .ToList();
+        int chargingCount = activeWithBat.Count(d => d.IsCharging);
+        if (activeWithBat.Count == 0)
+        {
+            SummaryBatText.Text = activeCount > 0 ? "暂无电量信息" : "—";
             SummaryBatText.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
         }
         else
         {
-            int minBat = connectedWithBat.Min(d => d.BatteryPercent!.Value);
+            int minBat = activeWithBat.Min(d => d.BatteryPercent!.Value);
             SummaryBatText.Text = chargingCount > 0
-                ? $"{chargingCount} 台充电中 · 最低 {minBat}%"
-                : (minBat <= 20 ? $"最低电量 {minBat}% · 建议充电" : $"最低电量 {minBat}% · 电量充足");
+                ? $"{chargingCount} 台充电中 / 最低 {minBat}%"
+                : (minBat <= 20 ? $"最低电量 {minBat}% / 建议充电" : $"最低电量 {minBat}% / 电量充足");
             SummaryBatText.Foreground = ThemeBrushHelper.Get(
                 minBat <= 20 ? "AccentRoseBrush" : (chargingCount > 0 ? "AccentGreenBrush" : "AccentTealBrush"), light);
         }
 
         LastUpdatedText.Text = snap.UpdatedAtLocal == default ? "等待刷新" : $"{snap.UpdatedAtLocal:HH:mm:ss} 更新";
 
-        RenderFilterStrip(connectedCount, totalCount - connectedCount, light);
+        RenderFilterStrip(activeCount, offlineCount, light);
         RenderDeviceList(light);
         RenderSelectedDetail(light);
     }
 
-    private void RenderFilterStrip(int connected, int offline, bool light)
+    private void RenderFilterStrip(int onlineOrPresent, int offline, bool light)
     {
-        FilterAllBtn.Content = $"全部 ({connected + offline})";
-        FilterConnBtn.Content = $"已连接 ({connected})";
+        FilterAllBtn.Content = $"全部 ({onlineOrPresent + offline})";
+        FilterConnBtn.Content = $"在线 ({onlineOrPresent})";
         FilterOffBtn.Content = $"未连接 ({offline})";
 
         var actBg = ThemeBrushHelper.Get("AccentTealWashStrongBrush", light);
@@ -356,28 +452,33 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         DeviceListPanel.Children.Clear();
         EmptyStateIllus.IsLightTheme = light;
 
-        if (!_snapshot.HasBluetoothAdapter)
+        // Only show empty state when BOTH Bluetooth and USB wireless lists are empty (BT off must NEVER hide USB receivers!)
+        if (_snapshot.Devices.Count == 0)
         {
             DeviceListScroll.Visibility = Visibility.Collapsed;
             ListEmptyPanel.Visibility = Visibility.Visible;
-            EmptyStateTitle.Text = "未检测到蓝牙模块";
-            EmptyStateSub.Text = "请确认电脑已配备蓝牙硬件并正常安装驱动";
-            return;
-        }
-
-        if (!_snapshot.IsBluetoothEnabled && _snapshot.Devices.Count == 0)
-        {
-            DeviceListScroll.Visibility = Visibility.Collapsed;
-            ListEmptyPanel.Visibility = Visibility.Visible;
-            EmptyStateTitle.Text = "蓝牙已关闭";
-            EmptyStateSub.Text = "打开右上角蓝牙开关后即可查看已连接设备与实时电量";
+            if (!_snapshot.HasBluetoothAdapter)
+            {
+                EmptyStateTitle.Text = "未检测到蓝牙或无线接收器";
+                EmptyStateSub.Text = "插入 2.4G / 5.8G / 星闪 USB 接收器即可观测；若未自动识别可点击右上角「USB 接收器」手动纳管";
+            }
+            else if (!_snapshot.IsBluetoothEnabled)
+            {
+                EmptyStateTitle.Text = "系统蓝牙已关闭，且未接入 USB 接收器";
+                EmptyStateSub.Text = "打开右上角「系统蓝牙」开关，或插入 USB 无线接收器后即可查看实时状态与电量";
+            }
+            else
+            {
+                EmptyStateTitle.Text = "暂未发现无线外设";
+                EmptyStateSub.Text = "可在系统蓝牙设置中添加配对设备，或插入 USB 无线接收器";
+            }
             return;
         }
 
         var filtered = _activeFilter switch
         {
-            "Connected" => _snapshot.Devices.Where(d => d.IsConnected).ToList(),
-            "Offline" => _snapshot.Devices.Where(d => !d.IsConnected).ToList(),
+            "Connected" => _snapshot.Devices.Where(d => d.IsOnlineOrReceiverPresent).ToList(),
+            "Offline" => _snapshot.Devices.Where(d => !d.IsOnlineOrReceiverPresent).ToList(),
             _ => _snapshot.Devices
         };
 
@@ -385,21 +486,29 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         {
             DeviceListScroll.Visibility = Visibility.Collapsed;
             ListEmptyPanel.Visibility = Visibility.Visible;
-            EmptyStateTitle.Text = _activeFilter == "Connected" ? "当前没有已连接的蓝牙设备" : "暂未发现已配对设备";
-            EmptyStateSub.Text = "可点击右上角「系统蓝牙设置」连接或配对新的外设";
+            EmptyStateTitle.Text = _activeFilter == "Connected" ? "当前没有在线的无线外设" : "当前没有未连接的设备";
+            EmptyStateSub.Text = "可切换筛选查看全部设备，或点击右上角「USB 接收器」管理外部 USB 外设";
             return;
         }
 
         ListEmptyPanel.Visibility = Visibility.Collapsed;
         DeviceListScroll.Visibility = Visibility.Visible;
 
-        var connectedList = filtered.Where(d => d.IsConnected).ToList();
-        var offlineList = filtered.Where(d => !d.IsConnected).ToList();
+        var connectedList = filtered.Where(d => d.EffectiveConnectionState == WirelessConnectionState.Connected).ToList();
+        var receiverPresentList = filtered.Where(d => d.EffectiveConnectionState == WirelessConnectionState.ReceiverPresent).ToList();
+        var offlineList = filtered.Where(d => d.EffectiveConnectionState == WirelessConnectionState.Offline).ToList();
 
         if (connectedList.Count > 0)
         {
             DeviceListPanel.Children.Add(BuildSectionHeader($"已连接 ({connectedList.Count})", light));
             foreach (var dev in connectedList)
+                DeviceListPanel.Children.Add(BuildDeviceRow(dev, light));
+        }
+
+        if (receiverPresentList.Count > 0)
+        {
+            DeviceListPanel.Children.Add(BuildSectionHeader($"接收器已接入 ({receiverPresentList.Count})", light));
+            foreach (var dev in receiverPresentList)
                 DeviceListPanel.Children.Add(BuildDeviceRow(dev, light));
         }
 
@@ -428,8 +537,11 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
     private UIElement BuildDeviceRow(BluetoothDeviceSnapshot dev, bool light)
     {
+        var state = dev.EffectiveConnectionState;
+        bool isConn = state == WirelessConnectionState.Connected;
+        bool isRxPresent = state == WirelessConnectionState.ReceiverPresent;
         bool isSelected = string.Equals(dev.Id, _selectedDeviceId, StringComparison.OrdinalIgnoreCase);
-        bool isLow = dev.IsConnected && dev.BatteryPercent.HasValue && dev.BatteryPercent.Value <= 20;
+        bool isLow = (isConn || isRxPresent) && dev.BatteryPercent.HasValue && dev.BatteryPercent.Value <= 20;
 
         var hairline = ThemeBrushHelper.Get("HairlineBrush", light);
         var hairlineStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
@@ -447,7 +559,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             BorderBrush = hairline,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Background = isSelected ? tealWash : new SolidColorBrush(Colors.Transparent),
-            Opacity = dev.IsConnected ? 1.0 : 0.72
+            Opacity = isConn ? 1.0 : (isRxPresent ? 0.92 : 0.72)
         };
 
         var grid = new Grid { Padding = new Thickness(0) };
@@ -478,7 +590,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             {
                 Category = dev.Category,
                 GraphicSize = 26,
-                IsConnected = dev.IsConnected,
+                IsConnected = isConn,
                 IsCharging = dev.IsCharging,
                 IsLowBattery = isLow,
                 IsLightTheme = light
@@ -496,16 +608,10 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = primaryFg,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 175
+            MaxWidth = 165
         });
 
-        string shortProto = dev.Transport switch
-        {
-            BluetoothTransportKind.DualMode => "双模",
-            BluetoothTransportKind.Ble => "低功耗",
-            BluetoothTransportKind.Classic => "经典",
-            _ => ""
-        };
+        string shortProto = BluetoothDeviceClassifier.GetShortProtocolBadge(dev.Transport);
         if (!string.IsNullOrEmpty(shortProto))
         {
             topLine.Children.Add(new Border
@@ -520,18 +626,21 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 {
                     Text = shortProto,
                     FontSize = 10,
-                    Foreground = dev.IsConnected ? tealFg : mutedFg
+                    Foreground = isConn ? tealFg : (isRxPresent ? primaryFg : mutedFg)
                 }
             });
         }
         textCol.Children.Add(topLine);
 
-        string subStatus = dev.IsConnected
-            ? (dev.IsCharging ? "充电中" : "已连接")
-            : FormatLastConnectedShort(dev.LastConnectedLocal);
+        string subStatus = state switch
+        {
+            WirelessConnectionState.Connected => dev.IsCharging ? "充电中" : "已连接",
+            WirelessConnectionState.ReceiverPresent => "接收器已接入",
+            _ => FormatLastConnectedShort(dev.LastConnectedLocal)
+        };
         textCol.Children.Add(new TextBlock
         {
-            Text = $"{dev.CategoryLabel} · {subStatus}",
+            Text = $"{dev.CategoryLabel} / {subStatus}",
             FontSize = 11.5,
             Foreground = mutedFg,
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -540,7 +649,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         inner.Children.Add(textCol);
 
         // Right Battery Readout + Micro Bar
-        if (dev.BatteryPercent.HasValue)
+        if ((isConn || isRxPresent) && dev.BatteryPercent.HasValue)
         {
             var batStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 4 };
             var batRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right };
@@ -574,7 +683,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         {
             var na = new TextBlock
             {
-                Text = "暂不支持",
+                Text = isRxPresent ? "暂不支持电量" : (isConn ? "暂不支持" : "—"),
                 FontSize = 11,
                 Foreground = mutedFg,
                 VerticalAlignment = VerticalAlignment.Center
@@ -609,9 +718,9 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         {
             DetailContentGrid.Visibility = Visibility.Collapsed;
             DetailEmptyPanel.Visibility = Visibility.Visible;
-            DetailEmptyText.Text = !_snapshot.HasBluetoothAdapter
-                ? "当前未检测到可用蓝牙适配器"
-                : (!_snapshot.IsBluetoothEnabled ? "打开蓝牙后即可查看设备详情" : "在左侧选择任意蓝牙设备查看详情");
+            DetailEmptyText.Text = _snapshot.Devices.Count == 0
+                ? "暂未发现无线外设或已接入的 USB 无线接收器"
+                : "在左侧选择任意无线外设查看详情";
             HeroBatteryOrb.SetExternalPaused(true);
             return;
         }
@@ -620,7 +729,10 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         DetailContentGrid.Visibility = Visibility.Visible;
         HeroBatteryOrb.SetExternalPaused(false);
 
-        bool isLow = dev.IsConnected && dev.BatteryPercent.HasValue && dev.BatteryPercent.Value <= 20;
+        var state = dev.EffectiveConnectionState;
+        bool isConn = state == WirelessConnectionState.Connected;
+        bool isRxPresent = state == WirelessConnectionState.ReceiverPresent;
+        bool isLow = (isConn || isRxPresent) && dev.BatteryPercent.HasValue && dev.BatteryPercent.Value <= 20;
         var accentBrush = GetSemanticBatteryBrush(dev, light);
         var subtleBg = ThemeBrushHelper.Get("SurfaceSubtleBrush", light);
         var hairline = ThemeBrushHelper.Get("HairlineBrush", light);
@@ -628,23 +740,28 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         var secondaryFg = ThemeBrushHelper.Get("TextSecondaryBrush", light);
 
         HeroDeviceIllus.Category = dev.Category;
-        HeroDeviceIllus.IsConnected = dev.IsConnected;
+        HeroDeviceIllus.IsConnected = isConn;
         HeroDeviceIllus.IsCharging = dev.IsCharging;
         HeroDeviceIllus.IsLowBattery = isLow;
         HeroDeviceIllus.IsLightTheme = light;
         HeroStatusDot.Fill = accentBrush;
 
         HeroDeviceName.Text = dev.Name;
-        HeroConnBadgeText.Text = dev.IsConnected ? (dev.IsCharging ? "已连接 · 充电中" : "已连接") : "未连接";
-        HeroConnBadgeText.Foreground = accentBrush;
-        HeroConnBadge.BorderBrush = dev.IsConnected ? accentBrush : hairlineStrong;
-        HeroConnBadge.Background = !dev.IsConnected
+        HeroConnBadgeText.Text = state switch
+        {
+            WirelessConnectionState.Connected => dev.IsCharging ? "已连接 / 充电中" : "已连接",
+            WirelessConnectionState.ReceiverPresent => dev.BatteryPercent.HasValue ? "接收器已接入 / 标准电量" : "接收器已接入",
+            _ => "未连接"
+        };
+        HeroConnBadgeText.Foreground = isConn ? accentBrush : (isRxPresent ? secondaryFg : ThemeBrushHelper.Get("TextMutedBrush", light));
+        HeroConnBadge.BorderBrush = isConn ? accentBrush : hairlineStrong;
+        HeroConnBadge.Background = !isConn
             ? subtleBg
             : ThemeBrushHelper.Get(dev.IsCharging ? "AccentGreenWashBrush" : (isLow ? "AccentTealWashBrush" : "AccentTealWashStrongBrush"), light);
 
-        string vendor = string.IsNullOrWhiteSpace(dev.Manufacturer) ? "蓝牙外设" : dev.Manufacturer;
+        string vendor = string.IsNullOrWhiteSpace(dev.Manufacturer) ? (dev.IsUsbWireless ? "USB 无线外设" : "蓝牙外设") : dev.Manufacturer;
         string model = string.IsNullOrWhiteSpace(dev.ModelName) ? dev.CategoryLabel : dev.ModelName;
-        HeroVendorModel.Text = string.Equals(vendor, model, StringComparison.OrdinalIgnoreCase) ? model : $"{vendor} · {model}";
+        HeroVendorModel.Text = string.Equals(vendor, model, StringComparison.OrdinalIgnoreCase) ? model : $"{vendor} / {model}";
 
         HeroCapabilitiesPanel.Children.Clear();
         foreach (var cap in dev.FriendlyCapabilities.Take(4))
@@ -661,7 +778,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         }
 
         // Update Dual-Layer Interleaved Liquid Wave Battery Orb
-        HeroBatteryOrb.SetBatteryState(dev.BatteryPercent, dev.IsConnected, dev.IsCharging, light);
+        HeroBatteryOrb.SetBatteryState(dev.BatteryPercent, isConn || (isRxPresent && dev.BatteryPercent.HasValue), dev.IsCharging, light);
 
         // Optional Multi-Battery Cells (e.g. TWS Left / Right / Charging Case)
         MultiBatteryStrip.Children.Clear();
@@ -718,20 +835,65 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             MultiBatteryStrip.Visibility = Visibility.Collapsed;
         }
 
-        // Friendly specification matrix
+        CopyUsbDiagBtn.Visibility = dev.IsUsbWireless && !string.IsNullOrWhiteSpace(dev.DiagnosticDescriptor)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        // Friendly adaptive specification matrix
         SpecCategory.Text = dev.CategoryLabel;
         SpecTransport.Text = dev.TransportLabel;
-        SpecMac.Text = string.IsNullOrWhiteSpace(dev.MacAddress) ? "—" : dev.MacAddress;
         SpecManufacturer.Text = string.IsNullOrWhiteSpace(dev.Manufacturer) ? "—" : dev.Manufacturer;
-        SpecModel.Text = string.IsNullOrWhiteSpace(dev.ModelName) ? "—" : dev.ModelName;
         SpecFirmware.Text = string.IsNullOrWhiteSpace(dev.FirmwareVersion) ? "—" : dev.FirmwareVersion;
-        SpecSignal.Text = dev.IsConnected ? (string.IsNullOrWhiteSpace(dev.SignalLabel) ? "连接稳定" : dev.SignalLabel) : "—";
-        SpecLastConnected.Text = dev.IsConnected ? "当前在线" : FormatLastConnectedFull(dev.LastConnectedLocal);
+
+        if (dev.IsUsbWireless)
+        {
+            SpecMacLabel.Text = "硬件标识 (VID/PID)";
+            SpecMac.Text = string.IsNullOrWhiteSpace(dev.UsbHardwareKey) ? "—" : dev.UsbHardwareKey;
+            SpecModel.Text = dev.ReceiverSlotIndex.HasValue
+                ? $"{(string.IsNullOrWhiteSpace(dev.ModelName) ? dev.Name : dev.ModelName)}（槽位 #{dev.ReceiverSlotIndex.Value}）"
+                : (string.IsNullOrWhiteSpace(dev.ModelName) ? "—" : dev.ModelName);
+
+            SpecSignalLabel.Text = "协议通道";
+            string protoText = string.IsNullOrWhiteSpace(dev.ProtocolFamily) ? "L1 通用 USB 枚举" : dev.ProtocolFamily;
+            if (dev.BatteryVoltageMv.HasValue)
+                protoText += $" ({dev.BatteryVoltageMv.Value / 1000.0:F2}V)";
+            else if (!string.IsNullOrWhiteSpace(dev.SignalLabel))
+                protoText += $" / {dev.SignalLabel}";
+            SpecSignal.Text = protoText;
+
+            SpecLastConnectedLabel.Text = "接收器状态";
+            SpecLastConnected.Text = state switch
+            {
+                WirelessConnectionState.Connected => string.IsNullOrWhiteSpace(dev.ReceiverName)
+                    ? "无线链路在线"
+                    : $"在线（{dev.ReceiverName}）",
+                WirelessConnectionState.ReceiverPresent => dev.BatteryPercent.HasValue
+                    ? "接收器在位（已读取标准电量，远端链路待确认）"
+                    : "接收器在位（远端链路与电量暂不支持读取）",
+                _ => "接收器在位，外设已关机或休眠"
+            };
+        }
+        else
+        {
+            SpecMacLabel.Text = "蓝牙地址";
+            SpecMac.Text = string.IsNullOrWhiteSpace(dev.MacAddress) ? "—" : dev.MacAddress;
+            SpecModel.Text = string.IsNullOrWhiteSpace(dev.ModelName) ? "—" : dev.ModelName;
+            SpecSignalLabel.Text = "信号状态";
+            SpecSignal.Text = isConn ? (string.IsNullOrWhiteSpace(dev.SignalLabel) ? "连接稳定" : dev.SignalLabel) : "—";
+            SpecLastConnectedLabel.Text = "最近连接";
+            string lastConnText = FormatLastConnectedFull(dev.LastConnectedLocal);
+            SpecLastConnected.Text = isConn
+                ? "当前在线"
+                : (dev.LastKnownBatteryPercent.HasValue ? $"{lastConnText}（上次电量 {dev.LastKnownBatteryPercent.Value}%）" : lastConnText);
+        }
     }
 
     private static Brush GetSemanticBatteryBrush(BluetoothDeviceSnapshot dev, bool light)
     {
-        if (!dev.IsConnected) return ThemeBrushHelper.Get("TextMutedBrush", light);
+        var state = dev.EffectiveConnectionState;
+        if (state == WirelessConnectionState.Offline) return ThemeBrushHelper.Get("TextMutedBrush", light);
+        if (state == WirelessConnectionState.ReceiverPresent && !dev.BatteryPercent.HasValue)
+            return ThemeBrushHelper.Get("TextSecondaryBrush", light);
         if (dev.IsCharging) return ThemeBrushHelper.Get("AccentGreenBrush", light);
         if (dev.BatteryPercent.HasValue && dev.BatteryPercent.Value <= 20) return ThemeBrushHelper.Get("AccentRoseBrush", light);
         return ThemeBrushHelper.Get("AccentTealBrush", light);
@@ -812,7 +974,9 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         string batStr = dev.BatteryPercent.HasValue
             ? $"{dev.BatteryPercent.Value}%{(dev.IsCharging ? "（充电中）" : "")}"
             : "暂不支持";
-        string text = $"{dev.Name}\n设备类型：{dev.CategoryLabel}\n连接方式：{dev.TransportLabel}\n蓝牙地址：{SpecMac.Text}\n品牌厂商：{SpecManufacturer.Text}\n设备型号：{SpecModel.Text}\n固件版本：{SpecFirmware.Text}\n剩余电量：{batStr}";
+        string text = dev.IsUsbWireless
+            ? $"{dev.Name}\n设备类型：{dev.CategoryLabel}\n连接方式：{dev.TransportLabel}\n硬件标识：{SpecMac.Text}\n品牌厂商：{SpecManufacturer.Text}\n设备型号：{SpecModel.Text}\n固件版本：{SpecFirmware.Text}\n协议通道：{SpecSignal.Text}\n剩余电量：{batStr}\n诊断特征：{dev.DiagnosticDescriptor}"
+            : $"{dev.Name}\n设备类型：{dev.CategoryLabel}\n连接方式：{dev.TransportLabel}\n蓝牙地址：{SpecMac.Text}\n品牌厂商：{SpecManufacturer.Text}\n设备型号：{SpecModel.Text}\n固件版本：{SpecFirmware.Text}\n剩余电量：{batStr}";
         var dp = new DataPackage();
         dp.SetText(text);
         Clipboard.SetContent(dp);
@@ -822,6 +986,219 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             Subtitle = $"已复制「{dev.Name}」的详细参数"
         });
     }
+
+    private void CopyUsbDiag_Click(object sender, RoutedEventArgs e)
+    {
+        var dev = _snapshot.Devices.FirstOrDefault(d => string.Equals(d.Id, _selectedDeviceId, StringComparison.OrdinalIgnoreCase));
+        if (dev is null || string.IsNullOrWhiteSpace(dev.DiagnosticDescriptor)) return;
+        BezierMotionSystem.TriggerIconImpulse(CopyUsbDiagIco, scalePeak: 1.16f);
+
+        var dp = new DataPackage();
+        dp.SetText($"{dev.Name} | {dev.TransportLabel} | {dev.ProtocolFamily} | {dev.DiagnosticDescriptor}");
+        Clipboard.SetContent(dp);
+        _vm.TriggerOsd(new HardwareOsdEvent
+        {
+            Title = "USB 诊断特征已复制",
+            Subtitle = "已复制去敏 VID/PID 与 HID 接口摘要，可用于补充新协议"
+        });
+    }
+
+    #region Manage External USB Receivers Modal (ADR-0011 Q9)
+
+    private WirelessUsbOverrideSettings GetCurrentUsbOverrides() =>
+        (_vm.State.Preferences.WirelessUsbOverrides ?? new WirelessUsbOverrideSettings()).Normalized();
+
+    private void OpenUsbManage_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(ManageUsbIco, scalePeak: 1.14f);
+        RebuildUsbCandidatesList();
+        BezierMotionSystem.ShowModal(UsbManageBackdrop, UsbManagePanel);
+    }
+
+    private void CloseUsbManageModal() =>
+        BezierMotionSystem.HideModal(UsbManageBackdrop, UsbManagePanel);
+
+    private void CloseUsbManage_Click(object sender, RoutedEventArgs e) => CloseUsbManageModal();
+    private void UsbManageBackdrop_Tapped(object sender, TappedRoutedEventArgs e) => CloseUsbManageModal();
+    private void UsbManagePanel_Tapped(object sender, TappedRoutedEventArgs e) => e.Handled = true;
+
+    private void RebuildUsbCandidatesList()
+    {
+        UsbCandidatesPanel.Children.Clear();
+        bool light = _vm.IsLightTheme;
+        var overrides = GetCurrentUsbOverrides();
+        var incSet = new HashSet<string>(overrides.IncludedHardwareKeys, StringComparer.OrdinalIgnoreCase);
+        var ignSet = new HashSet<string>(overrides.IgnoredHardwareKeys, StringComparer.OrdinalIgnoreCase);
+
+        var hairline = ThemeBrushHelper.Get("HairlineBrush", light);
+        var primaryFg = ThemeBrushHelper.Get("TextPrimaryBrush", light);
+        var secondaryFg = ThemeBrushHelper.Get("TextSecondaryBrush", light);
+        var mutedFg = ThemeBrushHelper.Get("TextMutedBrush", light);
+        var tealFg = ThemeBrushHelper.Get("AccentTealBrush", light);
+        var tealWash = ThemeBrushHelper.Get("AccentTealWashBrush", light);
+        var subtleBg = ThemeBrushHelper.Get("SurfaceSubtleBrush", light);
+
+        var list = _snapshot.ExternalUsbCandidates;
+        UsbManageCountText.Text = $"检测到 {list.Count} 个外部 USB 外设候选";
+
+        if (list.Count == 0)
+        {
+            UsbCandidatesPanel.Children.Add(new TextBlock
+            {
+                Text = "当前未检测到外接 USB 键鼠、耳机或手柄设备。插入无线接收器后点击「刷新」即可查看。",
+                FontSize = 12,
+                Foreground = mutedFg,
+                Margin = new Thickness(20, 28, 20, 28),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            return;
+        }
+
+        foreach (var cand in list)
+        {
+            bool isManInc = incSet.Contains(cand.HardwareKey);
+            bool isManIgn = ignSet.Contains(cand.HardwareKey);
+            bool effectiveIncluded = (cand.AutoDetectedAsWireless && !isManIgn) || isManInc;
+
+            var row = new Grid
+            {
+                Padding = new Thickness(20, 12, 20, 12),
+                BorderBrush = hairline,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                ColumnSpacing = 12
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = cand.Name,
+                FontSize = 13,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = primaryFg,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 300
+            });
+
+            string statusTag = isManInc
+                ? "已手动纳管"
+                : (isManIgn ? "已手动忽略" : (cand.AutoDetectedAsWireless ? "自动识别无线" : "自动排除（有线/普通）"));
+            titleLine.Children.Add(new Border
+            {
+                Background = effectiveIncluded ? tealWash : subtleBg,
+                BorderBrush = effectiveIncluded ? tealFg : hairline,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(6, 1, 6, 1),
+                Child = new TextBlock { Text = statusTag, FontSize = 10, Foreground = effectiveIncluded ? tealFg : mutedFg }
+            });
+            left.Children.Add(titleLine);
+
+            string mfgPart = string.IsNullOrWhiteSpace(cand.Manufacturer) ? "" : $"{cand.Manufacturer} / ";
+            left.Children.Add(new TextBlock
+            {
+                Text = $"{mfgPart}{cand.CategoryLabel} / {cand.HardwareKey}",
+                FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
+                FontSize = 11,
+                Foreground = secondaryFg,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(left, 0);
+            row.Children.Add(left);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            string capturedKey = cand.HardwareKey;
+            string capturedDiag = cand.DiagnosticSummary;
+            string capturedName = cand.Name;
+
+            if (isManInc || isManIgn)
+            {
+                var resetBtn = new Button
+                {
+                    Style = (Style)Application.Current.Resources["FlatActionButtonStyle"],
+                    Height = 26,
+                    Padding = new Thickness(10, 0, 10, 0),
+                    Content = "恢复自动",
+                    FontSize = 11.5
+                };
+                resetBtn.Click += async (_, _) => await ApplyUsbOverrideAsync(capturedKey, include: null);
+                actions.Children.Add(resetBtn);
+            }
+
+            if (!effectiveIncluded)
+            {
+                var incBtn = new Button
+                {
+                    Style = (Style)Application.Current.Resources["FlatActionButtonStyle"],
+                    Height = 26,
+                    Padding = new Thickness(10, 0, 10, 0),
+                    BorderBrush = tealFg,
+                    Background = tealWash,
+                    Foreground = tealFg,
+                    Content = "标为无线接收器",
+                    FontSize = 11.5
+                };
+                incBtn.Click += async (_, _) => await ApplyUsbOverrideAsync(capturedKey, include: true);
+                actions.Children.Add(incBtn);
+            }
+            else
+            {
+                var ignBtn = new Button
+                {
+                    Style = (Style)Application.Current.Resources["FlatActionButtonStyle"],
+                    Height = 26,
+                    Padding = new Thickness(10, 0, 10, 0),
+                    Content = "忽略",
+                    FontSize = 11.5
+                };
+                ignBtn.Click += async (_, _) => await ApplyUsbOverrideAsync(capturedKey, include: false);
+                actions.Children.Add(ignBtn);
+            }
+
+            if (!string.IsNullOrWhiteSpace(capturedDiag))
+            {
+                var copyBtn = new Button
+                {
+                    Style = (Style)Application.Current.Resources["FlatActionButtonStyle"],
+                    Height = 26,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    Content = "复制特征",
+                    FontSize = 11
+                };
+                copyBtn.Click += (_, _) =>
+                {
+                    var dp = new DataPackage();
+                    dp.SetText($"{capturedName} | {capturedDiag}");
+                    Clipboard.SetContent(dp);
+                    _vm.TriggerOsd(new HardwareOsdEvent { Title = "特征已复制", Subtitle = capturedKey });
+                };
+                actions.Children.Add(copyBtn);
+            }
+
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
+            UsbCandidatesPanel.Children.Add(row);
+        }
+    }
+
+    private async Task ApplyUsbOverrideAsync(string hardwareKey, bool? include)
+    {
+        var cur = GetCurrentUsbOverrides();
+        var inc = cur.IncludedHardwareKeys.Where(k => !string.Equals(k, hardwareKey, StringComparison.OrdinalIgnoreCase)).ToList();
+        var ign = cur.IgnoredHardwareKeys.Where(k => !string.Equals(k, hardwareKey, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (include == true) inc.Add(hardwareKey);
+        else if (include == false) ign.Add(hardwareKey);
+
+        var next = new WirelessUsbOverrideSettings { IncludedHardwareKeys = inc, IgnoredHardwareKeys = ign }.Normalized();
+        await _vm.UpdateWirelessUsbOverridesAsync(next);
+        await RefreshAsync(allowBleGatt: true, showSpinner: false);
+        RebuildUsbCandidatesList();
+    }
+
+    #endregion
 
     #region Taskbar Bluetooth Battery Display Settings Modal
 
@@ -836,9 +1213,17 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
     public bool TryCloseModalOnEscape()
     {
-        if (TaskbarSettingsBackdrop.Visibility != Visibility.Visible) return false;
-        CloseTaskbarSettingsModal();
-        return true;
+        if (UsbManageBackdrop.Visibility == Visibility.Visible)
+        {
+            CloseUsbManageModal();
+            return true;
+        }
+        if (TaskbarSettingsBackdrop.Visibility == Visibility.Visible)
+        {
+            CloseTaskbarSettingsModal();
+            return true;
+        }
+        return false;
     }
 
     private async void OpenTaskbarSettings_Click(object sender, RoutedEventArgs e)

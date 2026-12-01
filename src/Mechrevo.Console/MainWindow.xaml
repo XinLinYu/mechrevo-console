@@ -102,7 +102,7 @@
                   <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ctrl:LucideIcon Grid.Column="0" Glyph="Search" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
-                <TextBlock Grid.Column="1" Text="搜索性能、蓝牙设备、应用绑定或显示设置..." FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" Text="搜索性能、无线外设、应用绑定或显示设置..." FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <Border Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
                   <TextBlock Text="Ctrl+K" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" />
                 </Border>
@@ -293,7 +293,7 @@
                 <Grid ColumnSpacing="11">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_bluetooth" Glyph="Bluetooth" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-                  <TextBlock x:Name="NavLbl_bluetooth" Grid.Column="1" Text="蓝牙设备" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavLbl_bluetooth" Grid.Column="1" Text="无线外设" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
                   <TextBlock x:Name="NavMeta_bluetooth" Grid.Column="2" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
                 </Grid>
               </Button>

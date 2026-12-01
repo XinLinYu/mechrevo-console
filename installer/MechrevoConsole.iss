@@ -31,7 +31,7 @@
 
 #define MyAppName "机械革命控制台"
 #define MyAppEnglishName "Mechrevo Console"
-#define MyAppPublisher "Mechrevo Console Open Rebuilt"
+#define MyAppPublisher "XinLinYu"
 #define MyAppURL "https://github.com/XinLinYu/mechrevo-console"
 #define MyAppId "{{7E8C4A9B-5F32-4C19-9A61-3B5E92F8C1D4}"
 #define MyAppIdBare "{7E8C4A9B-5F32-4C19-9A61-3B5E92F8C1D4}"
@@ -49,6 +49,8 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoCopyright=Copyright (c) 2026 {#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoDescription={#MyAppName} 安装程序
@@ -278,25 +280,40 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, Rc) and (Rc = 0);
 end;
 
+procedure BackupStateBeforeUpgrade();
+var
+  StateFile, PreUpgradeBak: String;
+begin
+  StateFile := ExpandConstant('{commonappdata}\MechrevoConsole\config\console-state.json');
+  PreUpgradeBak := ExpandConstant('{commonappdata}\MechrevoConsole\config\console-state.pre-upgrade.bak');
+  if FileExists(StateFile) then
+  begin
+    try
+      FileCopy(StateFile, PreUpgradeBak, False);
+    except
+    end;
+  end;
+end;
+
 procedure StopRunningConsoleComponents(const DeleteService: Boolean);
 var
   Rc, Retry: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Mechrevo.Console.exe', '', SW_HIDE, ewWaitUntilTerminated, Rc);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Mechrevo.TrayOsd.exe', '', SW_HIDE, ewWaitUntilTerminated, Rc);
-  Sleep(350);
+  // Preserve a pre-upgrade safety copy of user config & AppBindings before stopping any process
+  BackupStateBeforeUpgrade();
 
+  // Gracefully stop elevated service first so it flushes any in-flight atomic write cleanly
   if RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\{#MyServiceName}') then
   begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop {#MyServiceName}', '', SW_HIDE, ewWaitUntilTerminated, Rc);
-    for Retry := 1 to 20 do
+    for Retry := 1 to 24 do
     begin
       if not IsServiceRunning('{#MyServiceName}') then
         Break;
       Sleep(250);
     end;
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Mechrevo.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Rc);
-    Sleep(250);
+    Sleep(200);
 
     if DeleteService then
     begin
@@ -304,6 +321,10 @@ begin
       Sleep(400);
     end;
   end;
+
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Mechrevo.Console.exe', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Mechrevo.TrayOsd.exe', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Sleep(350);
 end;
 
 function RunExistingUninstallerForReinstall(): Boolean;

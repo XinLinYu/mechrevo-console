@@ -23,13 +23,18 @@ host.Run();
 public sealed class HardwarePipeServerWorker : BackgroundService
 {
     private readonly HardwareOrchestrator _orchestrator;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<HardwarePipeServerWorker> _logger;
     private readonly List<StreamWriter> _osdSubscribers = new();
     private readonly object _osdLock = new();
 
-    public HardwarePipeServerWorker(HardwareOrchestrator orchestrator, ILogger<HardwarePipeServerWorker> logger)
+    public HardwarePipeServerWorker(
+        HardwareOrchestrator orchestrator,
+        IHostApplicationLifetime lifetime,
+        ILogger<HardwarePipeServerWorker> logger)
     {
         _orchestrator = orchestrator;
+        _lifetime = lifetime;
         _logger = logger;
         _orchestrator.OsdEventRaised += BroadcastOsdEvent;
     }
@@ -79,11 +84,11 @@ public sealed class HardwarePipeServerWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _ = RunOsdBroadcastServerAsync(stoppingToken);
-        // On boot, automatically apply the user's configured startup operating mode (elegantly replacing Mechrevo-Startup-Balanced)
+        // On boot, automatically apply the user's configured startup operating mode without rewriting console-state.json
         try
         {
             var initial = _orchestrator.GetFullState();
-            _orchestrator.SetOperatingMode(initial.Takeover.ConfiguredStartupMode);
+            _orchestrator.SetOperatingMode(initial.Takeover.ConfiguredStartupMode, raiseOsd: false, persistState: false);
             _logger.LogInformation("MechrevoConsoleService started. Startup mode applied: {Mode}", initial.Takeover.ConfiguredStartupMode);
         }
         catch (Exception ex)
@@ -242,6 +247,14 @@ public sealed class HardwarePipeServerWorker : BackgroundService
                 }
                 case IpcConstants.CmdGetDeepDiagnostics:
                     return Ok(req.RequestId, _orchestrator.CollectDeepDiagnostics(collectedByElevatedService: true));
+                case IpcConstants.CmdShutdownService:
+                    _logger.LogInformation("Received controlled CmdShutdownService from user session; stopping cleanly with exit code 0.");
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(80);
+                        _lifetime.StopApplication();
+                    });
+                    return Ok(req.RequestId, true);
                 default:
                     return new IpcResponse { RequestId = req.RequestId, Success = false, Error = $"Unknown command: {req.Command}" };
             }

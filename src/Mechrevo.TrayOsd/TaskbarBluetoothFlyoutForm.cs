@@ -297,14 +297,14 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         using var strongBorderPen = new Pen(pal.FlyoutBorderStrong, 1f);
 
         float titleX = padX + 19f * sc;
-        TaskbarBluetoothRenderer.DrawLeftCenteredText(g, "蓝牙设备电量", titleFont, txtBr, titleX, headerH / 2f);
+        TaskbarBluetoothRenderer.DrawLeftCenteredText(g, "无线外设电量", titleFont, txtBr, titleX, headerH / 2f);
 
         // Count Pill
-        string countLabel = $"{_devices.Count} 已连";
+        string countLabel = $"{_devices.Count} 在线";
         var countSz = TaskbarBluetoothRenderer.MeasureTextTight(g, countLabel, smallMonoFont);
         float pillW = countSz.Width + 10f * sc;
         float pillH = 18f * sc;
-        float pillX = titleX + TaskbarBluetoothRenderer.MeasureTextTight(g, "蓝牙设备电量", titleFont).Width + 8f * sc;
+        float pillX = titleX + TaskbarBluetoothRenderer.MeasureTextTight(g, "无线外设电量", titleFont).Width + 8f * sc;
         float pillY = (headerH - pillH) / 2f;
         using (var pillPath = TaskbarBluetoothRenderer.CreateRoundedRectPath(new RectangleF(pillX, pillY, pillW, pillH), 3f * sc))
         using (var pillBg = new SolidBrush(pal.AccentTealWash))
@@ -323,7 +323,7 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
 
         if (_devices.Count == 0)
         {
-            TaskbarBluetoothRenderer.DrawCenteredText(g, "当前暂无已连接的蓝牙设备", subFont, subBr, _listViewportRect);
+            TaskbarBluetoothRenderer.DrawCenteredText(g, "当前暂无在线的无线外设", subFont, subBr, _listViewportRect);
         }
         else
         {
@@ -360,7 +360,7 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         using var footerFont = new Font("Microsoft YaHei UI", 11.5f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
         using var footerBoldFont = new Font("Microsoft YaHei UI", 11.5f * sc, FontStyle.Bold, GraphicsUnit.Pixel);
         TaskbarBluetoothRenderer.DrawCenteredText(g, "切换显示样式", footerFont, subBr, _styleBtnRect);
-        TaskbarBluetoothRenderer.DrawCenteredText(g, "打开蓝牙设备页 ↗", footerBoldFont, tealBr, _openPageBtnRect);
+        TaskbarBluetoothRenderer.DrawCenteredText(g, "打开无线外设页 ↗", footerBoldFont, tealBr, _openPageBtnRect);
 
         // 4. Crisp 1px Architectural Outer Frame + Subtle Clicked-Icon Center Anchor Tick!
         g.DrawRectangle(strongBorderPen, 0, 0, Width - 1, Height - 1);
@@ -420,7 +420,13 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         using (var trimSf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
         {
             g.DrawString(dev.Name, titleFont, nameBr, new RectangleF(textLeft, cy - 15f * sc, textMaxW, 18f * sc), trimSf);
-            string sub = $"{dev.CategoryLabel} · {(dev.IsCharging ? "充电中" : "已连接")}";
+            string protoTag = BluetoothDeviceClassifier.GetShortProtocolBadge(dev.Transport);
+            string stateLabel = dev.EffectiveConnectionState == WirelessConnectionState.ReceiverPresent
+                ? "接收器已接入"
+                : (dev.IsCharging ? "充电中" : "已连接");
+            string sub = string.IsNullOrEmpty(protoTag)
+                ? $"{dev.CategoryLabel} / {stateLabel}"
+                : $"{dev.CategoryLabel} / {protoTag} / {stateLabel}";
             g.DrawString(sub, subFont, subBr, new RectangleF(textLeft, cy + 3f * sc, textMaxW, 16f * sc), trimSf);
         }
 

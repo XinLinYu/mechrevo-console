@@ -29,8 +29,14 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         BezierMotionSystem.AttachFlatButtonMotion(TakeoverActionBtn);
         BezierMotionSystem.AttachFlatButtonMotion(RestoreOemBtn);
         BezierMotionSystem.AttachFlatButtonMotion(RevokeExperimentalBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(AuthorProfileBtn, AuthorArrowIco, hoverNudgeX: 2f, hoverNudgeY: -2f);
+        BezierMotionSystem.AttachFlatButtonMotion(GitHubRepoBtn, GitHubRepoIco, hoverNudgeX: 2f, hoverNudgeY: -2f);
 
         AppVersionBadgeText.Text = _vm.AppVersionDisplay;
+        AuthorNameText.Text = AppVersionInfo.GitHubOwner;
+        ToolTipService.SetToolTip(AuthorProfileBtn, $"打开 {AppVersionInfo.GitHubOwner} 的 GitHub 主页 ({AppVersionInfo.GitHubProfileUrl})");
+        GitHubRepoSlugText.Text = AppVersionInfo.GitHubRepoSlug;
+        ToolTipService.SetToolTip(GitHubRepoBtn, $"在浏览器中打开 GitHub 项目主页 ({AppVersionInfo.GitHubRepoUrl})");
         _vm.UpdateStateChanged += RefreshUpdateControl;
         RefreshUpdateControl(_vm.UpdateState);
 
@@ -39,7 +45,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
             RefreshFromState(_vm.State);
             RefreshUpdateControl(_vm.UpdateState);
             if (_hasShown)
-                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandMonitor, BandBottom });
+                BezierMotionSystem.AnimateArchitecturalReveal(new UIElement[] { BandHeader, BandMonitor, BandBottom, BandAttribution });
             _hasShown = true;
         };
     }
@@ -324,5 +330,17 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         {
             RevokeExperimentalBtn.IsEnabled = true;
         }
+    }
+
+    private void AuthorProfile_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(AuthorArrowIco, impulseX: 2f, impulseY: -2f, scalePeak: 1.15f);
+        _vm.OpenExternalUrl(AppVersionInfo.GitHubProfileUrl);
+    }
+
+    private void GitHubRepo_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(GitHubRepoIco, impulseX: 2f, impulseY: -2f, scalePeak: 1.15f);
+        _vm.OpenExternalUrl(AppVersionInfo.GitHubRepoUrl);
     }
 }

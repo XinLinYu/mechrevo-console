@@ -366,9 +366,9 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
 
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("立即刷新电量", null, (_, _) => RefreshRequested?.Invoke());
-        menu.Items.Add("打开蓝牙设备页", null, (_, _) => OpenBluetoothPageRequested?.Invoke());
+        menu.Items.Add("打开无线外设页", null, (_, _) => OpenBluetoothPageRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("隐藏任务栏蓝牙电量", null, (_, _) => HideWidgetRequested?.Invoke());
+        menu.Items.Add("隐藏任务栏外设电量", null, (_, _) => HideWidgetRequested?.Invoke());
 
         menu.Closed += (_, _) => menu.Dispose();
         menu.Show(screenPos);
@@ -392,15 +392,16 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
             var chip = _chips[hitIndex];
             if (chip.IsOverflowPill)
             {
-                tip = $"还有 {chip.OverflowCount} 台已连接蓝牙设备 · 点击查看全部";
+                tip = $"还有 {chip.OverflowCount} 台在线无线外设，点击查看全部";
             }
             else if (chip.Device is not null)
             {
                 var d = chip.Device;
+                string proto = BluetoothDeviceClassifier.GetShortProtocolBadge(d.Transport);
                 string bat = d.BatteryPercent.HasValue
                     ? $"{d.BatteryPercent.Value}%{(d.IsCharging ? "（充电中）" : "")}"
-                    : "电量暂未上报";
-                tip = $"{d.Name} · {bat}";
+                    : (d.EffectiveConnectionState == WirelessConnectionState.ReceiverPresent ? "接收器已接入（暂不支持电量）" : "电量暂未上报");
+                tip = string.IsNullOrEmpty(proto) ? $"{d.Name} - {bat}" : $"{d.Name} ({proto}) - {bat}";
             }
         }
         if (!string.Equals(tip, _lastTipText, StringComparison.Ordinal))

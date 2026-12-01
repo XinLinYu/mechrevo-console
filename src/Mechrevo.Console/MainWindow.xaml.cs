@@ -775,7 +775,8 @@ public sealed partial class MainWindow : Window
         _isClosingTransitionActive = true;
         await PlayWindowCloseExitAnimationAsync(towardTray: false);
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
-        OemTakeoverManager.StopTrayOsd();
+        // Unified Complete Exit (ADR-0010): cleanly stop MechrevoConsoleService + kill all TrayOsd & sibling Console instances
+        await Task.Run(() => OemTakeoverManager.TerminateAllAppProcesses(excludeCurrentProcess: true));
         ShutdownProcessCleanly();
     }
 
@@ -1672,9 +1673,11 @@ public sealed partial class MainWindow : Window
             mv.RefreshTelemetry(snap);
     }
 
-    private void OnBluetoothSummaryChanged(int connectedCount, bool isEnabled)
+    private void OnBluetoothSummaryChanged(int activeCount, bool isEnabled)
     {
-        NavMeta_bluetooth.Text = !isEnabled ? "已关闭" : (connectedCount > 0 ? $"{connectedCount} 已连" : "0 已连");
+        NavMeta_bluetooth.Text = activeCount > 0
+            ? $"{activeCount} 在线"
+            : (!isEnabled ? "蓝牙关" : "0 在线");
     }
 
     private void RefreshShellBindings(ConsoleFullState st)

@@ -106,10 +106,25 @@ public sealed class BatteryEngine
         return true;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEM_POWER_STATUS
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public uint BatteryLifeTime;
+        public uint BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
     public (int Percent, bool AcOnline, double Watts, double VoltageV, double TempC, double DesignWh, double FullWh, double HealthPct, int Cycles, bool Abnormal) ReadTelemetry()
     {
         bool acOnline = true;
         int pct = 0;
+        bool hasNativePct = false;
         double watts = 0, voltageV = 0, tempC = 0, designWh = 0, fullWh = 0, health = 0;
         int cycles = 0;
         bool abnormal = false;
@@ -123,13 +138,42 @@ public sealed class BatteryEngine
                 if (info.FullChargedCapacityMwh > 0) fullWh = Math.Round(info.FullChargedCapacityMwh / 1000.0, 2);
                 if (designWh > 0 && fullWh > 0) health = Math.Round(Math.Clamp(fullWh / designWh * 100.0, 1, 100), 1);
                 if (info.FullChargedCapacityMwh > 0 && info.RemainingCapacityMwh >= 0)
+                {
                     pct = (int)Math.Clamp(Math.Round((double)info.RemainingCapacityMwh / info.FullChargedCapacityMwh * 100.0), 0, 100);
+                    hasNativePct = true;
+                }
                 if (info.VoltageMv > 0) voltageV = Math.Round(info.VoltageMv / 1000.0, 2);
                 watts = Math.Round(info.RateMw / 1000.0, 1);
                 cycles = info.CycleCount;
             }
         }
         catch { }
+
+        // Tier-2 fallback: Win32 GetSystemPowerStatus (zero-privilege, never fails on non-elevated UI or multi-battery devices)
+        if (!hasNativePct || pct == 0)
+        {
+            try
+            {
+                if (GetSystemPowerStatus(out var sps))
+                {
+                    if (sps.ACLineStatus == 0 || sps.ACLineStatus == 1)
+                        acOnline = sps.ACLineStatus == 1;
+                    bool hasSystemBattery = (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255;
+                    if (hasSystemBattery && sps.BatteryLifePercent <= 100)
+                    {
+                        pct = sps.BatteryLifePercent;
+                        hasNativePct = true;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Tier-3 fallback: EC BatteryRsoc register (1195)
+        if ((!hasNativePct || pct == 0) && _ec.TryReadByte(EcRegisterMap.BatteryRsoc, out byte rsoc) && rsoc > 0 && rsoc <= 100)
+        {
+            pct = rsoc;
+        }
 
         if (_ec.TryReadByte(EcRegisterMap.BatteryCycleLow, out byte cycLo) && _ec.TryReadByte(EcRegisterMap.BatteryCycleHigh, out byte cycHi))
         {

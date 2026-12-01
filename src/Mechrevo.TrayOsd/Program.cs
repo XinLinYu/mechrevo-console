@@ -62,14 +62,8 @@ internal static class Program
 
     private static string ReadPersistedExperimentalFingerprint()
     {
-        try
-        {
-            string path = ConsolePaths.StateFilePath;
-            if (!File.Exists(path)) return "";
-            var st = JsonSerializer.Deserialize<ConsoleFullState>(File.ReadAllText(path));
-            return st?.Preferences?.ExperimentalCompatibilityFingerprint ?? "";
-        }
-        catch { return ""; }
+        var st = ConsoleStateStore.TryReadSnapshot(ConsolePaths.StateFilePath);
+        return st?.Preferences?.ExperimentalCompatibilityFingerprint ?? "";
     }
 
     private static void ExportTaskbarPreviewSheets(string outDir)
@@ -82,13 +76,14 @@ internal static class Program
 
         var sampleDevices = new List<BluetoothDeviceSnapshot>
         {
-            new() { Id = "1", Name = "WH-1000XM5", Category = BluetoothDeviceCategory.Headphones, CategoryLabel = "头戴式耳机", IsConnected = true, BatteryPercent = 68, IsCharging = true },
-            new() { Id = "2", Name = "Xbox 无线控制器", Category = BluetoothDeviceCategory.Gamepad, CategoryLabel = "游戏手柄", IsConnected = true, BatteryPercent = 50, IsCharging = false },
-            new() { Id = "3", Name = "MX Master 3S", Category = BluetoothDeviceCategory.Mouse, CategoryLabel = "无线鼠标", IsConnected = true, BatteryPercent = 18, IsCharging = false },
+            new() { Id = "1", Name = "PRO X SUPERLIGHT 2", Category = BluetoothDeviceCategory.Mouse, CategoryLabel = "无线鼠标", Transport = BluetoothTransportKind.UsbWireless24G, IsConnected = true, ConnectionState = WirelessConnectionState.Connected, BatteryPercent = 82, IsCharging = false },
+            new() { Id = "2", Name = "WH-1000XM5", Category = BluetoothDeviceCategory.Headphones, CategoryLabel = "头戴式耳机", Transport = BluetoothTransportKind.Classic, IsConnected = true, ConnectionState = WirelessConnectionState.Connected, BatteryPercent = 68, IsCharging = true },
+            new() { Id = "3", Name = "5.8G 电竞键盘接收器", Category = BluetoothDeviceCategory.Keyboard, CategoryLabel = "无线键盘", Transport = BluetoothTransportKind.UsbWireless58G, IsConnected = false, ConnectionState = WirelessConnectionState.ReceiverPresent, BatteryPercent = null, IsCharging = false },
             new()
             {
                 Id = "4", Name = "AirPods Pro 2", Category = BluetoothDeviceCategory.Earbuds, CategoryLabel = "真无线耳机",
-                IsConnected = true, BatteryPercent = 86, IsCharging = false,
+                Transport = BluetoothTransportKind.DualMode,
+                IsConnected = true, ConnectionState = WirelessConnectionState.Connected, BatteryPercent = 86, IsCharging = false,
                 BatteryCells = new List<BluetoothBatteryCell>
                 {
                     new("左耳", 90, false),
@@ -149,7 +144,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("打开机械革命控制台", null, (_, _) => LaunchMainConsole(null));
-        menu.Items.Add("查看蓝牙设备电量", null, (_, _) => LaunchMainConsole("bluetooth"));
+        menu.Items.Add("查看无线外设电量", null, (_, _) => LaunchMainConsole("bluetooth"));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("办公静音", null, async (_, _) => await SendModeAsync(OperatingMode.Office));
         menu.Items.Add("智能均衡", null, async (_, _) => await SendModeAsync(OperatingMode.Balanced));
@@ -159,7 +154,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         menu.Items.Add("切换一键强冷", null, async (_, _) => await ToggleFanBoostAsync());
         menu.Items.Add("立即熄屏", null, (_, _) => TriggerDisplayOffSession1());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("彻底退出后台守护", null, (_, _) => ExitThread());
+        menu.Items.Add("彻底退出应用", null, (_, _) => ExecuteCompleteExitFromTray());
 
         _trayIcon = new NotifyIcon
         {
@@ -197,8 +192,8 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
                 ConsoleFullState? st = null;
                 if (stResp is { Success: true, PayloadJson: not null })
                     st = JsonSerializer.Deserialize<ConsoleFullState>(stResp.PayloadJson);
-                else if (File.Exists(_configPath))
-                    st = JsonSerializer.Deserialize<ConsoleFullState>(await File.ReadAllTextAsync(_configPath, ct));
+                else
+                    st = ConsoleStateStore.TryReadSnapshot(_configPath);
 
                 if (st is not null)
                 {
@@ -421,6 +416,32 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         return SystemIcons.Application;
     }
 
+    private bool _completeExiting;
+
+    private void ExecuteCompleteExitFromTray()
+    {
+        if (_completeExiting) return;
+        _completeExiting = true;
+
+        try
+        {
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            _cts.Cancel();
+            _taskbarBtController.Dispose();
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _osdForm.Dispose();
+        }
+        catch { }
+
+        // Unified Complete Exit (ADR-0010): cleanly stop MechrevoConsoleService + kill all Console & sibling TrayOsd instances, then hard-exit self.
+        _ = Task.Run(() =>
+        {
+            try { OemTakeoverManager.TerminateAllAppProcesses(excludeCurrentProcess: true); } catch { }
+            Environment.Exit(0);
+        });
+    }
+
     protected override void ExitThreadCore()
     {
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
@@ -430,6 +451,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         _trayIcon.Dispose();
         _osdForm.Dispose();
         base.ExitThreadCore();
+        Environment.Exit(0);
     }
 }
 

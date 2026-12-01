@@ -54,22 +54,23 @@ public static class TaskbarBluetoothGeometry
         TaskbarBluetoothBatteryStyle.Percentage => "横向占位最窄，多设备并排更清爽",
         TaskbarBluetoothBatteryStyle.HollowBatteryInside => "线框电池内嵌电量数字，去除百分号",
         TaskbarBluetoothBatteryStyle.SolidBatteryInside => "按电量比例实心填充电池，醒目清晰",
-        TaskbarBluetoothBatteryStyle.RingInside => "环形电量圈内嵌数字，与蓝牙详情页呼应",
+        TaskbarBluetoothBatteryStyle.RingInside => "环形电量圈内嵌数字，与无线外设详情页呼应",
         TaskbarBluetoothBatteryStyle.CompactBar => "上方百分比搭配底部细电量条，轻盈紧凑",
         _ => "电池格搭配右侧精准百分比，经典直观"
     };
 
     /// <summary>
-    /// Projects the latest Bluetooth snapshot and user settings into the visible taskbar strip
-    /// (connected devices with battery by default, capped at MaxVisibleDevices + overflow pill)
-    /// and the full connected device list for the quick flyout.
+    /// Projects the latest unified wireless peripheral snapshot (Bluetooth + USB wireless receivers)
+    /// and user settings into the visible taskbar strip and quick flyout (ADR-0008 / ADR-0011).
+    /// Bluetooth peripherals respect Bluetooth radio power state; USB wireless receivers remain visible
+    /// even when Bluetooth is turned off or absent.
     /// </summary>
     public static TaskbarBluetoothDisplayProjection ProjectDevices(
         BluetoothSnapshot? snapshot,
         TaskbarBluetoothSettings? rawSettings)
     {
         var settings = (rawSettings ?? new TaskbarBluetoothSettings()).Normalized();
-        if (!settings.Enabled || snapshot is null || !snapshot.HasBluetoothAdapter || !snapshot.IsBluetoothEnabled)
+        if (!settings.Enabled || snapshot is null)
         {
             return new TaskbarBluetoothDisplayProjection(
                 false,
@@ -78,13 +79,31 @@ public static class TaskbarBluetoothGeometry
                 Array.Empty<BluetoothDeviceSnapshot>());
         }
 
-        var connected = snapshot.Devices
-            .Where(d => d.IsConnected)
+        bool btRadioActive = snapshot.HasBluetoothAdapter && snapshot.IsBluetoothEnabled;
+
+        // Per-bus eligibility (ADR-0011):
+        // - Bluetooth: requires BT radio ON + Connected
+        // - USB wireless receiver: independent of BT radio; Connected always eligible,
+        //   L1 ReceiverPresent eligible only when it has live battery or ShowDevicesWithoutBattery is enabled.
+        var active = snapshot.Devices
+            .Where(d =>
+            {
+                if (!d.IsUsbWireless)
+                    return btRadioActive && d.EffectiveConnectionState == WirelessConnectionState.Connected;
+
+                return d.EffectiveConnectionState switch
+                {
+                    WirelessConnectionState.Connected => true,
+                    WirelessConnectionState.ReceiverPresent => d.BatteryPercent.HasValue || settings.ShowDevicesWithoutBattery,
+                    _ => false
+                };
+            })
             .OrderByDescending(d => d.BatteryPercent.HasValue)
+            .ThenByDescending(d => d.EffectiveConnectionState == WirelessConnectionState.Connected)
             .ThenByDescending(d => d.IsCharging)
             .ToList();
 
-        var qualifying = connected
+        var qualifying = active
             .Where(d => d.BatteryPercent.HasValue || settings.ShowDevicesWithoutBattery)
             .ToList();
 
@@ -94,7 +113,7 @@ public static class TaskbarBluetoothGeometry
                 false,
                 Array.Empty<BluetoothDeviceSnapshot>(),
                 0,
-                connected);
+                active);
         }
 
         var visible = qualifying.Take(settings.MaxVisibleDevices).ToList();
@@ -104,7 +123,7 @@ public static class TaskbarBluetoothGeometry
             true,
             visible,
             overflow,
-            connected);
+            active);
     }
 
     /// <summary>

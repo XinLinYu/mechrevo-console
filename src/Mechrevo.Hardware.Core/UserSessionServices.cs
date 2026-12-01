@@ -380,18 +380,157 @@ public static class OemTakeoverManager
         catch { return false; }
     }
 
-    public static void StopTrayOsd()
+    public const string HardwareServiceName = "MechrevoConsoleService";
+
+    public static bool TryEnsureServiceRunning(int waitMs = 2000)
     {
         try
         {
-            var procs = Process.GetProcessesByName("Mechrevo.TrayOsd");
+            using var sc = new ServiceController(HardwareServiceName);
+            var status = sc.Status;
+            if (status == ServiceControllerStatus.Running)
+                return true;
+
+            if (status == ServiceControllerStatus.StopPending)
+            {
+                try { sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromMilliseconds(Math.Min(1000, waitMs))); }
+                catch { }
+                sc.Refresh();
+                status = sc.Status;
+            }
+
+            if (status == ServiceControllerStatus.Stopped)
+            {
+                try { sc.Start(); }
+                catch { return false; }
+            }
+
+            try
+            {
+                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromMilliseconds(Math.Max(300, waitMs)));
+                return true;
+            }
+            catch
+            {
+                sc.Refresh();
+                return sc.Status == ServiceControllerStatus.Running;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Gracefully stops MechrevoConsoleService (exit code 0 so SCM failure recovery will NOT auto-restart it).
+    /// Uses both controlled IPC shutdown (zero UAC) and ServiceController.Stop (zero UAC with service ACL).
+    /// </summary>
+    public static bool StopHardwareServiceGracefully(int waitMs = 3000)
+    {
+        bool ipcSent = false;
+        try
+        {
+            var ipc = new ConsoleIpcClient();
+            var resp = ipc.SendAsync(IpcConstants.CmdShutdownService, null, 700).GetAwaiter().GetResult();
+            ipcSent = resp is { Success: true };
+        }
+        catch { }
+
+        try
+        {
+            using var sc = new ServiceController(HardwareServiceName);
+            var st = sc.Status;
+            if (st == ServiceControllerStatus.Stopped)
+                return true;
+
+            if (!ipcSent && (st == ServiceControllerStatus.Running || st == ServiceControllerStatus.StartPending))
+            {
+                try { sc.Stop(); } catch { }
+            }
+
+            int deadline = Environment.TickCount + Math.Max(400, waitMs);
+            while (Environment.TickCount < deadline)
+            {
+                sc.Refresh();
+                if (sc.Status == ServiceControllerStatus.Stopped)
+                    return true;
+                Thread.Sleep(100);
+            }
+
+            // If IPC stop hasn't finalized SCM state yet, issue ServiceController.Stop as backup
+            if (ipcSent && sc.Status == ServiceControllerStatus.Running)
+            {
+                try
+                {
+                    sc.Stop();
+                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromMilliseconds(1000));
+                }
+                catch { }
+            }
+
+            sc.Refresh();
+            return sc.Status == ServiceControllerStatus.Stopped;
+        }
+        catch
+        {
+            // Service not installed or SCM inaccessible; still wait briefly for any standalone Mechrevo.Service process
+            if (ipcSent)
+            {
+                for (int i = 0; i < 15; i++)
+                {
+                    var svcProcs = Process.GetProcessesByName("Mechrevo.Service");
+                    bool any = svcProcs.Length > 0;
+                    foreach (var p in svcProcs) p.Dispose();
+                    if (!any) return true;
+                    Thread.Sleep(100);
+                }
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Unified Complete Exit (彻底退出, ADR-0010): cleanly stops MechrevoConsoleService (no SCM auto-restart),
+    /// then terminates all Mechrevo.TrayOsd and Mechrevo.Console processes so zero residual processes remain.
+    /// </summary>
+    public static void TerminateAllAppProcesses(bool excludeCurrentProcess = true)
+    {
+        int currentPid = excludeCurrentProcess ? Environment.ProcessId : -1;
+
+        // 1. Cleanly stop Session-0 MechrevoConsoleService first
+        try { StopHardwareServiceGracefully(waitMs: 3000); } catch { }
+
+        // 2. Kill all Mechrevo.TrayOsd & Mechrevo.Console instances (other than current caller)
+        foreach (string procName in new[] { "Mechrevo.TrayOsd", "Mechrevo.Console" })
+        {
+            KillProcessesByNameAndWait(procName, currentPid, waitMs: 1200);
+        }
+    }
+
+    private static void KillProcessesByNameAndWait(string processName, int excludePid, int waitMs)
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName(processName);
             foreach (var p in procs)
             {
-                try { p.Kill(); } catch { }
-                p.Dispose();
+                try
+                {
+                    if (p.Id == excludePid) continue;
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit(waitMs);
+                }
+                catch { }
+                finally { p.Dispose(); }
             }
         }
         catch { }
+    }
+
+    public static void StopTrayOsd()
+    {
+        KillProcessesByNameAndWait("Mechrevo.TrayOsd", excludePid: -1, waitMs: 1000);
     }
 
     private static string TakeoverLogPath => ConsolePaths.TakeoverLogPath;

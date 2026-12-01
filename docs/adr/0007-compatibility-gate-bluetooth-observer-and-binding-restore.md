@@ -1,5 +1,5 @@
 ---
-status: accepted (section 1 evolved by ADR-0009)
+status: accepted (section 1 evolved by ADR-0009; section 2 evolved by ADR-0010)
 ---
 
 # 机型适配门禁、双阶段非阻塞蓝牙观测与统一应用绑定退出还原语义
