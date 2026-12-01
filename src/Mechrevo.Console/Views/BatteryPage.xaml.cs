@@ -27,7 +27,6 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
             onSyncVisualChanged: SetBatSyncBusy,
             debounceMs: 180);
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BatModeStrip.SizeChanged += (_, _) => UpdateBatModeRail(animate: false);
 
         Loaded += (_, _) =>
@@ -69,6 +68,7 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         {
             BatUpSlider.Value = Math.Clamp(b.ChargeUpLimitPercent, 50, 100);
             BatUpText.Text = $"{b.ChargeUpLimitPercent}%";
+            BatCapCustom.Text = $"{b.ChargeUpLimitPercent}%";
             BatDownSlider.Value = Math.Clamp(b.ChargeDownLimitPercent, 40, 95);
             BatDownText.Text = $"{b.ChargeDownLimitPercent}%";
         }
@@ -86,9 +86,15 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         HeroBatteryRing.IsLightTheme = light;
         HeroBatteryRing.SetGauge(tel.BatteryPercent / 100.0, $"{tel.BatteryPercent}%", _vm.EffectiveOnBattery ? "电池放电" : "电源供电中", _vm.EffectiveOnBattery ? sky : green, 108);
 
-        BatHealthStatusTag.Text = tel.BatteryAbnormal
-            ? "建议检查电池状态"
-            : (tel.BatteryDesignWh > 0 ? "电池状态健康" : "未检测到内置电池");
+        bool showAlert = tel.BatteryAbnormal || tel.BatteryDesignWh <= 0;
+        BatAlertBadge.Visibility = showAlert ? Visibility.Visible : Visibility.Collapsed;
+        if (showAlert)
+        {
+            var brush = ThemeBrushHelper.Get(tel.BatteryAbnormal ? "AccentRoseBrush" : "AccentAmberBrush", light);
+            BatAlertIcon.Foreground = brush;
+            BatHealthStatusTag.Foreground = brush;
+            BatHealthStatusTag.Text = tel.BatteryAbnormal ? "建议检查电池" : "未检测到电池";
+        }
         BatHealthBig.Text = tel.BatteryHealthPercent > 0 ? $"{tel.BatteryHealthPercent:0}%" : "—";
         BatCyclesBig.Text = tel.BatteryDesignWh > 0 ? $"{tel.BatteryCycleCount} 次" : "—";
         BatTempBig.Text = tel.BatteryTempC > 0 ? $"{tel.BatteryTempC:0.0} °C" : "—";
@@ -146,6 +152,7 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         int up = (int)BatUpSlider.Value;
         int dn = Math.Max(40, Math.Min((int)BatDownSlider.Value, up - 5));
         BatUpText.Text = $"{up}%";
+        BatCapCustom.Text = $"{up}%";
         BatDownText.Text = $"{dn}%";
         _sliderCommitter.Schedule();
     }

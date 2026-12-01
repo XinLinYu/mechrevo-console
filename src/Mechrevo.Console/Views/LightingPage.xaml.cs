@@ -36,7 +36,6 @@ public sealed partial class LightingPage : UserControl, IConsoleModuleView
             onSyncVisualChanged: SetBrightSyncBusy,
             debounceMs: 180);
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         foreach (var b in new[] { LSw1, LSw2, LSw3, LSw4, LSw5, LSw6, LSw7, LSw8 })
             BezierMotionSystem.AttachFlatButtonMotion(b, pressScale: 0.90f);
 
@@ -106,7 +105,7 @@ public sealed partial class LightingPage : UserControl, IConsoleModuleView
             KeyboardEffectMode.ManualCycle => "定时轮播",
             _ => "常亮"
         };
-        FullLightStatus.Text = l.PowerOn ? $"{effCn} · 实时同步" : "背光已关闭";
+        FullLightStatus.Text = l.PowerOn ? effCn : "已关闭";
 
         if (!_rgbCommitter.IsEditingOrSyncing)
         {

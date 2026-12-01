@@ -30,7 +30,6 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             onSyncVisualChanged: SetDisplaySyncBusy,
             debounceMs: 140);
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(ResetColorBtn);
         PresetStrip.SizeChanged += (_, _) => UpdatePresetRail(animate: false);
 
@@ -78,11 +77,11 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             _ => "标准"
         };
         DisplayTitleBanner.Text = d.FactoryCalibrationActive
-            ? "出厂专业校色 · 精准色彩还原"
-            : $"{presetCn}模式 · {d.ColorTempKelvin}K 自然白点";
+            ? "出厂校色 · ICC 已激活"
+            : $"{presetCn} · {d.ColorTempKelvin}K";
         DisplaySubBanner.Text = !string.IsNullOrWhiteSpace(st.Capabilities.DisplaySummary)
-            ? $"{st.Capabilities.DisplaySummary} · 实时色彩管理与专业校色"
-            : "实时色彩管理与护眼调校，支持加载专业校色文件";
+            ? st.Capabilities.DisplaySummary
+            : "sRGB / 硬件伽马曲线";
 
         (Button Btn, TextBlock Lbl, DisplayPresetMode Mode)[] presets =
         {
@@ -186,17 +185,18 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
 
         for (int i = 0; i < items.Count; i++)
         {
-            IccProfilesGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            IccProfilesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var item = items[i];
             bool isAct = (!string.IsNullOrEmpty(item.File) && string.Equals(item.File, active, StringComparison.OrdinalIgnoreCase))
                          || (string.IsNullOrEmpty(active) && i == 0 && _vm.State.Display.FactoryCalibrationActive);
 
             var row = new Grid
             {
-                Padding = new Thickness(24, 0, 24, 0),
+                MinHeight = 68,
+                Padding = new Thickness(24, 14, 24, 14),
                 Background = isAct ? ThemeBrushHelper.Get("AccentTealWashBrush", light) : new SolidColorBrush(Colors.Transparent),
                 BorderBrush = ThemeBrushHelper.Get("HairlineBrush", light),
-                BorderThickness = new Thickness(0, 0, 0, i == items.Count - 1 ? 0 : 1)
+                BorderThickness = new Thickness(0, 0, 0, 1)
             };
 
             var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };

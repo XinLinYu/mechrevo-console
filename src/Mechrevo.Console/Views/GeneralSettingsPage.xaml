@@ -6,25 +6,15 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header -->
+    <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="常规与显卡" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="管理显卡输出通道、快捷开关与系统设备" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
-      <TextBlock x:Name="GenMuxStatus" Text="当前：混合输出模式" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+      <TextBlock Text="常规与显卡" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
+      <TextBlock x:Name="GenMuxStatus" Text="混合输出" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
     </Grid>
 
     <!-- Full-Bleed 2-Column Graphics Switch Strip with Sliding Top 2px Rail (Case 1) -->
@@ -35,32 +25,24 @@
       </Grid.ColumnDefinitions>
 
       <Button x:Name="MuxHybridBtn" Grid.Column="0" Click="SelectHybridMux_Click" Style="{StaticResource FlushCellButtonStyle}"
-              BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,18">
-        <StackPanel Spacing="6">
-          <Grid>
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <ctrl:LucideIcon x:Name="MuxHybridIco" Glyph="Battery" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock x:Name="MuxHybridTitle" Text="混合输出模式" FontSize="14" FontWeight="SemiBold" />
-            </StackPanel>
-            <TextBlock Text="日常推荐 · 兼顾续航" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-          </Grid>
-          <TextBlock Text="日常办公与浏览网页时由核显输出以降低功耗，运行大型游戏或视频创作时自动调用独立显卡，兼顾流畅与长续航。"
-                     FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" LineHeight="19" />
-        </StackPanel>
+              BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,16">
+        <Grid>
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <ctrl:LucideIcon x:Name="MuxHybridIco" Glyph="Battery" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock x:Name="MuxHybridTitle" Text="混合输出" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="iGPU + dGPU" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+        </Grid>
       </Button>
 
-      <Button x:Name="MuxDiscreteBtn" Grid.Column="1" Click="SelectDiscreteMux_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="24,18">
-        <StackPanel Spacing="6">
-          <Grid>
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <ctrl:LucideIcon x:Name="MuxDiscreteIco" Glyph="Zap" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-              <TextBlock x:Name="MuxDiscreteTitle" Text="独显直连模式" FontSize="14" FontWeight="SemiBold" />
-            </StackPanel>
-            <TextBlock Text="电竞帧率优先 · 重启生效" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-          </Grid>
-          <TextBlock Text="独立显卡直接驱动内屏，跳过画面中转环节，有效提升竞技游戏帧率并降低延迟，适合长期插电畅玩 3A 大作。"
-                     FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" LineHeight="19" />
-        </StackPanel>
+      <Button x:Name="MuxDiscreteBtn" Grid.Column="1" Click="SelectDiscreteMux_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="24,16">
+        <Grid>
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <ctrl:LucideIcon x:Name="MuxDiscreteIco" Glyph="Zap" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
+            <TextBlock x:Name="MuxDiscreteTitle" Text="独显直连" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="dGPU → 内屏 · 重启生效" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+        </Grid>
       </Button>
 
       <Border x:Name="MuxTopRail" Grid.ColumnSpan="2" Height="2" Background="{ThemeResource AccentTealBrush}"
@@ -89,8 +71,7 @@
         <Grid Grid.Row="0" Padding="24,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="快捷功能开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="与机身快捷键实时同步" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="机身快捷键" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
           </StackPanel>
           <StackPanel x:Name="GenLeftSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
             <ctrl:LucideIcon x:Name="GenLeftSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -101,7 +82,7 @@
         <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Lock" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="游戏时锁定 Win 键" FontSize="13" FontWeight="Medium" /><TextBlock Text="防止全屏游戏中误触弹出开始菜单" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="Win 键锁定" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglWinKey" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -109,7 +90,7 @@
         <Grid Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Touchpad" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="启用触控板" FontSize="13" FontWeight="Medium" /><TextBlock Text="外接鼠标时可随时关闭防止手掌误触" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="触控板" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglTouchpad" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -117,7 +98,7 @@
         <Grid Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Usb" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="关机 USB 持续供电" FontSize="13" FontWeight="Medium" /><TextBlock Text="电脑关机后仍可为手机或无线耳机充电" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="关机 USB 供电" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglUsbCharge" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -125,7 +106,7 @@
         <Grid Grid.Row="4" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="Fn 快捷键锁定" FontSize="13" FontWeight="Medium" /><TextBlock Text="无需按住 Fn 即可直接触发多媒体功能键" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="Fn 键锁定" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglFnLock" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -133,7 +114,7 @@
         <Grid Grid.Row="5" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Power" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="接通电源自动开机" FontSize="13" FontWeight="Medium" /><TextBlock Text="适合搭配扩展坞合盖作为桌面主机使用" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="通电自动开机" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglAcRecovery" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -141,7 +122,7 @@
         <Grid Grid.Row="6" Padding="24,0">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Bell" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="快捷键屏幕提示" FontSize="13" FontWeight="Medium" /><TextBlock Text="切换性能模式、亮度或锁定时显示轻提示" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="快捷键屏幕提示" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglOsd" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -162,8 +143,7 @@
         <Grid Grid.Row="0" Padding="24,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Laptop" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
-            <TextBlock Text="系统设备与电源" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="无线连接、隐私设备与屏幕亮度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="设备与电源" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
           </StackPanel>
           <StackPanel x:Name="GenRightSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
             <ctrl:LucideIcon x:Name="GenRightSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -174,7 +154,7 @@
         <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Wifi" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="无线网络 (Wi-Fi)" FontSize="13" FontWeight="Medium" /><TextBlock Text="快速开启或断开无线网络连接" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="Wi-Fi" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglWifi" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -182,7 +162,7 @@
         <Grid Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Bluetooth" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="蓝牙连接" FontSize="13" FontWeight="Medium" /><TextBlock Text="管理无线耳机、鼠标与手柄等外设" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="蓝牙" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglBluetooth" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -190,7 +170,7 @@
         <Grid Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Camera" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="内置摄像头隐私开关" FontSize="13" FontWeight="Medium" /><TextBlock Text="一键停用内置摄像头，守护个人隐私" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="内置摄像头" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglWebcam" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -208,7 +188,7 @@
         <Grid Grid.Row="5" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Moon" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <StackPanel><TextBlock Text="键盘空闲自动熄灯" FontSize="13" FontWeight="Medium" /><TextBlock Text="无操作达到设定时长后自动关闭背光" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="键盘空闲熄灯" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <ComboBox x:Name="KbSleepCombo" Style="{StaticResource FlatSelectStyle}" SelectionChanged="KbSleepCombo_SelectionChanged" HorizontalAlignment="Right" VerticalAlignment="Center">
             <ComboBoxItem Content="永不关闭" Tag="0" />

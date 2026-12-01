@@ -6,26 +6,16 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header -->
+    <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="键盘背光" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="定制专属灯光色彩、动态灯效与插电/电池独立亮度" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
+      <TextBlock Text="键盘背光" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
 
       <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
-        <TextBlock Text="背光总开关" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
+        <TextBlock Text="背光" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
         <ctrl:FluidPillSwitch x:Name="RgbPowerSwitch" Toggled="RgbPowerSwitch_Toggled" />
       </StackPanel>
     </Grid>
@@ -43,10 +33,9 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="实时灯光预览" FontSize="13.5" FontWeight="SemiBold" />
-            <TextBlock Text="调节后立即同步至笔记本键盘" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="键盘预览" FontSize="13.5" FontWeight="SemiBold" />
           </StackPanel>
-          <TextBlock x:Name="FullLightStatus" Text="常亮 · 实时同步" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+          <TextBlock x:Name="FullLightStatus" Text="常亮" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
         </Grid>
         <ctrl:SingleZoneKeyboardControl x:Name="FullKeyboardCanvas" Grid.Row="1" />
       </Grid>
@@ -108,16 +97,16 @@
             </StackPanel>
 
             <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="红色分量" FontSize="12.5" /><TextBlock x:Name="RValText" Text="20" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="RSlider" Minimum="0" Maximum="255" Value="20" ValueChanged="RgbSlider_ValueChanged" />
+              <Grid><TextBlock Text="R 通道" FontSize="12.5" /><TextBlock x:Name="RValText" Text="20" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="RSlider" Foreground="#FFF43F5E" Minimum="0" Maximum="255" Value="20" ValueChanged="RgbSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="2" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="绿色分量" FontSize="12.5" /><TextBlock x:Name="GValText" Text="184" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="GSlider" Minimum="0" Maximum="255" Value="184" ValueChanged="RgbSlider_ValueChanged" />
+              <Grid><TextBlock Text="G 通道" FontSize="12.5" /><TextBlock x:Name="GValText" Text="184" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="GSlider" Foreground="#FF22C55E" Minimum="0" Maximum="255" Value="184" ValueChanged="RgbSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="3" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="蓝色分量" FontSize="12.5" /><TextBlock x:Name="BValText" Text="166" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="BSlider" Minimum="0" Maximum="255" Value="166" ValueChanged="RgbSlider_ValueChanged" />
+              <Grid><TextBlock Text="B 通道" FontSize="12.5" /><TextBlock x:Name="BValText" Text="166" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="BSlider" Foreground="#FF38BDF8" Minimum="0" Maximum="255" Value="166" ValueChanged="RgbSlider_ValueChanged" />
             </StackPanel>
           </Grid>
         </Grid>
@@ -135,8 +124,7 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Sun" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
-              <TextBlock Text="亮度与节能设置" FontSize="13.5" FontWeight="SemiBold" />
-              <TextBlock Text="分别记忆插电与电池亮度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+              <TextBlock Text="亮度与节能" FontSize="13.5" FontWeight="SemiBold" />
             </StackPanel>
             <StackPanel x:Name="BrightSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
               <ctrl:LucideIcon x:Name="BrightSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -146,30 +134,27 @@
 
           <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <Grid><TextBlock Text="连接电源时亮度" FontSize="12.5" /><TextBlock x:Name="AcBrightText" Text="100% (4 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="插电亮度" FontSize="12.5" /><TextBlock x:Name="AcBrightText" Text="100% (4 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
               <Slider x:Name="AcBrightSlider" Minimum="0" Maximum="4" StepFrequency="1" Value="4" ValueChanged="BrightSlider_ValueChanged" />
             </StackPanel>
           </Grid>
 
           <Grid Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <Grid><TextBlock Text="使用电池时亮度" FontSize="12.5" /><TextBlock x:Name="DcBrightText" Text="50% (2 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="电池亮度" FontSize="12.5" /><TextBlock x:Name="DcBrightText" Text="50% (2 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
               <Slider x:Name="DcBrightSlider" Minimum="0" Maximum="4" StepFrequency="1" Value="2" ValueChanged="BrightSlider_ValueChanged" />
             </StackPanel>
           </Grid>
 
           <Grid Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <Grid><TextBlock Text="色彩轮播切换速度" FontSize="12.5" /><TextBlock x:Name="IntervalText" Text="每 5 秒切换" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="轮播间隔" FontSize="12.5" /><TextBlock x:Name="IntervalText" Text="每 5 秒" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
               <Slider x:Name="IntervalSlider" Minimum="1" Maximum="15" StepFrequency="1" Value="5" ValueChanged="BrightSlider_ValueChanged" />
             </StackPanel>
           </Grid>
 
           <Grid Grid.Row="4" Padding="24,0">
-            <StackPanel VerticalAlignment="Center">
-              <TextBlock Text="合盖或睡眠时自动熄灭背光" FontSize="13" FontWeight="Medium" />
-              <TextBlock Text="节省待机电量，延长整机续航" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Margin="0,2,0,0" />
-            </StackPanel>
+            <TextBlock Text="合盖或睡眠自动熄灭背光" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="SleepAutoOffSwitch" IsOn="True" Toggled="SleepAutoOffSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
         </Grid>

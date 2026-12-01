@@ -1048,9 +1048,9 @@ public sealed partial class MainWindow : Window
 
         LiveDotCore.Fill = accent;
         LiveDotHalo.Fill = accent;
-        RailStatusPrimary.Text = canUnlock ? "待确认试验性兼容" : "当前电脑暂未适配";
-        RailStatusSub.Text = canUnlock ? "确认后即可解锁体验" : "功能已自动停用";
-        ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
+        RailStatusPrimary.Text = canUnlock ? "待确认兼容" : "暂未适配";
+        string statusDetail = canUnlock ? "确认后即可解锁体验" : "功能已自动停用";
+        ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {statusDetail}");
     }
 
     private void ClearUnadaptedHardwareLockout()
@@ -1205,7 +1205,6 @@ public sealed partial class MainWindow : Window
             DiagPrivAdminBtn.BorderBrush = borderStrong;
             DiagPrivAdminBtn.Background = new SolidColorBrush(Colors.Transparent);
             DiagPrivAdminTitle.Foreground = primaryText;
-            DiagPrivAdminRecBadge.Visibility = Visibility.Collapsed;
         }
         else
         {
@@ -1214,7 +1213,6 @@ public sealed partial class MainWindow : Window
             DiagPrivAdminBtn.BorderBrush = teal;
             DiagPrivAdminBtn.Background = tealWash;
             DiagPrivAdminTitle.Foreground = teal;
-            DiagPrivAdminRecBadge.Visibility = Visibility.Visible;
         }
     }
 
@@ -1715,25 +1713,26 @@ public sealed partial class MainWindow : Window
             DriverWarningBanner.Visibility = (driverMissing && !_driverBannerDismissed) ? Visibility.Visible : Visibility.Collapsed;
 
             bool svcUp = ViewModel.IsConnectedToElevatedService;
+            string statusDetail;
             if (driverMissing)
             {
                 var rose = ThemeBrushHelper.Get("AccentRoseBrush", ViewModel.IsLightTheme);
                 LiveDotCore.Fill = rose;
                 LiveDotHalo.Fill = rose;
-                RailStatusPrimary.Text = "底层硬件驱动未就绪";
-                RailStatusSub.Text = "请检查系统 ACPI 驱动";
+                RailStatusPrimary.Text = "驱动未就绪";
+                statusDetail = "请检查系统 ACPI 驱动";
             }
             else
             {
                 var green = ThemeBrushHelper.Get("AccentGreenBrush", ViewModel.IsLightTheme);
                 LiveDotCore.Fill = green;
                 LiveDotHalo.Fill = green;
-                RailStatusPrimary.Text = svcUp ? "硬件服务已就绪" : "硬件控制正常运行";
-                RailStatusSub.Text = svcUp
+                RailStatusPrimary.Text = svcUp ? "硬件服务就绪" : "硬件已连接";
+                statusDetail = svcUp
                     ? (isExp ? "试验性兼容 · 通道已接管" : "完整硬件通道已接管")
                     : "基础直通模式 · 传感器在线";
             }
-            ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {RailStatusSub.Text}");
+            ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {statusDetail}");
         }
 
         // Sync bottom-left quick preference (Autostart)
@@ -1770,6 +1769,9 @@ public sealed partial class MainWindow : Window
     {
         ToastTitleText.Text = evt.Title;
         ToastSubText.Text = evt.Subtitle;
+        bool isError = evt.AccentHex.Contains("F43F5E", StringComparison.OrdinalIgnoreCase)
+                    || evt.AccentHex.Contains("E11D48", StringComparison.OrdinalIgnoreCase);
+        ToastIcon.Glyph = isError ? LucideGlyph.AlertTriangle : LucideGlyph.Check;
         var accent = ParseHexColor(evt.AccentHex, ThemeBrushHelper.GetColor("AccentTealBrush", ViewModel.IsLightTheme));
         ToastIcon.Foreground = new SolidColorBrush(accent);
         FlatToastBar.BorderBrush = new SolidColorBrush(accent);
@@ -1823,7 +1825,6 @@ public sealed partial class MainWindow : Window
         _railCollapsed = !_railCollapsed;
         NavRailColumn.Width = new GridLength(_railCollapsed ? 58 : 212);
         var vis = _railCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        RailSectionTitle.Visibility = vis;
         RailFooterTextStack.Visibility = vis;
         RailQuickPrefsPanel.Visibility = vis;
         DayModeLabel.Visibility = vis;
@@ -1839,10 +1840,14 @@ public sealed partial class MainWindow : Window
         RailStatusStack.Spacing = _railCollapsed ? 0 : 10;
 
         Button[] navBtns = { NavBtn_overview, NavBtn_general, NavBtn_performance, NavBtn_bindings, NavBtn_lighting, NavBtn_battery, NavBtn_display, NavBtn_bluetooth, NavBtn_device };
-        var navPad = _railCollapsed ? new Thickness(20.5, 0, 0, 0) : new Thickness(18, 0, 16, 0);
-        foreach (var b in navBtns) b.Padding = navPad;
-
         TextBlock[] lbls = { NavLbl_overview, NavLbl_general, NavLbl_performance, NavLbl_bindings, NavLbl_lighting, NavLbl_battery, NavLbl_display, NavLbl_bluetooth, NavLbl_device };
+        var navPad = _railCollapsed ? new Thickness(20.5, 0, 0, 0) : new Thickness(18, 0, 16, 0);
+        for (int i = 0; i < navBtns.Length; i++)
+        {
+            navBtns[i].Padding = navPad;
+            ToolTipService.SetToolTip(navBtns[i], _railCollapsed ? lbls[i].Text : null);
+        }
+
         TextBlock[] metas = { NavMeta_general, NavMeta_performance, NavMeta_bindings, NavMeta_lighting, NavMeta_battery, NavMeta_display, NavMeta_bluetooth };
         foreach (var l in lbls) l.Visibility = vis;
         foreach (var m in metas) m.Visibility = vis;
@@ -2134,6 +2139,7 @@ public sealed partial class MainWindow : Window
         else if (e.Key == VirtualKey.Escape)
         {
             if (PageContentHost.Content is BluetoothPage btPage && btPage.TryCloseModalOnEscape()) { e.Handled = true; return; }
+            if (PageContentHost.Content is AppBindingsPage bindPage && bindPage.TryCloseModalOnEscape()) { e.Handled = true; return; }
             if (DiagPrivilegeBackdrop.Visibility == Visibility.Visible) { DiagPrivilegeDismiss_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
             if (CommandPaletteBackdrop.Visibility == Visibility.Visible) CloseCommandPalette();
             if (MuxConfirmBackdrop.Visibility == Visibility.Visible) MuxCancel_Click(this, new RoutedEventArgs());

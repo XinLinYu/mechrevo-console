@@ -22,7 +22,6 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         _vm = vm;
         _navigate = navigate;
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(CheckUpdateBtn, CheckUpdateIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopySpecsBtn);
         BezierMotionSystem.AttachFlatButtonMotion(CopyDiagBtn);
@@ -101,9 +100,9 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
     public void RefreshTelemetry(TelemetrySnapshot tel)
     {
         FullOscilloscope.PushSample(tel.CpuTempC, tel.GpuTempC);
-        DevCpuStat.Text = tel.CpuTempC > 0 ? $"处理器 {tel.CpuTempC:0}°C" : "处理器 —";
-        DevGpuStat.Text = tel.GpuTempC > 0 ? $"显卡 {tel.GpuTempC:0}°C" : "显卡 —";
-        DevRamStat.Text = $"内存 {tel.RamUsedGb:0.0} / {tel.RamTotalGb:0} GB";
+        DevCpuStat.Text = tel.CpuTempC > 0 ? $"CPU {tel.CpuTempC:0}°C" : "CPU —";
+        DevGpuStat.Text = tel.GpuTempC > 0 ? $"GPU {tel.GpuTempC:0}°C" : "GPU —";
+        DevRamStat.Text = tel.RamTotalGb > 0 ? $"内存 {tel.RamUsedGb:0.0} / {tel.RamTotalGb:0} GB" : "内存 —";
     }
 
     public void OnThemeChanged(bool isLightTheme)

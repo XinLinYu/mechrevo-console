@@ -6,31 +6,21 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="92" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header -->
+    <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="显示与色彩" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="切换观感预设、微调色温伽马，或启用出厂逐台校色" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
+      <TextBlock Text="显示与色彩" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
 
       <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Right">
         <Button x:Name="ResetColorBtn" Click="ResetColor_Click" Style="{StaticResource FlatActionButtonStyle}">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctrl:LucideIcon x:Name="ResetColorIco" Glyph="RotateCcw" IconSize="14" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="恢复默认色彩" FontSize="12" />
+            <TextBlock Text="恢复默认" FontSize="12" />
           </StackPanel>
         </Button>
         <ctrl:FluidPillSwitch x:Name="ColorFeatureSwitch" Toggled="ColorFeatureSwitch_Toggled" />
@@ -90,8 +80,7 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="画面色温与观感微调" FontSize="13.5" FontWeight="SemiBold" />
-            <TextBlock Text="实时生效" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="色彩微调" FontSize="13.5" FontWeight="SemiBold" />
           </StackPanel>
           <StackPanel x:Name="DisplaySyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
             <ctrl:LucideIcon x:Name="DisplaySyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -102,35 +91,35 @@
         <Grid Grid.Row="1" Padding="24,8">
           <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <StackPanel Grid.Row="0" VerticalAlignment="Center" Spacing="2">
-            <Grid><TextBlock Text="色温（暖色 ↔ 冷色）" FontSize="12.5" /><TextBlock x:Name="KelvinText" Text="6500 K" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+            <Grid><TextBlock Text="色温" FontSize="12.5" /><TextBlock x:Name="KelvinText" Text="6500 K" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
             <Slider x:Name="KelvinSlider" Minimum="4000" Maximum="9500" StepFrequency="100" Value="6500" ValueChanged="DisplaySlider_ValueChanged" />
           </StackPanel>
           <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="2">
-            <Grid><TextBlock Text="色彩鲜艳度" FontSize="12.5" /><TextBlock x:Name="VibranceText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+            <Grid><TextBlock Text="鲜艳度" FontSize="12.5" /><TextBlock x:Name="VibranceText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
             <Slider x:Name="VibranceSlider" Minimum="0.6" Maximum="1.6" StepFrequency="0.05" Value="1.0" ValueChanged="DisplaySlider_ValueChanged" />
           </StackPanel>
           <StackPanel Grid.Row="2" VerticalAlignment="Center" Spacing="2">
-            <Grid><TextBlock Text="画面对比度" FontSize="12.5" /><TextBlock x:Name="ContrastText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+            <Grid><TextBlock Text="对比度" FontSize="12.5" /><TextBlock x:Name="ContrastText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
             <Slider x:Name="ContrastSlider" Minimum="0.7" Maximum="1.4" StepFrequency="0.05" Value="1.0" ValueChanged="DisplaySlider_ValueChanged" />
           </StackPanel>
           <StackPanel Grid.Row="3" VerticalAlignment="Center" Spacing="2">
-            <Grid><TextBlock Text="明暗伽马曲线" FontSize="12.5" /><TextBlock x:Name="GammaText" Text="1.00" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+            <Grid><TextBlock Text="Gamma" FontSize="12.5" /><TextBlock x:Name="GammaText" Text="1.00" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
             <Slider x:Name="GammaSlider" Minimum="0.7" Maximum="1.5" StepFrequency="0.05" Value="1.0" ValueChanged="DisplaySlider_ValueChanged" />
           </StackPanel>
 
           <Grid Grid.Row="4" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,4" ColumnSpacing="16">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Spacing="2">
-              <Grid><TextBlock Text="红色增益" FontSize="12" /><TextBlock x:Name="RedGainText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="RedGainSlider" Minimum="70" Maximum="180" Value="128" ValueChanged="DisplaySlider_ValueChanged" />
+              <Grid><TextBlock Text="R 增益" FontSize="12" /><TextBlock x:Name="RedGainText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="RedGainSlider" Foreground="#FFF43F5E" Minimum="70" Maximum="180" Value="128" ValueChanged="DisplaySlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="2">
-              <Grid><TextBlock Text="绿色增益" FontSize="12" /><TextBlock x:Name="GreenGainText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="GreenGainSlider" Minimum="70" Maximum="180" Value="128" ValueChanged="DisplaySlider_ValueChanged" />
+              <Grid><TextBlock Text="G 增益" FontSize="12" /><TextBlock x:Name="GreenGainText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="GreenGainSlider" Foreground="#FF22C55E" Minimum="70" Maximum="180" Value="128" ValueChanged="DisplaySlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Column="2" Spacing="2">
-              <Grid><TextBlock Text="蓝色增益" FontSize="12" /><TextBlock x:Name="BlueGainText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="BlueGainSlider" Minimum="70" Maximum="180" Value="128" ValueChanged="DisplaySlider_ValueChanged" />
+              <Grid><TextBlock Text="B 增益" FontSize="12" /><TextBlock x:Name="BlueGainText" Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="BlueGainSlider" Foreground="#FF38BDF8" Minimum="70" Maximum="180" Value="128" ValueChanged="DisplaySlider_ValueChanged" />
             </StackPanel>
           </Grid>
         </Grid>
@@ -142,8 +131,7 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Check" IconSize="16" Foreground="{ThemeResource AccentGreenBrush}" />
-            <TextBlock Text="出厂专业校色文件" FontSize="13.5" FontWeight="SemiBold" />
-            <TextBlock Text="设计修图推荐开启" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="ICC 色彩配置" FontSize="13.5" FontWeight="SemiBold" />
           </StackPanel>
         </Grid>
 

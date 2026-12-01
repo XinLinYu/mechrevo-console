@@ -6,27 +6,14 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header Strip -->
+    <!-- Flush 48px Single-Line Page Header Strip -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <TextBlock Text="设备总览" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="实时掌握整机性能、散热与常用控制" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
-
-      <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" HorizontalAlignment="Right">
-        <TextBlock x:Name="HeroCpuBadge" Text="处理器" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
-        <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock x:Name="HeroGpuBadge" Text="显卡" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
-        <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock x:Name="HeroPanelBadge" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
-        <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock x:Name="HeroModeLbl" Text="智能均衡" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
-      </StackPanel>
+      <TextBlock Text="总览" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
+      <TextBlock x:Name="HeroModeLbl" Text="智能均衡" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
     </Grid>
 
     <!-- Full-Bleed Zero-Card 3-Row Architectural Grid (100% Viewport Fill) -->
@@ -56,8 +43,7 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
               <ctrl:LucideIcon Glyph="Gauge" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="性能模式与温度" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-              <TextBlock Text="按需切换运行档位" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+              <TextBlock Text="性能与温度" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
               <StackPanel x:Name="OvModeSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="6,0,0,0" Visibility="Collapsed">
                 <ctrl:LucideIcon x:Name="OvModeSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
                 <TextBlock Text="应用档位中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
@@ -90,25 +76,25 @@
             <Button x:Name="ModeBtn_Office" Grid.Column="0" Tag="Office" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="8,10">
               <StackPanel HorizontalAlignment="Center" Spacing="2">
                 <TextBlock x:Name="ModeT_Office" Text="办公静音" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                <TextBlock x:Name="ModeS_Office" Text="安静省电" FontSize="11" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Office" Text="45W" FontFamily="{StaticResource MonoFont}" FontSize="11" HorizontalAlignment="Center" />
               </StackPanel>
             </Button>
             <Button x:Name="ModeBtn_Balanced" Grid.Column="1" Tag="Balanced" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="8,10">
               <StackPanel HorizontalAlignment="Center" Spacing="2">
                 <TextBlock x:Name="ModeT_Balanced" Text="智能均衡" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                <TextBlock x:Name="ModeS_Balanced" Text="日常推荐" FontSize="11" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Balanced" Text="75W" FontFamily="{StaticResource MonoFont}" FontSize="11" HorizontalAlignment="Center" />
               </StackPanel>
             </Button>
             <Button x:Name="ModeBtn_Turbo" Grid.Column="2" Tag="Turbo" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="8,10">
               <StackPanel HorizontalAlignment="Center" Spacing="2">
                 <TextBlock x:Name="ModeT_Turbo" Text="狂暴性能" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                <TextBlock x:Name="ModeS_Turbo" Text="游戏满血" FontSize="11" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Turbo" Text="满血" FontFamily="{StaticResource MonoFont}" FontSize="11" HorizontalAlignment="Center" />
               </StackPanel>
             </Button>
             <Button x:Name="ModeBtn_Custom" Grid.Column="3" Tag="Custom" Click="ModeBtn_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="8,10">
               <StackPanel HorizontalAlignment="Center" Spacing="2">
                 <TextBlock x:Name="ModeT_Custom" Text="自定义" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                <TextBlock x:Name="ModeS_Custom" Text="精细调节" FontSize="11" HorizontalAlignment="Center" />
+                <TextBlock x:Name="ModeS_Custom" Text="自定" FontFamily="{StaticResource MonoFont}" FontSize="11" HorizontalAlignment="Center" />
               </StackPanel>
             </Button>
             <Border x:Name="OvModeRail" Grid.ColumnSpan="4" Height="2" Background="{ThemeResource AccentTealBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False" />
@@ -131,17 +117,17 @@
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
                 <Grid>
                   <TextBlock x:Name="CpuModelTitle" Text="处理器" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock x:Name="CpuLoadText" Text="负载 16%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Right" />
+                  <TextBlock x:Name="CpuLoadText" Text="负载 —" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Right" />
                 </Grid>
                 <Grid ColumnSpacing="12">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <StackPanel Grid.Column="0" Spacing="2">
-                    <TextBlock Text="当前功耗" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                    <TextBlock x:Name="CpuPowerText" Text="28.4 W" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <TextBlock Text="功耗" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="CpuPowerText" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="15.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   </StackPanel>
                   <StackPanel Grid.Column="1" Spacing="2">
-                    <TextBlock Text="运行频率" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                    <TextBlock x:Name="CpuFreqText" Text="2.78 GHz" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <TextBlock Text="频率" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="CpuFreqText" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="15.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   </StackPanel>
                 </Grid>
               </StackPanel>
@@ -157,17 +143,17 @@
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
                 <Grid>
                   <TextBlock x:Name="GpuModelTitle" Text="显卡" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock x:Name="GpuLoadText" Text="负载 24%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" />
+                  <TextBlock x:Name="GpuLoadText" Text="负载 —" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" />
                 </Grid>
                 <Grid ColumnSpacing="12">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <StackPanel Grid.Column="0" Spacing="2">
-                    <TextBlock Text="当前功耗" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                    <TextBlock x:Name="GpuPowerText" Text="19.6 W" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <TextBlock Text="功耗" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="GpuPowerText" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="15.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   </StackPanel>
                   <StackPanel Grid.Column="1" Spacing="2">
-                    <TextBlock Text="核心频率" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                    <TextBlock x:Name="GpuClockText" Text="2145 MHz" FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <TextBlock Text="频率" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                    <TextBlock x:Name="GpuClockText" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="15.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   </StackPanel>
                 </Grid>
               </StackPanel>
@@ -207,12 +193,12 @@
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
               <ctrl:TurbineFanSpinnerControl x:Name="CpuTurbineSpinner" VerticalAlignment="Center" />
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                <TextBlock Text="处理器风扇" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <TextBlock Text="CPU 风扇" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
                 <StackPanel Orientation="Horizontal" Spacing="4">
-                  <TextBlock x:Name="CpuRpmText" Text="2840" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock Text="转/分" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
+                  <TextBlock x:Name="CpuRpmText" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="23" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="RPM" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
                 </StackPanel>
-                <TextBlock x:Name="CpuDutyText" Text="转速比例 49%" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+                <TextBlock x:Name="CpuDutyText" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
               </StackPanel>
             </Grid>
 
@@ -220,12 +206,12 @@
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
               <ctrl:TurbineFanSpinnerControl x:Name="GpuTurbineSpinner" VerticalAlignment="Center" />
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                <TextBlock Text="显卡风扇" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
+                <TextBlock Text="GPU 风扇" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
                 <StackPanel Orientation="Horizontal" Spacing="4">
-                  <TextBlock x:Name="GpuRpmText" Text="2510" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock Text="转/分" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
+                  <TextBlock x:Name="GpuRpmText" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="23" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="RPM" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
                 </StackPanel>
-                <TextBlock x:Name="GpuDutyText" Text="转速比例 43%" FontSize="11.5" Foreground="{ThemeResource AccentSkyBrush}" />
+                <TextBlock x:Name="GpuDutyText" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource AccentSkyBrush}" />
               </StackPanel>
             </Grid>
           </Grid>
@@ -233,10 +219,7 @@
           <!-- Bottom Smart Thermal Guard Strip -->
           <Grid Grid.Row="2" Padding="20,0" ColumnSpacing="14">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center" Spacing="2">
-              <TextBlock Text="高温智能护航" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock Text="高负载自动保障安全散热" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
-            </StackPanel>
+            <TextBlock Text="85°C 护航" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
             <ctrl:MiniSafetyCurveControl x:Name="MiniFanCurve" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" />
           </Grid>
         </Grid>
@@ -324,9 +307,9 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <ctrl:ThermalRingGaugeControl x:Name="BatteryRingGauge" VerticalAlignment="Center" />
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="10">
-              <Grid><TextBlock Text="健康状态" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatHealth" Text="良好 · 18 次循环" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
-              <Grid><TextBlock Text="电池温度" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatTemp" Text="31.0 °C" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
-              <Grid><TextBlock Text="当前电压" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatVolt" Text="12.10 V" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="健康度" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatHealth" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="温度" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatTemp" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="电压" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" /><TextBlock x:Name="OvBatVolt" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" /></Grid>
             </StackPanel>
           </Grid>
 
@@ -403,8 +386,7 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="常用快捷控制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-              <TextBlock Text="点击即可即时切换" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+              <TextBlock Text="快捷控制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
             <Button x:Name="LinkGen" Tag="general" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
               <StackPanel Orientation="Horizontal" Spacing="4">
@@ -449,8 +431,7 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Activity" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="实时运行趋势" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-              <TextBlock Text="处理器与独立显卡温度曲线" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+              <TextBlock Text="运行趋势" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
             <Button x:Name="LinkDev" Tag="device" Click="ExpandModule_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right">
               <StackPanel Orientation="Horizontal" Spacing="4">
@@ -473,16 +454,16 @@
             <Grid Grid.Column="1">
               <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
               <Grid Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,0">
-                <TextBlock Text="内存占用" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock x:Name="OvRamText" Text="16.4 / 32 GB" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                <TextBlock Text="内存" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="OvRamText" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Right" />
               </Grid>
               <Grid Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,0">
-                <TextBlock Text="硬盘状态" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock x:Name="OvDiskText" Text="健康 99%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                <TextBlock Text="硬盘" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="OvDiskText" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
               </Grid>
               <Grid Grid.Row="2" Padding="16,0">
-                <TextBlock Text="网络速率" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock x:Name="OvNetText" Text="1.2 Mbps" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                <TextBlock Text="网络" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="OvNetText" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Right" />
               </Grid>
             </Grid>
           </Grid>

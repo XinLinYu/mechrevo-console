@@ -33,7 +33,6 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
             onSyncVisualChanged: SetRightSyncBusy,
             debounceMs: 180);
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         MuxStrip.SizeChanged += (_, _) => UpdateMuxRail(animate: false);
 
         Loaded += (_, _) =>
@@ -80,7 +79,7 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         var g = st.General;
         bool isDiscrete = g.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
 
-        GenMuxStatus.Text = isDiscrete ? "当前：独显直连模式" : "当前：混合输出模式";
+        GenMuxStatus.Text = isDiscrete ? "独显直连" : "混合输出";
         var actBg = ThemeBrushHelper.Get("AccentTealWashBrush", light);
         var actFg = ThemeBrushHelper.Get("AccentTealBrush", light);
         var normFg = ThemeBrushHelper.Get("TextPrimaryBrush", light);

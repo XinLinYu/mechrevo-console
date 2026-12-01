@@ -6,24 +6,14 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="42" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Band 1: 52px Flush Architectural Page Header (Borderless inline Bluetooth toggle) -->
+    <!-- Band 1: 48px Single-Line Flush Architectural Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="无线外设" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="统一观测蓝牙与 USB 无线接收器外设状态及实时电量" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
+      <TextBlock Text="无线外设" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
 
       <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
         <!-- Clean borderless System Bluetooth Radio Master Switch -->
@@ -301,8 +291,7 @@
           <Grid Grid.Row="0" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="20,0">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Left">
               <ctrl:LucideIcon Glyph="Monitor" IconSize="15" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="任务栏外设电量显示" FontSize="14.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-              <TextBlock Text="统一呈现蓝牙与 USB 无线接收器电量，自动避让已有图标" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+              <TextBlock Text="任务栏外设电量" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
             <Button x:Name="CloseTaskbarSettingsBtn" Click="CloseTaskbarSettings_Click"
                     Style="{StaticResource FlatLinkButtonStyle}" Width="30" Height="30" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -312,10 +301,7 @@
 
           <!-- Master Enable Row -->
           <Grid Grid.Row="1" Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="20,12">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Left" Spacing="2">
-              <TextBlock Text="在任务栏右侧显示无线外设电量" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-              <TextBlock Text="实时显示在线的蓝牙与 2.4G / 5.8G / 星闪接收器外设电量，全屏游戏或播放视频时自动隐藏" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-            </StackPanel>
+            <TextBlock Text="在任务栏显示外设电量" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
             <ctrl:FluidPillSwitch x:Name="TaskbarEnabledSwitch" Toggled="TaskbarEnabledSwitch_Toggled" HorizontalAlignment="Right" VerticalAlignment="Center" />
           </Grid>
 
@@ -324,8 +310,8 @@
             <StackPanel x:Name="TaskbarOptionsHost">
               <!-- Style Section Subheader -->
               <Grid Padding="20,10" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-                <TextBlock Text="选择电量展示样式" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" />
-                <TextBlock x:Name="SelectedStyleLabel" Text="当前：电池 + 右侧百分比" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                <TextBlock Text="展示样式" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" />
+                <TextBlock x:Name="SelectedStyleLabel" Text="电池 + 右侧百分比" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
               </Grid>
 
               <!-- 3 x 2 Flush Style Cards Grid -->
@@ -348,16 +334,13 @@
                   <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                  <RowDefinition Height="68" />
-                  <RowDefinition Height="68" />
+                  <RowDefinition Height="56" />
+                  <RowDefinition Height="56" />
                 </Grid.RowDefinitions>
 
                 <!-- Max Visible Devices -->
                 <Grid Grid.Row="0" Grid.Column="0" Padding="20,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1">
-                  <StackPanel VerticalAlignment="Center" HorizontalAlignment="Left" Spacing="2">
-                    <TextBlock Text="同屏最多显示设备数" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                    <TextBlock Text="超出上限自动折叠为 +N，点击展开全部" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                  </StackPanel>
+                  <TextBlock Text="最多显示设备数" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
                   <ComboBox x:Name="TaskbarMaxDevicesCombo" Style="{StaticResource FlatSelectStyle}" MinWidth="92"
                             HorizontalAlignment="Right" VerticalAlignment="Center" SelectionChanged="TaskbarMaxDevicesCombo_SelectionChanged">
                     <ComboBoxItem Content="最多 1 台" Tag="1" />
@@ -371,10 +354,7 @@
 
                 <!-- Low Battery Warning Threshold -->
                 <Grid Grid.Row="0" Grid.Column="1" Padding="20,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-                  <StackPanel VerticalAlignment="Center" HorizontalAlignment="Left" Spacing="2">
-                    <TextBlock Text="低电量红色提醒" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                    <TextBlock Text="低于该电量时在任务栏高亮提示充电" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                  </StackPanel>
+                  <TextBlock Text="低电量告警阈值" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
                   <ComboBox x:Name="TaskbarLowBatCombo" Style="{StaticResource FlatSelectStyle}" MinWidth="92"
                             HorizontalAlignment="Right" VerticalAlignment="Center" SelectionChanged="TaskbarLowBatCombo_SelectionChanged">
                     <ComboBoxItem Content="≤ 10%" Tag="10" />
@@ -387,20 +367,14 @@
 
                 <!-- Show Unreported Battery Devices -->
                 <Grid Grid.Row="1" Grid.Column="0" Padding="20,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
-                  <StackPanel VerticalAlignment="Center" HorizontalAlignment="Left" Spacing="2" MaxWidth="250">
-                    <TextBlock Text="显示暂未上报电量的设备" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                    <TextBlock Text="开启后不提供电量的在线/已接入设备显示为 --" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                  </StackPanel>
+                  <TextBlock Text="显示无电量读数设备" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
                   <ctrl:FluidPillSwitch x:Name="TaskbarShowNoBatSwitch" Toggled="TaskbarShowNoBatSwitch_Toggled"
                                         HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
 
                 <!-- Horizontal Position Fine-Tune -->
                 <Grid Grid.Row="1" Grid.Column="1" Padding="20,0">
-                  <StackPanel VerticalAlignment="Center" HorizontalAlignment="Left" Spacing="2">
-                    <TextBlock Text="水平位置微调" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                    <TextBlock Text="正值继续左移，便于避让特殊第三方图标" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" />
-                  </StackPanel>
+                  <TextBlock Text="水平位置微调" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
                   <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Button Click="TaskbarOffsetRight_Click" Style="{StaticResource FlatActionButtonStyle}" Height="26" Width="26" Padding="0" ToolTipService.ToolTip="向右移 8 像素">
                       <ctrl:LucideIcon Glyph="Minus" IconSize="11" Foreground="{ThemeResource TextPrimaryBrush}" />
@@ -418,12 +392,12 @@
             </StackPanel>
           </ScrollViewer>
 
-          <!-- Modal Footer -->
-          <Grid Grid.Row="3" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="20,0">
-            <TextBlock Text="关闭主窗口至托盘后持续生效，右键任务栏外设电量图标也可随时切换样式" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
-            <Button Click="CloseTaskbarSettings_Click" Style="{StaticResource FlatActionButtonStyle}" Height="28" Padding="18,0"
-                    BorderBrush="{ThemeResource AccentTealBrush}" Background="{ThemeResource AccentTealWashBrush}" Foreground="{ThemeResource AccentTealBrush}"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Content="完成" />
+          <!-- Unified Full-Bleed Architectural Modal Footer -->
+          <Grid Grid.Row="3" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+            <Button Click="CloseTaskbarSettings_Click" Style="{StaticResource FlushCellButtonStyle}"
+                    Background="{ThemeResource AccentTealWashBrush}">
+              <TextBlock Text="完成" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
           </Grid>
         </Grid>
       </Border>
@@ -440,35 +414,30 @@
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="48" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="46" />
+            <RowDefinition Height="44" />
           </Grid.RowDefinitions>
 
           <Grid Grid.Row="0" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="20,0">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Left">
               <ctrl:LucideIcon Glyph="Usb" IconSize="15" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="管理外部 USB 接收器" FontSize="14.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-              <TextBlock Text="手动纳管无无线特征字的公模接收器，或忽略误识别的有线键鼠" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+              <TextBlock Text="USB 接收器管理" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="UsbManageCountText" Text="0 个设备" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
             </StackPanel>
             <Button Click="CloseUsbManage_Click" Style="{StaticResource FlatLinkButtonStyle}" Width="30" Height="30" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
             </Button>
           </Grid>
 
-          <Grid Grid.Row="1" Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="20,10">
-            <TextBlock Text="系统默认自动过滤笔记本内置键鼠、触控板与虚拟驱动，仅展示外部 USB 键鼠、耳机与手柄候选项。" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-          </Grid>
-
-          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="UsbCandidatesPanel" Spacing="0" />
           </ScrollViewer>
 
-          <Grid Grid.Row="3" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="20,0">
-            <TextBlock x:Name="UsbManageCountText" Text="检测到 0 个外部 USB 外设" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
-            <Button Click="CloseUsbManage_Click" Style="{StaticResource FlatActionButtonStyle}" Height="28" Padding="18,0"
-                    BorderBrush="{ThemeResource AccentTealBrush}" Background="{ThemeResource AccentTealWashBrush}" Foreground="{ThemeResource AccentTealBrush}"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Content="完成" />
+          <Grid Grid.Row="2" Background="{ThemeResource SurfaceChromeBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+            <Button Click="CloseUsbManage_Click" Style="{StaticResource FlushCellButtonStyle}"
+                    Background="{ThemeResource AccentTealWashBrush}">
+              <TextBlock Text="完成" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
           </Grid>
         </Grid>
       </Border>

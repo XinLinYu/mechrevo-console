@@ -6,32 +6,18 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header -->
+    <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="性能与散热" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="精细调节性能档位、功耗上限与自定义风扇转速曲线" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
+      <TextBlock Text="性能与散热" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
 
-      <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" HorizontalAlignment="Right">
+      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Right">
         <StackPanel x:Name="PerfModeSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Visibility="Collapsed">
           <ctrl:LucideIcon x:Name="PerfModeSyncSpin" Glyph="Loader" IconSize="12.5" Foreground="{ThemeResource AccentTealBrush}" />
-          <TextBlock x:Name="PerfModeSyncText" Text="应用硬件配置中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-          <ctrl:LucideIcon Glyph="Shield" IconSize="14" Foreground="{ThemeResource AccentGreenBrush}" />
-          <TextBlock Text="安全护航已开启" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" />
+          <TextBlock x:Name="PerfModeSyncText" Text="应用配置中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
         </StackPanel>
         <Button x:Name="PerfBoostBtn" Click="FanBoostBtn_Click" Style="{StaticResource FlatActionButtonStyle}">
           <StackPanel Orientation="Horizontal" Spacing="6">
@@ -54,32 +40,32 @@
       <Grid x:Name="PerfModeStrip" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 
-        <Button x:Name="ModeBtn_Office" Grid.Column="0" Tag="Office" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,13">
-          <StackPanel Spacing="3">
-            <Grid><TextBlock x:Name="ModeT_Office" Text="办公静音" FontSize="13" FontWeight="SemiBold" /><TextBlock Text="45W" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-            <TextBlock x:Name="ModeS_Office" Text="轻柔风噪，适合会议办公与长续航" FontSize="11" />
-          </StackPanel>
+        <Button x:Name="ModeBtn_Office" Grid.Column="0" Tag="Office" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,14">
+          <Grid>
+            <TextBlock x:Name="ModeT_Office" Text="办公静音" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="45W" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
         </Button>
 
-        <Button x:Name="ModeBtn_Balanced" Grid.Column="1" Tag="Balanced" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,13">
-          <StackPanel Spacing="3">
-            <Grid><TextBlock x:Name="ModeT_Balanced" Text="智能均衡" FontSize="13" FontWeight="SemiBold" /><TextBlock Text="75W" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-            <TextBlock x:Name="ModeS_Balanced" Text="性能与温控自动平衡，日常推荐" FontSize="11" />
-          </StackPanel>
+        <Button x:Name="ModeBtn_Balanced" Grid.Column="1" Tag="Balanced" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,14">
+          <Grid>
+            <TextBlock x:Name="ModeT_Balanced" Text="智能均衡" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="75W" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
         </Button>
 
-        <Button x:Name="ModeBtn_Turbo" Grid.Column="2" Tag="Turbo" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,13">
-          <StackPanel Spacing="3">
-            <Grid><TextBlock x:Name="ModeT_Turbo" Text="狂暴性能" FontSize="13" FontWeight="SemiBold" /><TextBlock Text="满血释放" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-            <TextBlock x:Name="ModeS_Turbo" Text="双核火力全开，高刷大型游戏首选" FontSize="11" />
-          </StackPanel>
+        <Button x:Name="ModeBtn_Turbo" Grid.Column="2" Tag="Turbo" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,14">
+          <Grid>
+            <TextBlock x:Name="ModeT_Turbo" Text="狂暴性能" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="满血" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
         </Button>
 
-        <Button x:Name="ModeBtn_Custom" Grid.Column="3" Tag="Custom" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="18,13">
-          <StackPanel Spacing="3">
-            <Grid><TextBlock x:Name="ModeT_Custom" Text="自定义模式" FontSize="13" FontWeight="SemiBold" /><TextBlock Text="自由调节" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-            <TextBlock x:Name="ModeS_Custom" Text="精细调节功耗、频率与温控曲线" FontSize="11" />
-          </StackPanel>
+        <Button x:Name="ModeBtn_Custom" Grid.Column="3" Tag="Custom" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="18,14">
+          <Grid>
+            <TextBlock x:Name="ModeT_Custom" Text="自定义" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="自定" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
         </Button>
 
         <Border x:Name="PerfModeRail" Grid.ColumnSpan="4" Height="2" Background="{ThemeResource AccentTealBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False" />
@@ -98,7 +84,7 @@
               <TextBlock Text="处理器功耗与温控" FontSize="13.5" FontWeight="SemiBold" />
               <TextBlock x:Name="PerfCpuModelLabel" Text="" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
             </StackPanel>
-            <TextBlock x:Name="PerfCpuLive" Text="61°C · 28W" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            <TextBlock x:Name="PerfCpuLive" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
           </Grid>
 
           <Grid Grid.Row="1" Padding="24,8">
@@ -116,7 +102,7 @@
               <Slider x:Name="TccSlider" Minimum="0" Maximum="20" StepFrequency="1" Value="5" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="3" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="核心电压微调（适度降压更凉爽）" FontSize="12.5" /><TextBlock x:Name="VoltValText" Text="0 mV" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="核心电压偏移" FontSize="12.5" /><TextBlock x:Name="VoltValText" Text="0 mV" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
               <Slider x:Name="VoltSlider" Minimum="-100" Maximum="0" StepFrequency="5" Value="0" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>
           </Grid>
@@ -128,31 +114,28 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Zap" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
-              <TextBlock Text="独立显卡性能调节" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock Text="独立显卡调节" FontSize="13.5" FontWeight="SemiBold" />
               <TextBlock x:Name="PerfGpuModelLabel" Text="" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
             </StackPanel>
-            <TextBlock x:Name="PerfGpuLive" Text="56°C · 20W" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            <TextBlock x:Name="PerfGpuLive" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
           </Grid>
 
           <Grid Grid.Row="1" Padding="24,8">
             <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
             <StackPanel Grid.Row="0" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="核心频率微调" FontSize="12.5" /><TextBlock x:Name="GpuCoreValText" Text="+0 MHz" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="GpuCoreSlider" Minimum="0" Maximum="200" StepFrequency="10" Value="0" ValueChanged="PerfSlider_ValueChanged" />
+              <Grid><TextBlock Text="核心频率偏移" FontSize="12.5" /><TextBlock x:Name="GpuCoreValText" Text="+0 MHz" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="GpuCoreSlider" Foreground="{ThemeResource AccentSkyBrush}" Minimum="0" Maximum="200" StepFrequency="10" Value="0" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="显存频率微调" FontSize="12.5" /><TextBlock x:Name="GpuMemValText" Text="+0 MHz" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="GpuMemSlider" Minimum="0" Maximum="500" StepFrequency="20" Value="0" ValueChanged="PerfSlider_ValueChanged" />
+              <Grid><TextBlock Text="显存频率偏移" FontSize="12.5" /><TextBlock x:Name="GpuMemValText" Text="+0 MHz" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="GpuMemSlider" Foreground="{ThemeResource AccentSkyBrush}" Minimum="0" Maximum="500" StepFrequency="20" Value="0" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="2" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="动态加速功耗分配" FontSize="12.5" /><TextBlock x:Name="GpuDbValText" Text="总上限 130 W" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <Slider x:Name="GpuDbSlider" Minimum="0" Maximum="25" StepFrequency="5" Value="15" ValueChanged="PerfSlider_ValueChanged" />
+              <Grid><TextBlock Text="动态加速功耗" FontSize="12.5" /><TextBlock x:Name="GpuDbValText" Text="总上限 130 W" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" /></Grid>
+              <Slider x:Name="GpuDbSlider" Foreground="{ThemeResource AccentSkyBrush}" Minimum="0" Maximum="25" StepFrequency="5" Value="15" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>
             <Grid Grid.Row="3" VerticalAlignment="Center">
-              <StackPanel Spacing="1">
-                <TextBlock Text="静音帧率控制" FontSize="12.5" FontWeight="Medium" />
-                <TextBlock Text="稳定目标帧率，有效降低风扇声音" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              </StackPanel>
+              <TextBlock Text="静音帧率限制" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" />
               <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <Button x:Name="WhisperFpsBtn" Click="CycleWhisperFps_Click" Style="{StaticResource FlatActionButtonStyle}" Content="60 帧" />
                 <ctrl:FluidPillSwitch x:Name="WhisperSwitch" Toggled="WhisperSwitch_Toggled" />
@@ -169,8 +152,7 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Fan" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="自定义风扇转速曲线" FontSize="13.5" FontWeight="SemiBold" />
-            <TextBlock Text="拖动节点实时调节，85°C 以上自动保障最低散热转速" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="风扇转速曲线" FontSize="13.5" FontWeight="SemiBold" />
             <StackPanel x:Name="FanCurveSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="6,0,0,0" Visibility="Collapsed">
               <ctrl:LucideIcon x:Name="FanCurveSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
               <TextBlock Text="写入曲线中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />

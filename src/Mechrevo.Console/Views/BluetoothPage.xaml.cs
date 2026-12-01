@@ -49,7 +49,6 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         _vm = vm;
         _navigate = navigate;
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(ManageUsbBtn, ManageUsbIco);
         BezierMotionSystem.AttachFlatButtonMotion(TaskbarSettingsBtn, TaskbarSettingsIco);
         BezierMotionSystem.AttachFlatButtonMotion(RefreshBtBtn, RefreshBtIco);
@@ -793,7 +792,11 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 MultiBatteryStrip.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 var cellBrush = cell.IsCharging
                     ? ThemeBrushHelper.Get("AccentGreenBrush", light)
-                    : (cell.Percent <= 20 ? ThemeBrushHelper.Get("AccentRoseBrush", light) : ThemeBrushHelper.Get("AccentTealBrush", light));
+                    : (cell.Percent <= 15
+                        ? ThemeBrushHelper.Get("AccentRoseBrush", light)
+                        : (cell.Percent <= 25
+                            ? ThemeBrushHelper.Get("AccentAmberBrush", light)
+                            : ThemeBrushHelper.Get("AccentTealBrush", light)));
 
                 var cellGrid = new Grid
                 {
@@ -815,15 +818,22 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 });
                 stack.Children.Add(topRow);
 
-                var barHost = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = trackBg };
-                barHost.Child = new Border
+                double fillPct = Math.Clamp(cell.Percent, 0, 100);
+                var barGrid = new Grid { Height = 4, Background = trackBg };
+                barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(fillPct, 0.01), GridUnitType.Star) });
+                barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(100.0 - fillPct, 0.01), GridUnitType.Star) });
+                if (fillPct > 0)
                 {
-                    Height = 4,
-                    CornerRadius = new CornerRadius(2),
-                    Background = cellBrush,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Width = Math.Max(4, 140.0 * Math.Clamp(cell.Percent, 0, 100) / 100.0)
-                };
+                    var fillBar = new Border
+                    {
+                        Height = 4,
+                        CornerRadius = new CornerRadius(2),
+                        Background = cellBrush
+                    };
+                    Grid.SetColumn(fillBar, 0);
+                    barGrid.Children.Add(fillBar);
+                }
+                var barHost = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = trackBg, Child = barGrid };
                 stack.Children.Add(barHost);
                 cellGrid.Children.Add(stack);
                 Grid.SetColumn(cellGrid, i);
@@ -1263,7 +1273,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
             TaskbarOptionsHost.Opacity = s.Enabled ? 1.0 : 0.48;
             TaskbarOptionsHost.IsHitTestVisible = s.Enabled;
-            SelectedStyleLabel.Text = $"当前：{TaskbarBluetoothGeometry.GetStyleDisplayName(s.Style)}";
+            SelectedStyleLabel.Text = TaskbarBluetoothGeometry.GetStyleDisplayName(s.Style);
 
             SelectComboByIntTag(TaskbarMaxDevicesCombo, s.MaxVisibleDevices);
             SelectComboByIntTag(TaskbarLowBatCombo, s.LowBatteryThresholdPercent);
@@ -1323,33 +1333,18 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 Padding = new Thickness(14, 12, 14, 12)
             };
 
-            var content = new StackPanel { Spacing = 9 };
+            var content = new StackPanel { Spacing = 10 };
 
-            // Top Title + Selected Pill
-            var topRow = new Grid();
-            topRow.Children.Add(new TextBlock
+            // Top Title (Selected state conveyed cleanly via Teal title + Teal preview frame + Teal cell wash)
+            content.Children.Add(new TextBlock
             {
                 Text = TaskbarBluetoothGeometry.GetStyleDisplayName(style),
                 FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = primaryFg,
+                Foreground = isSelected ? tealFg : primaryFg,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Left
             });
-
-            if (isSelected)
-            {
-                topRow.Children.Add(new Border
-                {
-                    Background = tealFg,
-                    CornerRadius = new CornerRadius(3),
-                    Padding = new Thickness(6, 1, 6, 1),
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { Text = "已选用", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Colors.White) }
-                });
-            }
-            content.Children.Add(topRow);
 
             // Simulated Taskbar Visual Preview Pill (Normal 76% + Charging 68%)
             var previewBox = new Border
@@ -1358,7 +1353,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 BorderBrush = isSelected ? tealFg : hairlineStrong,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
-                Height = 44,
+                Height = 46,
                 Padding = new Thickness(10, 0, 10, 0),
                 Child = new StackPanel
                 {
@@ -1375,14 +1370,6 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 }
             };
             content.Children.Add(previewBox);
-
-            content.Children.Add(new TextBlock
-            {
-                Text = TaskbarBluetoothGeometry.GetStyleDescription(style),
-                FontSize = 10.5,
-                Foreground = mutedFg,
-                TextWrapping = TextWrapping.Wrap
-            });
 
             btn.Content = content;
             var captured = style;

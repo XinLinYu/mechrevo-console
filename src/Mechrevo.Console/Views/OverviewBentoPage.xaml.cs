@@ -58,9 +58,6 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         var caps = st.Capabilities;
         string shortCpu = HardwareCompatibilityEvaluator.FormatShortCpuName(caps.CpuName);
         string shortGpu = HardwareCompatibilityEvaluator.FormatShortGpuName(caps.DGpuName);
-        HeroCpuBadge.Text = shortCpu;
-        HeroGpuBadge.Text = shortGpu;
-        HeroPanelBadge.Text = string.IsNullOrWhiteSpace(caps.DisplaySummary) ? "—" : caps.DisplaySummary;
         CpuModelTitle.Text = shortCpu;
         GpuModelTitle.Text = shortGpu;
         HeroModeLbl.Text = MainViewModel.GetModeFullTitle(st.Performance.Mode);
@@ -177,7 +174,7 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         OvBatTemp.Text = tel.BatteryTempC > 0 ? $"{tel.BatteryTempC:0.0} °C" : "—";
         OvBatVolt.Text = tel.BatteryVoltageV > 0 ? $"{tel.BatteryVoltageV:0.00} V" : "—";
 
-        OvRamText.Text = $"{tel.RamUsedGb:0.0} / {tel.RamTotalGb:0} GB";
+        OvRamText.Text = tel.RamTotalGb > 0 ? $"{tel.RamUsedGb:0.0} / {tel.RamTotalGb:0} GB" : "—";
         OvDiskText.Text = tel.PrimaryDiskHealthPercent >= 0 ? $"健康 {tel.PrimaryDiskHealthPercent}%" : "NVMe 正常";
         double totalNet = tel.NetDownloadMbps + tel.NetUploadMbps;
         OvNetText.Text = totalNet >= 0.05 ? $"{totalNet:0.0} Mbps" : "0.0 Mbps";

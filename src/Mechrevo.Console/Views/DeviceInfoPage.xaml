@@ -6,29 +6,17 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="*" />
       <RowDefinition Height="44" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header -->
+    <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="我的设备" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="整机硬件配置清单、开机自启与原厂无损切换管理" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
+      <TextBlock Text="我的设备" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
 
       <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
-        <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" CornerRadius="4" Padding="9,0" Height="28">
-          <TextBlock x:Name="AppVersionBadgeText" Text="v1.0.0" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-        </Border>
+        <TextBlock x:Name="AppVersionBadgeText" Text="v1.0.0" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
         <Button x:Name="CheckUpdateBtn" Click="CheckUpdate_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctrl:LucideIcon x:Name="CheckUpdateIco" Glyph="RefreshCw" IconSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
@@ -64,15 +52,14 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Activity" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="实时硬件监控" FontSize="13.5" FontWeight="SemiBold" />
-            <TextBlock Text="青色为处理器温度，蓝色为独立显卡温度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="实时温度" FontSize="13.5" FontWeight="SemiBold" />
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" HorizontalAlignment="Right">
-            <TextBlock x:Name="DevCpuStat" Text="处理器 --°C" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock x:Name="DevCpuStat" Text="CPU —" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
             <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-            <TextBlock x:Name="DevGpuStat" Text="显卡 --°C" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" />
+            <TextBlock x:Name="DevGpuStat" Text="GPU —" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" />
             <Rectangle Width="1" Height="13" Fill="{ThemeResource HairlineStrongBrush}" />
-            <TextBlock x:Name="DevRamStat" Text="内存 -- / 32 GB" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+            <TextBlock x:Name="DevRamStat" Text="内存 —" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
           </StackPanel>
         </Grid>
 
@@ -124,7 +111,7 @@
           </Grid>
 
           <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <StackPanel VerticalAlignment="Center"><TextBlock Text="开机默认性能模式" FontSize="13" FontWeight="Medium" /><TextBlock Text="电脑启动进入桌面后自动切换至该档位" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="开机默认性能模式" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ComboBox x:Name="StartupModeCombo" Style="{StaticResource FlatSelectStyle}" SelectionChanged="StartupModeCombo_SelectionChanged" HorizontalAlignment="Right" VerticalAlignment="Center">
               <ComboBoxItem Content="办公静音" Tag="Office" />
               <ComboBoxItem Content="智能均衡" Tag="Balanced" />
@@ -134,12 +121,12 @@
           </Grid>
 
           <Grid Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <StackPanel VerticalAlignment="Center"><TextBlock Text="开机自动启动控制台" FontSize="13" FontWeight="Medium" /><TextBlock Text="随系统启动后台守护并阻止原厂控制台自启（避免冲突）" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="开机自动启动控制台" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="TrayAutoStartSwitch" Toggled="AutoStartSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 
           <Grid Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <StackPanel VerticalAlignment="Center"><TextBlock Text="关闭主窗口时" FontSize="13" FontWeight="Medium" /><TextBlock Text="选择点击右上角关闭按钮后的默认行为" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="关闭主窗口行为" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ComboBox x:Name="CloseBehaviorCombo" Style="{StaticResource FlatSelectStyle}" SelectionChanged="CloseBehaviorCombo_SelectionChanged" HorizontalAlignment="Right" VerticalAlignment="Center">
               <ComboBoxItem Content="每次询问" Tag="AskEveryTime" />
               <ComboBoxItem Content="最小化到托盘" Tag="MinimizeToTray" />
@@ -148,12 +135,12 @@
           </Grid>
 
           <Grid Grid.Row="4" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <StackPanel VerticalAlignment="Center"><TextBlock Text="使用电池时自动节能保护" FontSize="13" FontWeight="Medium" /><TextBlock Text="拔掉电源后限制高功耗模式以延长续航与保护电芯" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="离电自动节能保护" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="BatAutoSaveSwitch" Toggled="BatAutoSaveSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 
           <Grid Grid.Row="5" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <StackPanel VerticalAlignment="Center"><TextBlock Text="异常重启自动恢复默认" FontSize="13" FontWeight="Medium" /><TextBlock Text="若自定义超频导致意外重启，下次开机自动复原安全设置" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" /></StackPanel>
+            <TextBlock Text="异常重启自动恢复默认" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="AutoRestoreSwitch" Toggled="AutoRestoreSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 

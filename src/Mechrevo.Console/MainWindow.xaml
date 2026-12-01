@@ -69,9 +69,9 @@
         <Grid Grid.Column="1" Padding="20,0" Background="Transparent" PointerPressed="TitleBar_PointerPressed">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" MinWidth="12" />
+            <ColumnDefinition Width="2*" MinWidth="180" MaxWidth="360" />
+            <ColumnDefinition Width="*" MinWidth="12" />
           </Grid.ColumnDefinitions>
 
           <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
@@ -92,7 +92,7 @@
           <Grid x:Name="TitleDragLeft" Grid.Column="1" Background="Transparent" PointerPressed="TitleBar_PointerPressed" />
 
           <!-- Flat Underline Search Bar with Center-Out Emerald Hover Animation -->
-          <Grid Grid.Column="2" Width="360" Height="30" VerticalAlignment="Center">
+          <Grid Grid.Column="2" HorizontalAlignment="Stretch" Height="30" VerticalAlignment="Center">
             <Button x:Name="CommandSearchButton" Click="OpenCommandPalette_Click" Style="{StaticResource FlushCellButtonStyle}"
                     BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="10,0">
               <Grid ColumnSpacing="8">
@@ -102,7 +102,7 @@
                   <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ctrl:LucideIcon Grid.Column="0" Glyph="Search" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
-                <TextBlock Grid.Column="1" Text="搜索性能、无线外设、应用绑定或显示设置..." FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" Text="搜索功能或设置..." FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <Border Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
                   <TextBlock Text="Ctrl+K" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" />
                 </Border>
@@ -214,7 +214,6 @@
             <Button x:Name="CollapseRailBtn" Click="ToggleRail_Click" Style="{StaticResource FlatLinkButtonStyle}" Width="28" Height="28" Padding="0" HorizontalAlignment="Left" ToolTipService.ToolTip="收起或展开导航">
               <ctrl:LucideIcon Glyph="Menu" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             </Button>
-            <TextBlock x:Name="RailSectionTitle" Text="功能导航" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
           </Grid>
 
           <!-- Nav List with 2.5px Spring Vertical Active Bar -->
@@ -227,7 +226,7 @@
                 <Grid ColumnSpacing="11">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_overview" Glyph="Grid" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-                  <TextBlock x:Name="NavLbl_overview" Grid.Column="1" Text="首页总览" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavLbl_overview" Grid.Column="1" Text="总览" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -317,8 +316,7 @@
                 <Ellipse x:Name="LiveDotCore" Width="7" Height="7" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Grid>
               <StackPanel x:Name="RailFooterTextStack">
-                <TextBlock x:Name="RailStatusPrimary" Text="硬件控制正常运行" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                <TextBlock x:Name="RailStatusSub" Text="所有传感器实时在线" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" Margin="0,1,0,0" />
+                <TextBlock x:Name="RailStatusPrimary" Text="硬件已连接" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" />
               </StackPanel>
             </StackPanel>
           </Grid>
@@ -517,10 +515,7 @@
               <Button x:Name="CloseChoiceTrayBtn" Click="CloseToTray_Click" Style="{StaticResource FlushCellButtonStyle}"
                       BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" Background="{ThemeResource AccentTealWashBrush}" Padding="16,12">
                 <StackPanel Spacing="3">
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock Text="最小化到系统托盘" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
-                    <TextBlock Text="推荐" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
-                  </StackPanel>
+                  <TextBlock Text="最小化到系统托盘" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
                   <TextBlock Text="关闭主界面释放内存，同时由轻量托盘助手在后台持续守护应用自动切模式、系统通知与快捷键。"
                              FontSize="12" LineHeight="18" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -858,10 +853,7 @@
               <Button x:Name="DiagPrivTakeoverBtn" Click="DiagPrivilegeTakeover_Click" Style="{StaticResource FlushCellButtonStyle}"
                       BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" Background="{ThemeResource AccentTealWashBrush}" Padding="16,12">
                 <StackPanel Spacing="3">
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock Text="启用独立接管并复制完整报告" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
-                    <TextBlock Text="推荐" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
-                  </StackPanel>
+                  <TextBlock Text="启用独立接管并复制完整报告" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
                   <TextBlock Text="自动开启后台硬件服务并采集完整硬件信息，后续控制散热与性能也更稳定，随时可在「我的设备」一键恢复原厂。"
                              FontSize="12" LineHeight="18" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -870,10 +862,7 @@
               <Button x:Name="DiagPrivAdminBtn" Click="DiagPrivilegeRelaunchAdmin_Click" Style="{StaticResource FlushCellButtonStyle}"
                       BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1" Padding="16,12">
                 <StackPanel Spacing="3">
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock x:Name="DiagPrivAdminTitle" Text="以管理员身份重新打开并自动复制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                    <TextBlock x:Name="DiagPrivAdminRecBadge" Text="推荐" Visibility="Collapsed" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
-                  </StackPanel>
+                  <TextBlock x:Name="DiagPrivAdminTitle" Text="以管理员身份重新打开并自动复制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   <TextBlock Text="通过系统授权以管理员权限重启本软件，打开后将自动复制完整诊断报告，全程仅做安全只读检测，不会改动原厂程序或硬件设置。"
                              FontSize="12" LineHeight="18" Foreground="{ThemeResource TextMutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>

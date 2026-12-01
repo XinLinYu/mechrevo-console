@@ -19,8 +19,8 @@
       <SolidColorBrush x:Key="AccentTealWashStrongBrush" Color="#2214B8A6" />
       <SolidColorBrush x:Key="AccentSkyBrush" Color="#FF38BDF8" />
       <SolidColorBrush x:Key="AccentSkyWashBrush" Color="#1538BDF8" />
-      <SolidColorBrush x:Key="AccentAmberBrush" Color="#FF14B8A6" />
-      <SolidColorBrush x:Key="AccentAmberWashBrush" Color="#1A14B8A6" />
+      <SolidColorBrush x:Key="AccentAmberBrush" Color="#FFF59E0B" />
+      <SolidColorBrush x:Key="AccentAmberWashBrush" Color="#1FF59E0B" />
       <SolidColorBrush x:Key="AccentGreenBrush" Color="#FF22C55E" />
       <SolidColorBrush x:Key="AccentGreenWashBrush" Color="#1A22C55E" />
       <SolidColorBrush x:Key="AccentRoseBrush" Color="#FFF43F5E" />
@@ -65,8 +65,8 @@
       <SolidColorBrush x:Key="AccentTealWashStrongBrush" Color="#1C0D9488" />
       <SolidColorBrush x:Key="AccentSkyBrush" Color="#FF0284C7" />
       <SolidColorBrush x:Key="AccentSkyWashBrush" Color="#120284C7" />
-      <SolidColorBrush x:Key="AccentAmberBrush" Color="#FF0D9488" />
-      <SolidColorBrush x:Key="AccentAmberWashBrush" Color="#170D9488" />
+      <SolidColorBrush x:Key="AccentAmberBrush" Color="#FFD97706" />
+      <SolidColorBrush x:Key="AccentAmberWashBrush" Color="#1AD97706" />
       <SolidColorBrush x:Key="AccentGreenBrush" Color="#FF16A34A" />
       <SolidColorBrush x:Key="AccentGreenWashBrush" Color="#1516A34A" />
       <SolidColorBrush x:Key="AccentRoseBrush" Color="#FFE11D48" />
@@ -96,8 +96,9 @@
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 
-  <FontFamily x:Key="UiFont">Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI</FontFamily>
+  <FontFamily x:Key="UiFont">Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI</FontFamily>
   <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Segoe UI</FontFamily>
+  <FontFamily x:Key="DisplayMonoFont">Cascadia Mono, Consolas, Segoe UI Variable Display</FontFamily>
 
   <!-- 1. Flush Full-Bleed Cell Button -->
   <Style x:Key="FlushCellButtonStyle" TargetType="Button">
@@ -360,4 +361,88 @@
       </Setter.Value>
     </Setter>
   </Style>
+
+  <!-- 8. Architectural Vernier Precision Slider -->
+  <Style x:Key="PrecisionSliderStyle" TargetType="Slider">
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="Height" Value="24" />
+    <Setter Property="Foreground" Value="{ThemeResource AccentTealBrush}" />
+    <Setter Property="Background" Value="{ThemeResource SliderTrackFill}" />
+    <Setter Property="IsThumbToolTipEnabled" Value="False" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Slider">
+          <Grid x:Name="SliderContainer" Background="Transparent" VerticalAlignment="Center" Height="24">
+            <Grid x:Name="HorizontalTemplate" MinHeight="24">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <Rectangle x:Name="HorizontalTrackRect"
+                         Grid.ColumnSpan="3"
+                         Height="2"
+                         VerticalAlignment="Center"
+                         Fill="{TemplateBinding Background}" />
+              <Rectangle x:Name="HorizontalDecreaseRect"
+                         Grid.Column="0"
+                         Height="2"
+                         VerticalAlignment="Center"
+                         Fill="{TemplateBinding Foreground}" />
+              <Thumb x:Name="HorizontalThumb"
+                     Grid.Column="1"
+                     Width="10"
+                     Height="18"
+                     VerticalAlignment="Center"
+                     DataContext="{TemplateBinding Value}"
+                     Background="{ThemeResource SurfaceBrush}"
+                     BorderBrush="{TemplateBinding Foreground}"
+                     AutomationProperties.AccessibilityView="Raw">
+                <Thumb.Template>
+                  <ControlTemplate TargetType="Thumb">
+                    <Border Width="10" Height="16"
+                            CornerRadius="2"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1.5">
+                      <Rectangle Width="1.5" Height="6"
+                                 Fill="{TemplateBinding BorderBrush}"
+                                 Opacity="0.65"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center" />
+                    </Border>
+                  </ControlTemplate>
+                </Thumb.Template>
+              </Thumb>
+            </Grid>
+            <VisualStateManager.VisualStateGroups>
+              <VisualStateGroup x:Name="CommonStates">
+                <VisualState x:Name="Normal" />
+                <VisualState x:Name="PointerOver">
+                  <VisualState.Setters>
+                    <Setter Target="HorizontalTrackRect.Fill" Value="{ThemeResource SliderTrackFillPointerOver}" />
+                    <Setter Target="HorizontalThumb.Background" Value="{ThemeResource SurfaceHoverBrush}" />
+                  </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Pressed">
+                  <VisualState.Setters>
+                    <Setter Target="HorizontalTrackRect.Fill" Value="{ThemeResource SliderTrackFillPressed}" />
+                    <Setter Target="HorizontalThumb.Background" Value="{ThemeResource SliderThumbBackgroundPressed}" />
+                  </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Disabled">
+                  <VisualState.Setters>
+                    <Setter Target="SliderContainer.Opacity" Value="0.42" />
+                  </VisualState.Setters>
+                </VisualState>
+              </VisualStateGroup>
+            </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style TargetType="Slider" BasedOn="{StaticResource PrecisionSliderStyle}" />
 </ResourceDictionary>

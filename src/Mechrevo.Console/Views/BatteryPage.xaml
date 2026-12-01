@@ -6,27 +6,17 @@
 
   <Grid Background="{ThemeResource SurfaceBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="52" />
+      <RowDefinition Height="48" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Flush 52px Page Header -->
+    <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
-      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Left">
-        <Button x:Name="BackBtn" Click="Back_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="0,4,6,4">
-          <StackPanel Orientation="Horizontal" Spacing="5">
-            <ctrl:LucideIcon x:Name="BackIco" Glyph="ArrowLeft" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock Text="总览" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
-          </StackPanel>
-        </Button>
-        <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" />
-        <TextBlock Text="电池养护" FontSize="16.5" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="查看实时电芯健康状态，合理设定充电上限以延缓电池老化" FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-      </StackPanel>
+      <TextBlock Text="电池养护" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
 
-      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right">
-        <ctrl:LucideIcon Glyph="Check" IconSize="14" Foreground="{ThemeResource AccentGreenBrush}" />
-        <TextBlock x:Name="BatHealthStatusTag" Text="电池状态健康" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" />
+      <StackPanel x:Name="BatAlertBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
+        <ctrl:LucideIcon x:Name="BatAlertIcon" Glyph="AlertTriangle" IconSize="14" Foreground="{ThemeResource AccentAmberBrush}" />
+        <TextBlock x:Name="BatHealthStatusTag" Text="建议检查电池" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentAmberBrush}" />
       </StackPanel>
     </Grid>
 
@@ -54,38 +44,38 @@
 
           <Grid Grid.Row="0" Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <TextBlock Text="电池健康度" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatHealthBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource AccentGreenBrush}" />
+              <TextBlock Text="健康度" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatHealthBig" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="24" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="0" Grid.Column="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,1" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <TextBlock Text="累计充电循环" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatCyclesBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="充电循环" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatCyclesBig" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="24" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="0" Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <TextBlock Text="当前电芯温度" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatTempBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock Text="电芯温度" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatTempBig" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="24" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" Grid.Column="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <TextBlock Text="当前端电压" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatVoltBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="端电压" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatVoltBig" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="24" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" Grid.Column="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <TextBlock Text="实时充放功率" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatPowerBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="充放功率" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatPowerBig" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="24" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" Grid.Column="2" Padding="24,0">
             <StackPanel VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="满充 / 设计容量" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
-              <TextBlock x:Name="BatCapBig" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="19" FontWeight="Bold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock x:Name="BatCapBig" Text="—" FontFamily="{StaticResource DisplayMonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             </StackPanel>
           </Grid>
         </Grid>
@@ -102,52 +92,51 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Shield" IconSize="16" Foreground="{ThemeResource AccentGreenBrush}" />
-            <TextBlock Text="充电上限保护方案" FontSize="13.5" FontWeight="SemiBold" />
-            <TextBlock Text="长期插电时控制充电上限可有效延长电池寿命" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" Margin="4,0,0,0" />
+            <TextBlock Text="充电策略" FontSize="13.5" FontWeight="SemiBold" />
           </StackPanel>
           <StackPanel x:Name="BatSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
             <ctrl:LucideIcon x:Name="BatSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="写入电池策略中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+            <TextBlock Text="写入中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
           </StackPanel>
         </Grid>
 
-        <!-- Flush 4-Strategy Strip with Sliding 2px Bottom Rail (Case 1) -->
+        <!-- Flush 4-Strategy Strip with Editorial Cap Numerals -->
         <Grid x:Name="BatModeStrip" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 
-          <Button x:Name="BatMode_100" Grid.Column="0" Tag="Performance100" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="20,18">
+          <Button x:Name="BatMode_100" Grid.Column="0" Tag="Performance100" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="22,18">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <Grid Grid.Row="0"><TextBlock x:Name="BatT_100" Text="满电续航" FontSize="13.5" FontWeight="SemiBold" /><TextBlock Text="100%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-              <TextBlock x:Name="BatD_100" Grid.Row="1" Text="外出差旅前完全充满，获得最长离线使用时间" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-              <TextBlock Grid.Row="2" Text="适合移动办公 · 充满即停" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatT_100" Grid.Row="0" Text="满电续航" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock Grid.Row="1" Text="100%" FontFamily="{StaticResource DisplayMonoFont}" FontSize="30" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="BatD_100" Grid.Row="2" Text="&lt; 95% 回充" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
             </Grid>
           </Button>
 
-          <Button x:Name="BatMode_80" Grid.Column="1" Tag="Balanced80" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="20,18">
+          <Button x:Name="BatMode_80" Grid.Column="1" Tag="Balanced80" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="22,18">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <Grid Grid.Row="0"><TextBlock x:Name="BatT_80" Text="均衡养护" FontSize="13.5" FontWeight="SemiBold" /><TextBlock Text="80% 推荐" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
-              <TextBlock x:Name="BatD_80" Grid.Row="1" Text="兼顾日常插电保护与临时外出续航需求" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-              <TextBlock Grid.Row="2" Text="日常插电首选 · 显著延寿" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+              <TextBlock x:Name="BatT_80" Grid.Row="0" Text="均衡养护" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock Grid.Row="1" Text="80%" FontFamily="{StaticResource DisplayMonoFont}" FontSize="30" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="BatD_80" Grid.Row="2" Text="&lt; 70% 回充" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
             </Grid>
           </Button>
 
-          <Button x:Name="BatMode_60" Grid.Column="2" Tag="Healthy60" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="20,18">
+          <Button x:Name="BatMode_60" Grid.Column="2" Tag="Healthy60" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="22,18">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <Grid Grid.Row="0"><TextBlock x:Name="BatT_60" Text="长寿桌面模式" FontSize="13.5" FontWeight="SemiBold" /><TextBlock Text="60%" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-              <TextBlock x:Name="BatD_60" Grid.Row="1" Text="长期桌面插电办公或游戏时最大化保护电芯" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-              <TextBlock Grid.Row="2" Text="重度插电首选 · 极低压力" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatT_60" Grid.Row="0" Text="桌面长寿" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock Grid.Row="1" Text="60%" FontFamily="{StaticResource DisplayMonoFont}" FontSize="30" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="BatD_60" Grid.Row="2" Text="&lt; 50% 回充" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
             </Grid>
           </Button>
 
-          <Button x:Name="BatMode_Custom" Grid.Column="3" Tag="Custom" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="20,18">
+          <Button x:Name="BatMode_Custom" Grid.Column="3" Tag="Custom" Click="BatMode_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="22,18">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <Grid Grid.Row="0"><TextBlock x:Name="BatT_Custom" Text="自定义区间" FontSize="13.5" FontWeight="SemiBold" /><TextBlock Text="自由设定" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" /></Grid>
-              <TextBlock x:Name="BatD_Custom" Grid.Row="1" Text="手动设定停止充电上限与重新开始充电下限" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-              <TextBlock Grid.Row="2" Text="支持 50%–100% 精细控充" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="BatT_Custom" Grid.Row="0" Text="自定义" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock x:Name="BatCapCustom" Grid.Row="1" Text="80%" FontFamily="{StaticResource DisplayMonoFont}" FontSize="30" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="BatD_Custom" Grid.Row="2" Text="50%–100% 区间" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" />
             </Grid>
           </Button>
 

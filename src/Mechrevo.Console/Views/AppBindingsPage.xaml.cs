@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using WinRT.Interop;
@@ -47,7 +48,6 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
         _vm = vm;
         _navigate = navigate;
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(ImportGamesBtn, ImportGamesIco);
         BezierMotionSystem.AttachFlatButtonMotion(BrowseExeBtn);
         BezierMotionSystem.AttachFlatButtonMotion(PickRunningBtn);
@@ -64,6 +64,21 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
         };
 
         Unloaded += (_, _) => CancelActiveScan();
+    }
+
+    public bool TryCloseModalOnEscape()
+    {
+        if (PlatformImportBackdrop.Visibility == Visibility.Visible)
+        {
+            ClosePlatformImport();
+            return true;
+        }
+        if (RunningPickerBackdrop.Visibility == Visibility.Visible)
+        {
+            CloseRunningPicker();
+            return true;
+        }
+        return false;
     }
 
     public void RefreshFromState(ConsoleFullState st)
@@ -123,14 +138,14 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
 
         if (empty)
         {
-            BindingStatusText.Text = "可一键导入 Steam / Epic / Ubisoft / EA 游戏，或直接拖入 .exe / .lnk";
+            BindingStatusText.Text = "拖入 .exe 或 .lnk 添加规则";
             return;
         }
 
         int runningMatched = cfg.Rules.Count(r => r.Enabled && _runningSnapshot.Contains(AppBindingEvaluator.NormalizeProcessKey(r.ProcessName)));
         BindingStatusText.Text = runningMatched > 0
-            ? $"当前有 {runningMatched} 个绑定程序正在运行中"
-            : $"已配置 {cfg.Rules.Count} 条规则 · 支持一键导入或继续拖入添加";
+            ? $"{runningMatched} 个绑定运行中"
+            : $"已配置 {cfg.Rules.Count} 条规则";
 
         var hairline = ThemeBrushHelper.Get("HairlineBrush", light);
         var primaryFg = ThemeBrushHelper.Get("TextPrimaryBrush", light);
@@ -162,7 +177,7 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // 1. App real executable icon (instant monogram fallback -> async native .exe icon)
+            // 1. App real executable icon (Lucide vector fallback -> async native .exe icon)
             var badge = new Border
             {
                 Width = 34,
@@ -170,18 +185,13 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                 Background = isRunning ? tealWash : subtleBg,
                 BorderBrush = isRunning ? tealFg : hairlineStrong,
                 BorderThickness = new Thickness(1),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            string initial = string.IsNullOrWhiteSpace(rule.AppName) ? "A" : rule.AppName.Trim()[..1].ToUpperInvariant();
-            badge.Child = new TextBlock
-            {
-                Text = initial,
-                FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
-                FontSize = 14,
-                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-                Foreground = isRunning ? tealFg : primaryFg,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new LucideIcon
+                {
+                    Glyph = !string.IsNullOrWhiteSpace(rule.SourcePlatform) ? LucideGlyph.Gamepad : LucideGlyph.Layers,
+                    IconSize = 16,
+                    Foreground = isRunning ? tealFg : mutedFg
+                }
             };
             AppIconHelper.ApplyExecutableIconAsync(badge, rule.ExecutablePath, 22, DispatcherQueue);
             Grid.SetColumn(badge, 0);
@@ -220,14 +230,28 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
             }
             if (isRunning)
             {
-                titleLine.Children.Add(new TextBlock
+                var runPill = new StackPanel
                 {
-                    Text = "● 运行中",
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 5,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                runPill.Children.Add(new Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Fill = tealFg,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                runPill.Children.Add(new TextBlock
+                {
+                    Text = "运行中",
                     FontSize = 11.5,
                     FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                     Foreground = tealFg,
                     VerticalAlignment = VerticalAlignment.Center
                 });
+                titleLine.Children.Add(runPill);
             }
             infoStack.Children.Add(titleLine);
 
@@ -1047,15 +1071,11 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                     BorderBrush = hairlineStrong,
                     BorderThickness = new Thickness(1),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
+                    Child = new LucideIcon
                     {
-                        Text = string.IsNullOrWhiteSpace(app.AppName) ? "A" : app.AppName.Trim()[..1].ToUpperInvariant(),
-                        FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
-                        FontSize = 13,
-                        FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-                        Foreground = primaryFg,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
+                        Glyph = LucideGlyph.Layers,
+                        IconSize = 15,
+                        Foreground = mutedFg
                     }
                 };
                 AppIconHelper.ApplyExecutableIconAsync(appIconBox, app.ExecutablePath, 22, DispatcherQueue);

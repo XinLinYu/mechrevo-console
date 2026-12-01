@@ -38,7 +38,6 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
             onSyncVisualChanged: SetFanCurveSyncBusy,
             debounceMs: 120);
 
-        BezierMotionSystem.AttachFlatButtonMotion(BackBtn, BackIco, hoverNudgeX: -3f, hoverNudgeY: 0f);
         BezierMotionSystem.AttachFlatButtonMotion(PerfBoostBtn);
         foreach (var b in new[] { FanIndependentBtn, FanEditCpuBtn, FanEditGpuBtn, FanPresetQuiet, FanPresetBal, FanPresetCool, WhisperFpsBtn })
             BezierMotionSystem.AttachFlatButtonMotion(b);
@@ -102,10 +101,10 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         PerfGpuModelLabel.Text = HardwareCompatibilityEvaluator.FormatShortGpuName(st.Capabilities.DGpuName);
         var p = st.Performance;
 
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, ModeS_Office, p.Mode == OperatingMode.Office, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, ModeS_Balanced, p.Mode == OperatingMode.Balanced, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Turbo, ModeT_Turbo, ModeS_Turbo, p.Mode == OperatingMode.Turbo, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, ModeS_Custom, p.Mode == OperatingMode.Custom, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, null, p.Mode == OperatingMode.Office, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, null, p.Mode == OperatingMode.Balanced, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Turbo, ModeT_Turbo, null, p.Mode == OperatingMode.Turbo, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, null, p.Mode == OperatingMode.Custom, light);
         UpdateModeRail(animate: _hasShown);
 
         // Unified Emerald Teal accent for FanBoost active state
@@ -164,12 +163,14 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
     public void RefreshTelemetry(TelemetrySnapshot tel)
     {
+        string cpuTemp = tel.CpuTempC > 0 ? $"{tel.CpuTempC:0}°C" : "—";
         PerfCpuLive.Text = tel.CpuPowerWatts >= 0
-            ? $"{tel.CpuTempC:0}°C · {tel.CpuPowerWatts:0}W"
-            : $"{tel.CpuTempC:0}°C · 负载 {tel.CpuLoadPercent:0}%";
+            ? $"{cpuTemp} · {tel.CpuPowerWatts:0}W"
+            : $"{cpuTemp} · 负载 {tel.CpuLoadPercent:0}%";
+        string gpuTemp = tel.GpuTempC > 0 ? $"{tel.GpuTempC:0}°C" : "—";
         PerfGpuLive.Text = tel.GpuPowerWatts > 0
-            ? $"{tel.GpuTempC:0}°C · {tel.GpuPowerWatts:0}W"
-            : $"{tel.GpuTempC:0}°C · 负载 {tel.GpuLoadPercent:0}%";
+            ? $"{gpuTemp} · {tel.GpuPowerWatts:0}W"
+            : $"{gpuTemp} · 负载 {tel.GpuLoadPercent:0}%";
         FanCurveEditor.LiveTempC = FanCurveEditor.EditGpu ? tel.GpuTempC : tel.CpuTempC;
     }
 
