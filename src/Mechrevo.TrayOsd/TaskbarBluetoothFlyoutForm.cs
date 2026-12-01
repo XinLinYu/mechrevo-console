@@ -36,6 +36,11 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
     private Rectangle _listViewportRect;
     private string _hoveredZone = "";
 
+    private readonly System.Windows.Forms.Timer _enterTimer;
+    private DateTime _enterStartUtc;
+    private int _targetTop;
+    private int _enterOffsetPx;
+
     public DateTime LastDeactivatedUtc { get; private set; } = DateTime.MinValue;
     public int AnchoredChipIndex { get; private set; } = -1;
 
@@ -63,6 +68,31 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
         Size = new Size(340, 260);
+
+        _enterTimer = new System.Windows.Forms.Timer { Interval = 8 };
+        _enterTimer.Tick += OnEnterTick;
+    }
+
+    private void OnEnterTick(object? sender, EventArgs e)
+    {
+        double t = Math.Clamp((DateTime.UtcNow - _enterStartUtc).TotalMilliseconds / 150.0, 0.0, 1.0);
+        double inv = 1.0 - t;
+        double eased = 1.0 - inv * inv * inv;
+        Opacity = eased;
+        Top = _targetTop + (int)Math.Round((1.0 - eased) * _enterOffsetPx);
+        if (t >= 1.0)
+        {
+            Opacity = 1.0;
+            Top = _targetTop;
+            _enterTimer.Stop();
+        }
+    }
+
+    private void HideImmediate()
+    {
+        _enterTimer.Stop();
+        Opacity = 1.0;
+        Hide();
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -115,10 +145,20 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         _pointerOffsetX = placement.PointerCenterOffsetX;
         _placedAboveTaskbar = placement.PlacedAboveTaskbar;
 
-        Bounds = new Rectangle(placement.Bounds.Left, placement.Bounds.Top, placement.Bounds.Width, placement.Bounds.Height);
+        _targetTop = placement.Bounds.Top;
+        _enterOffsetPx = _placedAboveTaskbar ? (int)Math.Round(10 * _dpiScale) : -(int)Math.Round(10 * _dpiScale);
+
+        bool wasVisible = Visible;
+        Bounds = new Rectangle(placement.Bounds.Left, wasVisible ? _targetTop : _targetTop + _enterOffsetPx, placement.Bounds.Width, placement.Bounds.Height);
         UpdateHitRects();
 
-        if (!Visible) Show();
+        if (!wasVisible)
+        {
+            Opacity = 0.0;
+            _enterStartUtc = DateTime.UtcNow;
+            Show();
+            _enterTimer.Start();
+        }
         Activate();
         Invalidate();
     }
@@ -185,7 +225,7 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         LastDeactivatedUtc = DateTime.UtcNow;
         if (Visible)
         {
-            Hide();
+            HideImmediate();
             FlyoutDismissed?.Invoke();
         }
     }
@@ -195,7 +235,7 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         base.OnKeyDown(e);
         if (e.KeyCode == Keys.Escape)
         {
-            Hide();
+            HideImmediate();
             FlyoutDismissed?.Invoke();
         }
     }
@@ -247,7 +287,7 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         }
         else if (_closeBtnRect.Contains(e.Location))
         {
-            Hide();
+            HideImmediate();
             FlyoutDismissed?.Invoke();
         }
         else if (_styleBtnRect.Contains(e.Location))
@@ -257,7 +297,7 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         }
         else if (_openPageBtnRect.Contains(e.Location))
         {
-            Hide();
+            HideImmediate();
             FlyoutDismissed?.Invoke();
             OpenBluetoothPageRequested?.Invoke();
         }
@@ -360,7 +400,29 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
         using var footerFont = new Font("Microsoft YaHei UI", 11.5f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
         using var footerBoldFont = new Font("Microsoft YaHei UI", 11.5f * sc, FontStyle.Bold, GraphicsUnit.Pixel);
         TaskbarBluetoothRenderer.DrawCenteredText(g, "切换显示样式", footerFont, subBr, _styleBtnRect);
-        TaskbarBluetoothRenderer.DrawCenteredText(g, "打开无线外设页 ↗", footerBoldFont, tealBr, _openPageBtnRect);
+
+        const string openLabel = "打开无线外设页";
+        var openSz = TaskbarBluetoothRenderer.MeasureTextTight(g, openLabel, footerBoldFont);
+        float arrowSz = 8f * sc;
+        float arrowGap = 5f * sc;
+        float totalOpenW = openSz.Width + arrowGap + arrowSz;
+        float openStartX = _openPageBtnRect.X + (_openPageBtnRect.Width - totalOpenW) / 2f;
+        float openMidY = _openPageBtnRect.Y + _openPageBtnRect.Height / 2f;
+        TaskbarBluetoothRenderer.DrawLeftCenteredText(g, openLabel, footerBoldFont, tealBr, openStartX, openMidY);
+
+        float ax = openStartX + openSz.Width + arrowGap;
+        float ay = openMidY - arrowSz / 2f;
+        using (var arrowPen = new Pen(pal.AccentTeal, Math.Max(1.3f, 1.55f * sc))
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        })
+        {
+            g.DrawLine(arrowPen, ax, ay + arrowSz, ax + arrowSz, ay);
+            g.DrawLine(arrowPen, ax + arrowSz * 0.25f, ay, ax + arrowSz, ay);
+            g.DrawLine(arrowPen, ax + arrowSz, ay, ax + arrowSz, ay + arrowSz * 0.75f);
+        }
 
         // 4. Crisp 1px Architectural Outer Frame + Subtle Clicked-Icon Center Anchor Tick!
         g.DrawRectangle(strongBorderPen, 0, 0, Width - 1, Height - 1);
@@ -532,5 +594,15 @@ internal sealed class TaskbarBluetoothFlyoutForm : Form
             g.DrawLine(pen, ax, ay, ax - 3.0f * sc, ay - 0.6f * sc);
             g.DrawLine(pen, ax, ay, ax + 0.5f * sc, ay - 3.2f * sc);
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _enterTimer.Stop();
+            _enterTimer.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

@@ -239,7 +239,7 @@ internal static class TaskbarBluetoothRenderer
         {
             var st = styles[i];
             int y = headerH + i * rowH;
-            g.DrawString($"{i + 1}. {TaskbarBluetoothGeometry.GetStyleDisplayName(st)}", labelFont, subBrush, 16 * sc, y + 18 * sc);
+            g.DrawString(TaskbarBluetoothGeometry.GetStyleDisplayName(st), labelFont, subBrush, 16 * sc, y + 18 * sc);
 
             var rendered = RenderTaskbarStrip(
                 samples,

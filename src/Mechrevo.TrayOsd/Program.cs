@@ -133,11 +133,20 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         _ = _osdForm.Handle;
         _taskbarBtController = new TaskbarBluetoothController(_ipc, InvokeUi, LaunchMainConsole);
 
+        var initPal = TaskbarBluetoothRenderer.GetPalette(TaskbarProbeHelper.IsWindowsTaskbarLightTheme());
         var menu = new ContextMenuStrip
         {
-            BackColor = Color.FromArgb(19, 22, 28),
-            ForeColor = Color.FromArgb(243, 244, 246),
-            ShowImageMargin = false
+            BackColor = initPal.FlyoutChrome,
+            ForeColor = initPal.TextPrimary,
+            ShowImageMargin = false,
+            Renderer = new FlatMenuRenderer(initPal)
+        };
+        menu.Opening += (_, _) =>
+        {
+            var pal = TaskbarBluetoothRenderer.GetPalette(TaskbarProbeHelper.IsWindowsTaskbarLightTheme());
+            menu.BackColor = pal.FlyoutChrome;
+            menu.ForeColor = pal.TextPrimary;
+            menu.Renderer = new FlatMenuRenderer(pal);
         };
 
         _statusItem = new ToolStripMenuItem("机械革命控制台 · 后台守护中") { Enabled = false };
@@ -456,13 +465,21 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
 }
 
 /// <summary>
-/// Non-activating, click-through TopMost 240Hz-paced Bezier OSD Toast Window.
+/// Non-activating, click-through TopMost DPI-aware &amp; theme-adaptive Bezier OSD Toast Window with Lucide vector icons.
 /// </summary>
 internal sealed class BezierOsdOverlayForm : Form
 {
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWCP_DONOTROUND = 1;
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
     private readonly System.Windows.Forms.Timer _animTimer;
     private HardwareOsdEvent _current = new() { Title = "机械革命控制台", Subtitle = "引擎就绪" };
     private Color _accent = Color.FromArgb(20, 184, 166);
+    private bool _isLight;
+    private float _dpiScale = 1.0f;
     private DateTime _phaseStartUtc = DateTime.UtcNow;
     private int _phase;
     private int _baseY;
@@ -486,7 +503,7 @@ internal sealed class BezierOsdOverlayForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        Size = new Size(332, 68);
+        Size = new Size(336, 66);
         BackColor = Color.FromArgb(19, 22, 28);
         Opacity = 0;
 
@@ -494,14 +511,34 @@ internal sealed class BezierOsdOverlayForm : Form
         _animTimer.Tick += OnAnimTick;
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int pref = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+        }
+        catch { }
+    }
+
     public void ShowEvent(HardwareOsdEvent evt)
     {
         _current = evt;
-        _accent = ParseHex(evt.AccentHex);
+        _isLight = TaskbarProbeHelper.IsWindowsTaskbarLightTheme();
+        _dpiScale = Math.Clamp(DeviceDpi / 96f, 1.0f, 3.0f);
+        var pal = TaskbarBluetoothRenderer.GetPalette(_isLight);
+        _accent = ParseHex(evt.AccentHex, pal.AccentTeal);
+        BackColor = pal.FlyoutChrome;
+
+        int w = (int)Math.Round(336 * _dpiScale);
+        int h = (int)Math.Round(66 * _dpiScale);
+        Size = new Size(w, h);
+
         var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-        int x = wa.Left + (wa.Width - Width) / 2;
-        _baseY = wa.Bottom - Height - 44;
-        Location = new Point(x, _baseY + 20);
+        int x = wa.Left + (wa.Width - w) / 2;
+        _baseY = wa.Bottom - h - (int)Math.Round(44 * _dpiScale);
+        Location = new Point(x, _baseY + (int)Math.Round(18 * _dpiScale));
 
         _phase = 1;
         _phaseStartUtc = DateTime.UtcNow;
@@ -513,13 +550,14 @@ internal sealed class BezierOsdOverlayForm : Form
     private void OnAnimTick(object? sender, EventArgs e)
     {
         double elapsed = (DateTime.UtcNow - _phaseStartUtc).TotalMilliseconds;
+        double slidePx = 18.0 * _dpiScale;
         if (_phase == 1)
         {
-            double t = Math.Clamp(elapsed / 280.0, 0.0, 1.0);
+            double t = Math.Clamp(elapsed / 260.0, 0.0, 1.0);
             double inv = 1.0 - t;
             double eased = 1.0 - inv * inv * inv * inv;
-            Opacity = 0.96 * eased;
-            Top = _baseY + (int)((1.0 - eased) * 20.0);
+            Opacity = 0.97 * eased;
+            Top = _baseY + (int)Math.Round((1.0 - eased) * slidePx);
             if (t >= 1.0) { _phase = 2; _phaseStartUtc = DateTime.UtcNow; }
         }
         else if (_phase == 2)
@@ -530,8 +568,8 @@ internal sealed class BezierOsdOverlayForm : Form
         {
             double t = Math.Clamp(elapsed / 180.0, 0.0, 1.0);
             double eased = t * t * t;
-            Opacity = 0.96 * (1.0 - eased);
-            Top = _baseY + (int)(eased * 16.0);
+            Opacity = 0.97 * (1.0 - eased);
+            Top = _baseY + (int)Math.Round(eased * (14.0 * _dpiScale));
             if (t >= 1.0)
             {
                 _phase = 0;
@@ -544,25 +582,150 @@ internal sealed class BezierOsdOverlayForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Color.FromArgb(19, 22, 28));
+        TaskbarBluetoothRenderer.ConfigureGraphics(g);
+        var pal = TaskbarBluetoothRenderer.GetPalette(_isLight);
+        float sc = _dpiScale;
 
-        using var borderPen = new Pen(_accent, 1.5f);
-        g.DrawRectangle(borderPen, 0.75f, 0.75f, Width - 1.5f, Height - 1.5f);
+        g.Clear(pal.FlyoutChrome);
 
-        using var dotBrush = new SolidBrush(_accent);
-        g.FillEllipse(dotBrush, 20, 27, 12, 12);
+        // 1px architectural frame + left accent stripe
+        using (var borderPen = new Pen(pal.FlyoutBorderStrong, 1f))
+            g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
+        using (var stripeBrush = new SolidBrush(_accent))
+            g.FillRectangle(stripeBrush, 0, 0, Math.Max(2f, 2.5f * sc), Height);
 
-        using var titleFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
-        using var subFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
-        using var titleBrush = new SolidBrush(Color.FromArgb(243, 244, 246));
-        using var subBrush = new SolidBrush(Color.FromArgb(156, 163, 175));
+        // Framed Lucide Vector Icon Box
+        float boxSz = 34f * sc;
+        float boxX = 16f * sc;
+        float boxY = (Height - boxSz) / 2f;
+        var boxRect = new RectangleF(boxX, boxY, boxSz, boxSz);
+        using (var washBrush = new SolidBrush(Color.FromArgb(_isLight ? 24 : 32, _accent.R, _accent.G, _accent.B)))
+            g.FillRectangle(washBrush, boxRect);
+        using (var boxPen = new Pen(Color.FromArgb(_isLight ? 90 : 110, _accent.R, _accent.G, _accent.B), 1f))
+            g.DrawRectangle(boxPen, boxRect.X, boxRect.Y, boxRect.Width, boxRect.Height);
 
-        g.DrawString(_current.Title, titleFont, titleBrush, new PointF(44, 14));
-        g.DrawString(_current.Subtitle, subFont, subBrush, new PointF(44, 37));
+        DrawOsdLucideGlyph(g, boxRect, _accent, _current, sc);
+
+        float textX = boxX + boxSz + 12f * sc;
+        float textW = Math.Max(40f, Width - textX - 14f * sc);
+        using var titleFont = new Font("Segoe UI Variable Text", 13.5f * sc, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI Variable Text", 11.5f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var titleBrush = new SolidBrush(pal.TextPrimary);
+        using var subBrush = new SolidBrush(pal.TextSub);
+        using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+
+        bool hasSub = !string.IsNullOrWhiteSpace(_current.Subtitle);
+        if (hasSub)
+        {
+            g.DrawString(_current.Title, titleFont, titleBrush, new RectangleF(textX, 13f * sc, textW, 20f * sc), sf);
+            g.DrawString(_current.Subtitle, subFont, subBrush, new RectangleF(textX, 35f * sc, textW, 18f * sc), sf);
+        }
+        else
+        {
+            g.DrawString(_current.Title, titleFont, titleBrush, new RectangleF(textX, (Height - 20f * sc) / 2f, textW, 20f * sc), sf);
+        }
     }
 
-    private static Color ParseHex(string hex)
+    private static void DrawOsdLucideGlyph(Graphics g, RectangleF box, Color col, HardwareOsdEvent evt, float sc)
+    {
+        float pad = box.Width * 0.24f;
+        float x = box.X + pad;
+        float y = box.Y + pad;
+        float s = box.Width - pad * 2f;
+        float u = s / 24f;
+
+        using var pen = new Pen(col, Math.Max(1.4f, 1.85f * sc))
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+
+        string title = evt.Title ?? "";
+        bool isError = evt.AccentHex.Contains("F43F5E", StringComparison.OrdinalIgnoreCase)
+                    || evt.AccentHex.Contains("E11D48", StringComparison.OrdinalIgnoreCase);
+
+        if (isError)
+        {
+            // Lucide AlertTriangle
+            g.DrawPolygon(pen, new[]
+            {
+                new PointF(x + 12f * u, y + 3f * u),
+                new PointF(x + 21.5f * u, y + 19.5f * u),
+                new PointF(x + 2.5f * u, y + 19.5f * u)
+            });
+            g.DrawLine(pen, x + 12f * u, y + 9.5f * u, x + 12f * u, y + 14f * u);
+            g.DrawLine(pen, x + 12f * u, y + 17f * u, x + 12f * u, y + 17.2f * u);
+            return;
+        }
+
+        if (title.Contains("强冷") || title.Contains("风扇"))
+        {
+            // Lucide Wind
+            g.DrawLine(pen, x + 2f * u, y + 8f * u, x + 16f * u, y + 8f * u);
+            g.DrawArc(pen, x + 14f * u, y + 4f * u, 4f * u, 4f * u, -90, 180);
+            g.DrawLine(pen, x + 2f * u, y + 12f * u, x + 20f * u, y + 12f * u);
+            g.DrawLine(pen, x + 2f * u, y + 16f * u, x + 14f * u, y + 16f * u);
+            g.DrawArc(pen, x + 12f * u, y + 16f * u, 4f * u, 4f * u, -90, 180);
+            return;
+        }
+
+        if (title.Contains("模式") || title.Contains("静音") || title.Contains("均衡") || title.Contains("狂暴") || title.Contains("自定义"))
+        {
+            // Lucide Gauge
+            g.DrawArc(pen, x + 2.5f * u, y + 4f * u, 19f * u, 19f * u, 150, 240);
+            g.DrawLine(pen, x + 12f * u, y + 14f * u, x + 16.5f * u, y + 9.5f * u);
+            return;
+        }
+
+        if (title.Contains("锁"))
+        {
+            // Lucide Lock
+            g.DrawRectangle(pen, x + 4f * u, y + 11f * u, 16f * u, 10f * u);
+            g.DrawArc(pen, x + 7f * u, y + 3f * u, 10f * u, 14f * u, 180, 180);
+            return;
+        }
+
+        if (title.Contains("键盘") || title.Contains("背光") || title.Contains("熄灯"))
+        {
+            // Lucide Keyboard
+            g.DrawRectangle(pen, x + 2f * u, y + 5f * u, 20f * u, 14f * u);
+            g.DrawLine(pen, x + 7f * u, y + 15f * u, x + 17f * u, y + 15f * u);
+            g.DrawLine(pen, x + 6f * u, y + 10f * u, x + 8f * u, y + 10f * u);
+            g.DrawLine(pen, x + 11f * u, y + 10f * u, x + 13f * u, y + 10f * u);
+            g.DrawLine(pen, x + 16f * u, y + 10f * u, x + 18f * u, y + 10f * u);
+            return;
+        }
+
+        if (title.Contains("屏") || title.Contains("显") || title.Contains("色"))
+        {
+            // Lucide Monitor
+            g.DrawRectangle(pen, x + 2.5f * u, y + 3.5f * u, 19f * u, 13f * u);
+            g.DrawLine(pen, x + 12f * u, y + 16.5f * u, x + 12f * u, y + 20.5f * u);
+            g.DrawLine(pen, x + 8f * u, y + 20.5f * u, x + 16f * u, y + 20.5f * u);
+            return;
+        }
+
+        // Default Lucide Check
+        g.DrawLines(pen, new[]
+        {
+            new PointF(x + 4.5f * u, y + 12.5f * u),
+            new PointF(x + 9.5f * u, y + 17.5f * u),
+            new PointF(x + 19.5f * u, y + 6.5f * u)
+        });
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _animTimer.Stop();
+            _animTimer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private static Color ParseHex(string hex, Color fallback)
     {
         hex = hex.TrimStart('#');
         if (hex.Length == 6 &&
@@ -570,6 +733,6 @@ internal sealed class BezierOsdOverlayForm : Form
             byte.TryParse(hex[2..4], System.Globalization.NumberStyles.HexNumber, null, out byte g) &&
             byte.TryParse(hex[4..6], System.Globalization.NumberStyles.HexNumber, null, out byte b))
             return Color.FromArgb(r, g, b);
-        return Color.FromArgb(20, 184, 166);
+        return fallback;
     }
 }
