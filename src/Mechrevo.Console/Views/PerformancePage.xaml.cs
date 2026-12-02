@@ -99,6 +99,9 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         PerfCpuModelLabel.Text = HardwareCompatibilityEvaluator.FormatShortCpuName(st.Capabilities.CpuName);
         PerfGpuModelLabel.Text = HardwareCompatibilityEvaluator.FormatShortGpuName(st.Capabilities.DGpuName);
         var p = st.Performance;
+        ModeW_Office.Text = $"{p.OfficeDefaultPl1Watts}W";
+        ModeW_Balanced.Text = $"{p.BalancedDefaultPl1Watts}W";
+        ModeW_Turbo.Text = $"{p.TurboDefaultPl1Watts}W";
 
         FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, null, p.Mode == OperatingMode.Office, light);
         FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, null, p.Mode == OperatingMode.Balanced, light);
@@ -114,17 +117,23 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         PerfBoostIco.Foreground = ThemeBrushHelper.Get(boost ? "AccentTealBrush" : "TextPrimaryBrush", light);
         PerfBoostText.Text = boost ? "强冷运行中" : "一键强冷";
 
+        int maxPl1 = Math.Clamp(Math.Max(140, p.CpuPl1MaxWatts), 140, 200);
+        int maxPl2 = Math.Clamp(Math.Max(165, Math.Max(maxPl1, p.CpuPl2MaxWatts)), maxPl1, 220);
+        bool supportsVoltage = st.Capabilities.SupportsCpuVoltageOffset;
+
         // Do not snap sliders backwards while the user is actively dragging or waiting for their latest drag to commit
         if (!_sliderCommitter.IsEditingOrSyncing)
         {
-            Pl1Slider.Value = Math.Clamp(p.CpuPl1Watts, 25, 140);
+            Pl1Slider.Maximum = maxPl1;
+            Pl2Slider.Maximum = maxPl2;
+            Pl1Slider.Value = Math.Clamp(p.CpuPl1Watts, 25, maxPl1);
             Pl1ValText.Text = $"{p.CpuPl1Watts} W";
-            Pl2Slider.Value = Math.Clamp(p.CpuPl2Watts, 35, 165);
+            Pl2Slider.Value = Math.Clamp(p.CpuPl2Watts, 35, maxPl2);
             Pl2ValText.Text = $"{p.CpuPl2Watts} W";
             TccSlider.Value = Math.Clamp(p.CpuTccOffsetC, 0, 20);
             TccValText.Text = $"{100 - p.CpuTccOffsetC} °C 上限";
-            VoltSlider.Value = Math.Clamp(p.CpuVoltageOffsetMv, -100, 0);
-            VoltValText.Text = $"{p.CpuVoltageOffsetMv} mV";
+            VoltSlider.Value = supportsVoltage ? Math.Clamp(p.CpuVoltageOffsetMv, -100, 0) : 0;
+            VoltValText.Text = supportsVoltage ? $"{p.CpuVoltageOffsetMv} mV" : "当前机型不支持";
 
             GpuCoreSlider.Value = Math.Clamp(p.GpuCoreClockOffsetMhz, 0, 200);
             GpuCoreValText.Text = $"+{p.GpuCoreClockOffsetMhz} MHz";
@@ -142,7 +151,9 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         bool allowOc = !_vm.EffectiveOnBattery || !st.Preferences.BatteryAutoSaveEnabled;
         Pl1Slider.IsEnabled = allowOc;
         Pl2Slider.IsEnabled = allowOc;
-        VoltSlider.IsEnabled = allowOc;
+        VoltSlider.IsEnabled = allowOc && supportsVoltage;
+        VoltSliderRow.Opacity = supportsVoltage ? 1.0 : 0.48;
+        VoltValText.Foreground = ThemeBrushHelper.Get(supportsVoltage ? "AccentTealBrush" : "TextMutedBrush", light);
         GpuCoreSlider.IsEnabled = allowOc;
         GpuMemSlider.IsEnabled = allowOc;
         GpuDbSlider.IsEnabled = allowOc;
@@ -239,7 +250,8 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         Pl1ValText.Text = $"{pl1} W";
         Pl2ValText.Text = $"{pl2} W";
         TccValText.Text = $"{100 - (int)TccSlider.Value} °C 上限";
-        VoltValText.Text = $"{(int)VoltSlider.Value} mV";
+        if (_vm.State.Capabilities.SupportsCpuVoltageOffset)
+            VoltValText.Text = $"{(int)VoltSlider.Value} mV";
         GpuCoreValText.Text = $"+{(int)GpuCoreSlider.Value} MHz";
         GpuMemValText.Text = $"+{(int)GpuMemSlider.Value} MHz";
         GpuDbValText.Text = $"总上限 {_vm.State.Performance.GpuConfigurableTgpWatts + (int)GpuDbSlider.Value} W";
@@ -257,7 +269,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
             CpuPl1Watts = pl1,
             CpuPl2Watts = pl2,
             CpuTccOffsetC = (int)TccSlider.Value,
-            CpuVoltageOffsetMv = (int)VoltSlider.Value,
+            CpuVoltageOffsetMv = _vm.State.Capabilities.SupportsCpuVoltageOffset ? (int)VoltSlider.Value : 0,
             GpuCoreClockOffsetMhz = (int)GpuCoreSlider.Value,
             GpuMemClockOffsetMhz = (int)GpuMemSlider.Value,
             GpuDynamicBoostWatts = (int)GpuDbSlider.Value
@@ -270,7 +282,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         var curve = _pendingFanCurve;
         if (curve is null) return;
         _pendingFanCurve = null;
-        await _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = curve });
+        await _vm.UpdatePerformanceAsync(_vm.State.Performance with { Mode = OperatingMode.Custom, FanCurve = curve });
     }
 
     private async void WhisperSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -344,7 +356,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
             await UiAsyncHelper.RunBusyControlsAsync(
                 DispatcherQueue,
                 new Control[] { FanIndependentBtn, FanPresetQuiet, FanPresetBal, FanPresetCool },
-                () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = presetCurve }),
+                () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { Mode = OperatingMode.Custom, FanCurve = presetCurve }),
                 onDelayedBusyStart: () => SetFanCurveSyncBusy(true),
                 onDelayedBusyEnd: () => SetFanCurveSyncBusy(false));
         }

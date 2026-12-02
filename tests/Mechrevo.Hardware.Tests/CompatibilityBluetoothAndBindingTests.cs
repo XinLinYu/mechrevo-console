@@ -519,4 +519,237 @@ public class CompatibilityBluetoothAndBindingTests
         Assert.Contains("CSO1620_sRGB.icm", md);
         Assert.Contains("- [ ] 性能模式切换", md);
     }
+
+    [Fact]
+    public void ExperimentalConsent_UpdatePreferencesNeverRevokesAndStoreProtectsNonEmptyFingerprint()
+    {
+        var auroraGm6ar57c = new SmbiosIdentity(
+            SystemManufacturer: "MECHREVO",
+            SystemModel: "JiguangX Series GM6AR57C",
+            ProductName: "JiguangX Series GM6AR57C",
+            BaseBoardManufacturer: "MECHREVO",
+            BaseBoardProduct: "GM6AR57C",
+            BiosVersion: "N.1.04MRO04");
+
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.ProjectId] = 25;
+        var uefi = new FakeUefiTransport { Data = new UniwillNvramStruct { OemDisplayMode = 0x01 }, RawSize = 180 };
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"mc-consent-{Guid.NewGuid():N}");
+        string statePath = Path.Combine(tmpDir, "console-state.json");
+
+        try
+        {
+            using var orch = new HardwareOrchestrator(ec, uefi, statePath, enforceCompatibilityGate: true, smbiosOverride: auroraGm6ar57c);
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, orch.GetFullState().Capabilities.CompatibilityTier);
+
+            var (ok, _, unlocked) = orch.SetExperimentalCompatibility(true);
+            Assert.True(ok);
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalUnlocked, unlocked.Capabilities.CompatibilityTier);
+            string fp = unlocked.Preferences.ExperimentalCompatibilityFingerprint;
+            Assert.NotEmpty(fp);
+
+            // Ordinary UpdatePreferences passing an empty fingerprint MUST NOT revoke experimental consent
+            var afterPref = orch.UpdatePreferences(new AppPreferences
+            {
+                Theme = ThemePreference.Dark,
+                ExperimentalCompatibilityFingerprint = ""
+            });
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalUnlocked, afterPref.Capabilities.CompatibilityTier);
+            Assert.Equal(fp, afterPref.Preferences.ExperimentalCompatibilityFingerprint);
+
+            // ConsoleStateStore.SaveAtomic protects non-empty consent unless allowClearExperimentalConsent is true
+            bool savedProtected = ConsoleStateStore.SaveAtomic(
+                statePath,
+                new ConsoleFullState { Preferences = new AppPreferences { ExperimentalCompatibilityFingerprint = "" } });
+            Assert.True(savedProtected);
+            var diskAfterProtected = ConsoleStateStore.TryReadSnapshot(statePath);
+            Assert.NotNull(diskAfterProtected);
+            Assert.Equal(fp, diskAfterProtected!.Preferences.ExperimentalCompatibilityFingerprint);
+
+            bool savedCleared = ConsoleStateStore.SaveAtomic(
+                statePath,
+                new ConsoleFullState { Preferences = new AppPreferences { ExperimentalCompatibilityFingerprint = "" } },
+                allowClearExperimentalConsent: true);
+            Assert.True(savedCleared);
+            var diskAfterClear = ConsoleStateStore.TryReadSnapshot(statePath);
+            Assert.NotNull(diskAfterClear);
+            Assert.Equal("", diskAfterClear!.Preferences.ExperimentalCompatibilityFingerprint);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExperimentalConsent_ReconcilesAcrossOrchestratorInstancesSharingStateFile()
+    {
+        var auroraGm6ar57c = new SmbiosIdentity(
+            SystemManufacturer: "MECHREVO",
+            SystemModel: "JiguangX Series GM6AR57C",
+            ProductName: "JiguangX Series GM6AR57C",
+            BaseBoardManufacturer: "MECHREVO",
+            BaseBoardProduct: "GM6AR57C",
+            BiosVersion: "N.1.04MRO04");
+
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.ProjectId] = 25;
+        var uefi = new FakeUefiTransport { Data = new UniwillNvramStruct { OemDisplayMode = 0x01 }, RawSize = 180 };
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"mc-sync-{Guid.NewGuid():N}");
+        string statePath = Path.Combine(tmpDir, "console-state.json");
+
+        try
+        {
+            // Simulate Service (orchService) and Console local fallback (orchConsole) both starting locked
+            using var orchService = new HardwareOrchestrator(ec, uefi, statePath, enforceCompatibilityGate: true, smbiosOverride: auroraGm6ar57c);
+            using var orchConsole = new HardwareOrchestrator(ec, uefi, statePath, enforceCompatibilityGate: true, smbiosOverride: auroraGm6ar57c);
+
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, orchService.GetFullState().Capabilities.CompatibilityTier);
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, orchConsole.GetFullState().Capabilities.CompatibilityTier);
+
+            // Console fallback unlocks and persists to shared console-state.json
+            var (unlockOk, _, _) = orchConsole.SetExperimentalCompatibility(true);
+            Assert.True(unlockOk);
+
+            // Service must reconcile external disk unlock automatically on GetFullState()
+            var reconciled = orchService.GetFullState();
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalUnlocked, reconciled.Capabilities.CompatibilityTier);
+            Assert.True(reconciled.Capabilities.IsHardwareCompatible);
+
+            // Explicit revocation by Console must also propagate back to Service
+            var (revokeOk, _, _) = orchConsole.SetExperimentalCompatibility(false);
+            Assert.True(revokeOk);
+            var afterRevoke = orchService.GetFullState();
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, afterRevoke.Capabilities.CompatibilityTier);
+            Assert.False(afterRevoke.Capabilities.IsHardwareCompatible);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExperimentalConsent_RollsBackAndReturnsErrorWhenPersistenceFails()
+    {
+        var auroraGm6ar57c = new SmbiosIdentity(
+            SystemManufacturer: "MECHREVO",
+            SystemModel: "JiguangX Series GM6AR57C",
+            ProductName: "JiguangX Series GM6AR57C",
+            BaseBoardManufacturer: "MECHREVO",
+            BaseBoardProduct: "GM6AR57C",
+            BiosVersion: "N.1.04MRO04");
+
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.ProjectId] = 25;
+        var uefi = new FakeUefiTransport { Data = new UniwillNvramStruct { OemDisplayMode = 0x01 }, RawSize = 180 };
+
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"mc-fail-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        // Create a regular file at the parent path so Directory.CreateDirectory deterministically fails regardless of elevation
+        string blockerFile = Path.Combine(tmpDir, "blocked-parent");
+        File.WriteAllText(blockerFile, "blocker");
+        string unwritablePath = Path.Combine(blockerFile, "console-state.json");
+
+        try
+        {
+            using var orch = new HardwareOrchestrator(ec, uefi, unwritablePath, enforceCompatibilityGate: true, smbiosOverride: auroraGm6ar57c);
+            var (ok, msg, returnedState) = orch.SetExperimentalCompatibility(true);
+
+            Assert.False(ok);
+            Assert.NotEmpty(msg);
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, returnedState.Capabilities.CompatibilityTier);
+            Assert.False(returnedState.Capabilities.IsHardwareCompatible);
+            Assert.Equal("", returnedState.Preferences.ExperimentalCompatibilityFingerprint);
+
+            // In-memory state must remain cleanly rolled back
+            var current = orch.GetFullState();
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, current.Capabilities.CompatibilityTier);
+            Assert.False(current.Capabilities.IsHardwareCompatible);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExperimentalConsent_FirstUnlockRefreshesBackupAndStaleDiskNeverRevokesInMemoryUnlock()
+    {
+        var jiaolong = new SmbiosIdentity(
+            SystemManufacturer: "MECHREVO",
+            SystemModel: "JIAOLONG Series",
+            ProductName: "JIAOLONG Series",
+            BaseBoardManufacturer: "MECHREVO",
+            BaseBoardProduct: "JIAOLONG Series-X6xR55xK-B2",
+            BiosVersion: "N.1.40MRO56");
+
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.ProjectId] = 26;
+        var uefi = new FakeUefiTransport();
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"mc-antirevoke-{Guid.NewGuid():N}");
+        string statePath = Path.Combine(tmpDir, "console-state.json");
+
+        try
+        {
+            // Seed pre-unlock empty-fingerprint file (simulating clean install before first unlock)
+            Assert.True(ConsoleStateStore.SaveAtomic(statePath, new ConsoleFullState(), allowEmptyAppBindingsOverwrite: true));
+
+            using var orch = new HardwareOrchestrator(ec, uefi, statePath, enforceCompatibilityGate: true, smbiosOverride: jiaolong);
+            var (ok, _, unlocked) = orch.SetExperimentalCompatibility(true);
+            Assert.True(ok);
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalUnlocked, unlocked.Capabilities.CompatibilityTier);
+            Assert.Equal(1, unlocked.Preferences.ExperimentalConsentRevision);
+
+            // 1. After first unlock, .bak MUST ALSO contain the unlocked fingerprint (never stale empty pre-unlock file)
+            string bakPath = ConsoleStateStore.GetBackupPath(statePath);
+            Assert.True(File.Exists(bakPath));
+            var bakState = System.Text.Json.JsonSerializer.Deserialize<ConsoleFullState>(File.ReadAllText(bakPath));
+            Assert.NotNull(bakState);
+            Assert.Equal(unlocked.Preferences.ExperimentalCompatibilityFingerprint, bakState!.Preferences.ExperimentalCompatibilityFingerprint);
+
+            // 2. Even if an older/stale writer writes an empty fingerprint with revision <= current (e.g. rev 0),
+            // ReconcileExternalDiskConsentLocked MUST NOT revoke in-memory unlock!
+            Assert.True(ConsoleStateStore.SaveAtomic(
+                statePath,
+                new ConsoleFullState
+                {
+                    Preferences = new AppPreferences
+                    {
+                        ExperimentalCompatibilityFingerprint = "",
+                        ExperimentalConsentRevision = 0
+                    }
+                },
+                allowEmptyAppBindingsOverwrite: true,
+                allowClearExperimentalConsent: true));
+            File.SetLastWriteTimeUtc(statePath, DateTime.UtcNow.AddSeconds(2));
+
+            var stillUnlocked = orch.GetFullState();
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalUnlocked, stillUnlocked.Capabilities.CompatibilityTier);
+            Assert.True(stillUnlocked.Capabilities.IsHardwareCompatible);
+
+            // 3. Explicit revocation with strictly newer revision (rev 2) MUST propagate cleanly
+            Assert.True(ConsoleStateStore.SaveAtomic(
+                statePath,
+                new ConsoleFullState
+                {
+                    Preferences = new AppPreferences
+                    {
+                        ExperimentalCompatibilityFingerprint = "",
+                        ExperimentalConsentRevision = 2
+                    }
+                },
+                allowEmptyAppBindingsOverwrite: true,
+                allowClearExperimentalConsent: true));
+            File.SetLastWriteTimeUtc(statePath, DateTime.UtcNow.AddSeconds(4));
+
+            var revoked = orch.GetFullState();
+            Assert.Equal(HardwareCompatibilityTier.ExperimentalCandidate, revoked.Capabilities.CompatibilityTier);
+            Assert.False(revoked.Capabilities.IsHardwareCompatible);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
 }

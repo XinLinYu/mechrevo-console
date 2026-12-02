@@ -43,21 +43,21 @@
         <Button x:Name="ModeBtn_Office" Grid.Column="0" Tag="Office" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,14">
           <Grid>
             <TextBlock x:Name="ModeT_Office" Text="办公静音" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <TextBlock Text="45W" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            <TextBlock x:Name="ModeW_Office" Text="45W" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
           </Grid>
         </Button>
 
         <Button x:Name="ModeBtn_Balanced" Grid.Column="1" Tag="Balanced" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,14">
           <Grid>
             <TextBlock x:Name="ModeT_Balanced" Text="智能均衡" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <TextBlock Text="75W" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            <TextBlock x:Name="ModeW_Balanced" Text="75W" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
           </Grid>
         </Button>
 
         <Button x:Name="ModeBtn_Turbo" Grid.Column="2" Tag="Turbo" Click="ModeCard_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="18,14">
           <Grid>
             <TextBlock x:Name="ModeT_Turbo" Text="狂暴性能" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <TextBlock Text="满血" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            <TextBlock x:Name="ModeW_Turbo" Text="满血" FontFamily="{StaticResource DisplayMonoFont}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
           </Grid>
         </Button>
 
@@ -101,7 +101,7 @@
               <Grid><TextBlock Text="温度墙保护偏移" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="TccValText" Text="95 °C 上限" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="TccSlider" Minimum="0" Maximum="20" StepFrequency="1" Value="5" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>
-            <StackPanel Grid.Row="3" VerticalAlignment="Center" Spacing="2">
+            <StackPanel x:Name="VoltSliderRow" Grid.Row="3" VerticalAlignment="Center" Spacing="2">
               <Grid><TextBlock Text="核心电压偏移" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="VoltValText" Text="0 mV" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="VoltSlider" Minimum="-100" Maximum="0" StepFrequency="5" Value="0" ValueChanged="PerfSlider_ValueChanged" />
             </StackPanel>

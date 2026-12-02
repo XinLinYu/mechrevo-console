@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Mechrevo.Contracts;
 using Mechrevo.Hardware.Core;
+using Windows.Devices.Bluetooth;
 using Windows.Devices.Radios;
 
 namespace Mechrevo.Console.Services;
@@ -31,8 +32,12 @@ public sealed class ConsoleBackendClient : IDisposable
     private bool _cachedWifiEnabled = true;
     private bool _cachedBluetoothEnabled = true;
     private List<string> _cachedIccProfiles = new();
+    private string _cachedLiveActiveIcc = "";
+    private bool _cachedLiveFactoryCalActive;
+    private bool? _cachedLiveLinearGamma;
     private bool _cachedAutoStartEnabled;
     private bool _hasValidState;
+    private int _consecutiveTelemetryMisses;
     private long _lastReconnectAttemptTickMs;
     private ConsoleFullState _lastState = new();
 
@@ -79,7 +84,10 @@ public sealed class ConsoleBackendClient : IDisposable
                 DisposeLocalFallbackAsync();
                 var state = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (state is not null)
+                {
+                    state = await ReconcileServiceExperimentalUnlockAsync(state).ConfigureAwait(false);
                     return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false);
+                }
             }
             anyPipeConnected |= call.PipeConnected;
             if (attempt < 2)
@@ -99,24 +107,31 @@ public sealed class ConsoleBackendClient : IDisposable
         if (_sandbox is not null)
             return _sandbox.GetFullState();
 
-        if (!_hasValidState)
+        bool coldOpen = !_hasValidState;
+        if (coldOpen)
         {
             await Task.Run(() => OemTakeoverManager.TryEnsureServiceRunning(waitMs: 1800)).ConfigureAwait(false);
         }
 
-        int maxAttempts = _hasValidState ? 1 : 3;
+        string cmd = coldOpen ? IpcConstants.CmdSyncFromHardware : IpcConstants.CmdGetFullState;
+        int readTimeout = coldOpen ? 4500 : ReadTimeoutMs;
+        int maxAttempts = coldOpen ? 3 : 1;
         bool anyPipeConnected = false;
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
-            int connectMs = attempt == 0 ? 350 : 650;
-            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetFullState, null, connectMs, ReadTimeoutMs).ConfigureAwait(false);
+            int connectMs = attempt == 0 ? 450 : 750;
+            var call = await _ipc.SendDetailedAsync(cmd, null, connectMs, readTimeout).ConfigureAwait(false);
             if (call.Response is { Success: true, PayloadJson: not null })
             {
                 ConnectedToElevatedService = true;
+                _consecutiveTelemetryMisses = 0;
                 DisposeLocalFallbackAsync();
                 var state = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (state is not null)
-                    return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
+                {
+                    state = await ReconcileServiceExperimentalUnlockAsync(state).ConfigureAwait(false);
+                    return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: coldOpen || !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
+                }
             }
             anyPipeConnected |= call.PipeConnected;
             if (attempt + 1 < maxAttempts)
@@ -129,8 +144,8 @@ public sealed class ConsoleBackendClient : IDisposable
             return _lastState;
 
         ConnectedToElevatedService = false;
-        var local = await Task.Run(() => EnsureLocalFallback().GetFullState()).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local, refreshTouchpad: true, refreshRadios: true, refreshIcc: !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
+        var local = await Task.Run(() => coldOpen ? EnsureLocalFallback().SyncFromHardware() : EnsureLocalFallback().GetFullState()).ConfigureAwait(false);
+        return await EnrichWithSession1HardwareStateAsync(local, refreshTouchpad: true, refreshRadios: true, refreshIcc: coldOpen || !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -152,12 +167,35 @@ public sealed class ConsoleBackendClient : IDisposable
             var state = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
             if (state is not null)
             {
+                state = await ReconcileServiceExperimentalUnlockAsync(state).ConfigureAwait(false);
                 ConnectedToElevatedService = true;
                 DisposeLocalFallbackAsync();
                 return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false);
             }
         }
         return null;
+    }
+
+    private async Task<ConsoleFullState> ReconcileServiceExperimentalUnlockAsync(ConsoleFullState serviceState)
+    {
+        bool localWasUnlocked =
+            _hasValidState &&
+            _lastState.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked;
+        bool serviceStillLocked =
+            serviceState.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
+        if (!localWasUnlocked || !serviceStillLocked)
+            return serviceState;
+
+        var syncCall = await _ipc
+            .SendDetailedAsync(IpcConstants.CmdSetExperimentalCompatibility, true, ConnectTimeoutMs, WriteTimeoutMs)
+            .ConfigureAwait(false);
+        if (syncCall.Response is { Success: true, PayloadJson: not null })
+        {
+            var synced = JsonSerializer.Deserialize<ConsoleFullState>(syncCall.Response.PayloadJson);
+            if (synced is not null)
+                return synced;
+        }
+        return serviceState;
     }
 
     private async Task<ConsoleFullState> EnrichWithSession1HardwareStateAsync(
@@ -169,6 +207,7 @@ public sealed class ConsoleBackendClient : IDisposable
     {
         bool needInit = !_session1Initialized;
 
+        DisplayGpuTopologyInfo? sessionTopology = null;
         if (needInit || refreshTouchpad || refreshIcc || refreshAutoStart)
         {
             await Task.Run(() =>
@@ -182,6 +221,17 @@ public sealed class ConsoleBackendClient : IDisposable
                 if (needInit || refreshIcc)
                 {
                     _cachedIccProfiles = _sessionDisplay.DiscoverIccProfiles(st.Capabilities.PanelHardwareId);
+                    var liveColor = _sessionDisplay.QueryLiveColorState(_cachedIccProfiles);
+                    _cachedLiveActiveIcc = liveColor.ActiveIccProfile;
+                    _cachedLiveFactoryCalActive = liveColor.FactoryCalibrationActive;
+                    _cachedLiveLinearGamma = liveColor.IsLinearNeutralGamma;
+
+                    if (st.General.MuxStatus != HardwareItemStatus.Available ||
+                        st.General.CurrentMuxMode == MuxDisplayMode.Unknown ||
+                        string.IsNullOrWhiteSpace(st.Capabilities.ActiveDisplayTopology))
+                    {
+                        sessionTopology = GeneralDevicesEngine.ProbeOsDisplayGpuTopology();
+                    }
                 }
                 if (needInit || refreshAutoStart)
                 {
@@ -203,11 +253,23 @@ public sealed class ConsoleBackendClient : IDisposable
                 {
                     if (r.Kind == RadioKind.WiFi)
                         wifiAnyOn = (wifiAnyOn == true) || r.State == RadioState.On;
-                    else if (r.Kind == RadioKind.Bluetooth)
+                    if (r.Kind == RadioKind.Bluetooth)
                         btAnyOn = (btAnyOn == true) || r.State == RadioState.On;
                 }
                 if (wifiAnyOn.HasValue) wifi = wifiAnyOn.Value;
                 if (btAnyOn.HasValue) bt = btAnyOn.Value;
+
+                // Align with BluetoothDeviceService Tier-2 probe when Radio.GetRadiosAsync omits or reports off
+                if (btAnyOn != true)
+                {
+                    try
+                    {
+                        var adapter = await BluetoothAdapter.GetDefaultAsync().AsTask().ConfigureAwait(false);
+                        var btRadio = adapter is not null ? await adapter.GetRadioAsync().AsTask().ConfigureAwait(false) : null;
+                        if (btRadio is not null) bt = btRadio.State == RadioState.On;
+                    }
+                    catch { }
+                }
             }
             catch { }
             _cachedWifiEnabled = wifi;
@@ -216,18 +278,53 @@ public sealed class ConsoleBackendClient : IDisposable
 
         _session1Initialized = true;
 
+        var nextGeneral = st.General with
+        {
+            TouchpadEnabled = _cachedTouchpadEnabled,
+            WifiEnabled = _cachedWifiEnabled,
+            BluetoothEnabled = _cachedBluetoothEnabled
+        };
+        var nextCaps = st.Capabilities;
+        if (sessionTopology is not null)
+        {
+            if (string.IsNullOrWhiteSpace(nextCaps.ActiveDisplayTopology) && !string.IsNullOrWhiteSpace(sessionTopology.Summary))
+            {
+                nextCaps = nextCaps with { ActiveDisplayTopology = sessionTopology.Summary };
+            }
+            if (nextGeneral.MuxStatus != HardwareItemStatus.Available &&
+                sessionTopology.InferredMuxMode != MuxDisplayMode.Unknown)
+            {
+                var nextMuxStatus = nextGeneral.MuxStatus == HardwareItemStatus.Unsupported
+                    ? HardwareItemStatus.ViewOnly
+                    : nextGeneral.MuxStatus;
+                string nextMuxReason = nextMuxStatus == HardwareItemStatus.ViewOnly && string.IsNullOrWhiteSpace(nextGeneral.MuxStatusReason)
+                    ? "暂不支持软件切换（可前往 BIOS 调整）"
+                    : nextGeneral.MuxStatusReason;
+                nextGeneral = nextGeneral with
+                {
+                    CurrentMuxMode = sessionTopology.InferredMuxMode,
+                    MuxStatus = nextMuxStatus,
+                    MuxStatusReason = nextMuxReason
+                };
+            }
+        }
+
+        var nextDisplay = st.Display with
+        {
+            AvailableIccProfiles = _cachedIccProfiles.Count > 0 ? _cachedIccProfiles : st.Display.AvailableIccProfiles,
+            ActiveIccProfile = !string.IsNullOrWhiteSpace(_cachedLiveActiveIcc) ? _cachedLiveActiveIcc : st.Display.ActiveIccProfile,
+            FactoryCalibrationActive = refreshIcc || needInit ? _cachedLiveFactoryCalActive : st.Display.FactoryCalibrationActive
+        };
+        if ((refreshIcc || needInit) && _cachedLiveLinearGamma == true && nextDisplay.Preset != DisplayPresetMode.Standard)
+        {
+            nextDisplay = DisplayColorEngine.CreatePreset(DisplayPresetMode.Standard, nextDisplay);
+        }
+
         var enriched = st with
         {
-            General = st.General with
-            {
-                TouchpadEnabled = _cachedTouchpadEnabled,
-                WifiEnabled = _cachedWifiEnabled,
-                BluetoothEnabled = _cachedBluetoothEnabled
-            },
-            Display = st.Display with
-            {
-                AvailableIccProfiles = _cachedIccProfiles.Count > 0 ? _cachedIccProfiles : st.Display.AvailableIccProfiles
-            },
+            Capabilities = nextCaps,
+            General = nextGeneral,
+            Display = nextDisplay,
             Preferences = st.Preferences with
             {
                 AutoStartEnabled = _cachedAutoStartEnabled
@@ -245,15 +342,24 @@ public sealed class ConsoleBackendClient : IDisposable
 
         if (ConnectedToElevatedService)
         {
-            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetTelemetry, null, 300, 2000).ConfigureAwait(false);
+            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetTelemetry, null, 800, 2500).ConfigureAwait(false);
             if (call.Response is { Success: true, PayloadJson: not null })
             {
+                _consecutiveTelemetryMisses = 0;
                 var snap = JsonSerializer.Deserialize<TelemetrySnapshot>(call.Response.PayloadJson);
                 if (snap is not null) return snap;
             }
             // If the pipe connected but the service is busy writing EC fan tables, return last known telemetry
             // instead of dropping ConnectedToElevatedService and spawning a conflicting local orchestrator!
             if (call.PipeConnected)
+            {
+                _consecutiveTelemetryMisses = 0;
+                return _lastState.Telemetry;
+            }
+
+            // ADR-0014: Require 3 consecutive non-connected misses before dropping ConnectedToElevatedService
+            _consecutiveTelemetryMisses++;
+            if (_consecutiveTelemetryMisses < 3 && _hasValidState)
                 return _lastState.Telemetry;
 
             ConnectedToElevatedService = false;
@@ -305,26 +411,31 @@ public sealed class ConsoleBackendClient : IDisposable
         return (res.Success, res.Message, await EnrichWithSession1HardwareStateAsync(res.State).ConfigureAwait(false));
     }
 
-    public async Task<ConsoleFullState> UpdatePerformanceAsync(PerformanceSettings perf)
+    public async Task<ConsoleFullState> UpdatePerformanceAsync(PerformanceSettings perf) =>
+        (await UpdatePerformanceDetailedAsync(perf).ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> UpdatePerformanceDetailedAsync(PerformanceSettings perf)
     {
         if (_sandbox is not null)
-            return _sandbox.UpdatePerformance(perf);
+            return _sandbox.UpdatePerformanceDetailed(perf);
 
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdatePerformance, perf, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (call.Response?.PayloadJson is not null)
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false);
+                {
+                    return (call.Response.Success, call.Response.Error ?? "性能设置已生效", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
+                }
             }
             if (call.PipeConnected)
-                return _lastState;
+                return (false, "硬件服务正在繁忙处理中，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().UpdatePerformance(perf)).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().UpdatePerformanceDetailed(perf)).ConfigureAwait(false);
+        return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateGeneralAsync(GeneralSettings updated, GeneralSettings previous)
@@ -443,24 +554,50 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> SetMuxModeAsync(MuxDisplayMode target)
     {
+        var res = await SetMuxModeDetailedAsync(target).ConfigureAwait(false);
+        return (res.Success, res.Message, res.State ?? _lastState);
+    }
+
+    public async Task<MuxSwitchResponse> SetMuxModeDetailedAsync(MuxDisplayMode target)
+    {
         if (_sandbox is not null)
-            return _sandbox.SetMuxMode(target);
+            return _sandbox.SetMuxModeDetailed(target);
 
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetMuxMode, target, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
             if (call.Response?.PayloadJson is not null)
             {
-                var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
-                if (st is not null)
-                    return (call.Response.Success, call.Response.Error ?? "UEFI 写入成功，重启生效", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
+                try
+                {
+                    var structured = JsonSerializer.Deserialize<MuxSwitchResponse>(call.Response.PayloadJson);
+                    if (structured is not null && (structured.State is not null || structured.FailureKind != MuxFailureKind.None || !string.IsNullOrWhiteSpace(structured.Message)))
+                    {
+                        var enrichedState = structured.State is not null
+                            ? await EnrichWithSession1HardwareStateAsync(structured.State).ConfigureAwait(false)
+                            : _lastState;
+                        return structured with { State = enrichedState };
+                    }
+                }
+                catch { }
+
+                var legacyState = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
+                if (legacyState is not null)
+                {
+                    var enrichedLegacy = await EnrichWithSession1HardwareStateAsync(legacyState).ConfigureAwait(false);
+                    var legacyKind = call.Response.Success ? MuxFailureKind.None : MuxFailureKind.FirmwareUnsupported;
+                    return new MuxSwitchResponse(call.Response.Success, legacyKind, call.Response.Error ?? "UEFI 写入成功，重启生效", enrichedLegacy);
+                }
             }
             if (call.PipeConnected)
-                return (false, "硬件服务响应超时，请稍后重试", _lastState);
+                return new MuxSwitchResponse(false, MuxFailureKind.WriteRejected, "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var res = await Task.Run(() => EnsureLocalFallback().SetMuxMode(target)).ConfigureAwait(false);
-        return (res.Success, res.Message, await EnrichWithSession1HardwareStateAsync(res.State).ConfigureAwait(false));
+        var res = await Task.Run(() => EnsureLocalFallback().SetMuxModeDetailed(target)).ConfigureAwait(false);
+        var enrichedLocal = res.State is not null
+            ? await EnrichWithSession1HardwareStateAsync(res.State).ConfigureAwait(false)
+            : _lastState;
+        return res with { State = enrichedLocal };
     }
 
     public Task TriggerDisplayOffAsync()
@@ -616,14 +753,21 @@ public sealed class ConsoleBackendClient : IDisposable
         return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
     }
 
-    public async Task<ConsoleFullState> SetStartupModeAsync(OperatingMode startupMode)
+    public Task<ConsoleFullState> SetStartupModeAsync(OperatingMode startupMode) =>
+        SetStartupModeAsync(applyOnBoot: true, startupMode);
+
+    public async Task<ConsoleFullState> SetStartupModeAsync(bool applyOnBoot, OperatingMode startupMode)
     {
         if (_sandbox is not null)
-            return _sandbox.SetStartupMode(startupMode);
+            return _sandbox.SetStartupMode(applyOnBoot, startupMode);
 
         if (ConnectedToElevatedService)
         {
-            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetStartupMode, startupMode, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+            var call = await _ipc.SendDetailedAsync(
+                IpcConstants.CmdSetStartupMode,
+                new StartupModeConfig(applyOnBoot, startupMode),
+                ConnectTimeoutMs,
+                WriteTimeoutMs).ConfigureAwait(false);
             if (call.Response is { Success: true, PayloadJson: not null })
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
@@ -634,7 +778,7 @@ public sealed class ConsoleBackendClient : IDisposable
                 return _lastState;
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().SetStartupMode(startupMode)).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().SetStartupMode(applyOnBoot, startupMode)).ConfigureAwait(false);
         return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
     }
 

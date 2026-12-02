@@ -4,8 +4,10 @@ using Mechrevo.Contracts;
 using Mechrevo.Controls;
 using Mechrevo.Hardware.Core;
 using Mechrevo.Motion;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace Mechrevo.Console.Views;
@@ -14,20 +16,23 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
 {
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
+    private readonly Action? _requestOpenExperimentalModal;
     private bool _suppress = true;
+    private bool _isHardwareLockedReadOnly;
 
-    public DeviceInfoPage(MainViewModel vm, Action<string> navigate)
+    public DeviceInfoPage(MainViewModel vm, Action<string> navigate, Action? requestOpenExperimentalModal = null)
     {
         InitializeComponent();
         _vm = vm;
         _navigate = navigate;
+        _requestOpenExperimentalModal = requestOpenExperimentalModal;
 
         BezierMotionSystem.AttachFlatButtonMotion(CheckUpdateBtn, CheckUpdateIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopySpecsBtn);
         BezierMotionSystem.AttachFlatButtonMotion(CopyDiagBtn);
         BezierMotionSystem.AttachFlatButtonMotion(TakeoverActionBtn);
         BezierMotionSystem.AttachFlatButtonMotion(RestoreOemBtn);
-        BezierMotionSystem.AttachFlatButtonMotion(RevokeExperimentalBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(ExperimentalActionBtn);
         BezierMotionSystem.AttachFlatButtonMotion(AuthorProfileBtn, AuthorArrowIco, hoverNudgeX: 2f, hoverNudgeY: -2f);
         BezierMotionSystem.AttachFlatButtonMotion(GitHubRepoBtn, GitHubRepoIco, hoverNudgeX: 2f, hoverNudgeY: -2f);
 
@@ -64,7 +69,9 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
             : $"{st.Telemetry.PrimaryDiskModel}{diskHealth}";
         SpecAdapter.Text = c.AdapterWatts > 0 ? $"{c.AdapterWatts}W 电源适配器" : "—";
 
-        StartupModeCombo.SelectedIndex = Math.Clamp((int)st.Takeover.ConfiguredStartupMode, 0, 3);
+        StartupModeCombo.SelectedIndex = !st.Takeover.ApplyStartupModeOnBoot
+            ? 0
+            : Math.Clamp((int)st.Takeover.ConfiguredStartupMode, 0, 3) + 1;
         CloseBehaviorCombo.SelectedIndex = Math.Clamp((int)st.Preferences.CloseBehavior, 0, 2);
 
         TrayAutoStartSwitch.IsLightTheme = light;
@@ -87,12 +94,57 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         ToolTipService.SetToolTip(TakeoverStatusSub, TakeoverStatusSub.Text);
         TakeoverActionBtn.Visibility = svcActive ? Visibility.Collapsed : Visibility.Visible;
 
-        ExperimentalModeRow.Visibility = c.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        bool showExperimentalRow = c.CompatibilityTier is HardwareCompatibilityTier.ExperimentalCandidate or HardwareCompatibilityTier.ExperimentalUnlocked;
+        ExperimentalModeRow.Visibility = showExperimentalRow ? Visibility.Visible : Visibility.Collapsed;
+        if (showExperimentalRow)
+        {
+            bool unlocked = c.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked;
+            var teal = ThemeBrushHelper.Get("AccentTealBrush", light);
+            var tealWash = ThemeBrushHelper.Get("AccentTealWashBrush", light);
+            var hairlineStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
+            var primaryText = ThemeBrushHelper.Get("TextPrimaryBrush", light);
 
+            ExperimentalModeTitle.Text = unlocked ? "试验性兼容模式运行中" : "试验性兼容模式未开启";
+            ExperimentalModeSub.Text = unlocked
+                ? "当前机型正处于试验性兼容状态，如遇异常可随时关闭并恢复锁定保护"
+                : "当前机型为同平台待验证型号，开启后可解锁全部硬件控制功能";
+            ExperimentalActionBtn.Content = unlocked ? "关闭试验性兼容模式" : "开启试验性兼容模式";
+            ExperimentalActionBtn.Background = unlocked ? new SolidColorBrush(Colors.Transparent) : tealWash;
+            ExperimentalActionBtn.BorderBrush = unlocked ? hairlineStrong : teal;
+            ExperimentalActionBtn.Foreground = unlocked ? primaryText : teal;
+            ExperimentalModeRow.BorderBrush = unlocked ? ThemeBrushHelper.Get("HairlineBrush", light) : teal;
+        }
+
+        ApplyReadOnlyLockVisuals();
         RefreshTelemetry(st.Telemetry);
         _suppress = false;
+    }
+
+    public void SetHardwareLockedReadOnly(bool locked)
+    {
+        _isHardwareLockedReadOnly = locked;
+        ApplyReadOnlyLockVisuals();
+    }
+
+    private void ApplyReadOnlyLockVisuals()
+    {
+        bool locked = _isHardwareLockedReadOnly;
+        PrefsLockedHintText.Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
+
+        double rowOpacity = locked ? 0.45 : 1.0;
+        UIElement[] lockedRows =
+        {
+            PrefRowStartup, PrefRowAutoStart, PrefRowCloseBehavior, PrefRowBatAutoSave, PrefRowAutoRestore
+        };
+        foreach (var row in lockedRows)
+            row.Opacity = rowOpacity;
+
+        StartupModeCombo.IsEnabled = !locked;
+        TrayAutoStartSwitch.IsEnabled = !locked;
+        CloseBehaviorCombo.IsEnabled = !locked;
+        BatAutoSaveSwitch.IsEnabled = !locked;
+        AutoRestoreSwitch.IsEnabled = !locked;
+        TakeoverActionBtn.IsEnabled = !locked;
     }
 
     public void RefreshTelemetry(TelemetrySnapshot tel)
@@ -169,8 +221,22 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
     private async void StartupModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress) return;
-        if ((StartupModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && Enum.TryParse<OperatingMode>(s, out var mode))
-            await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { StartupModeCombo }, () => _vm.SetStartupModeAsync(mode));
+        string? tag = (StartupModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        if (string.Equals(tag, "KeepCurrent", StringComparison.OrdinalIgnoreCase))
+        {
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                new Control[] { StartupModeCombo },
+                () => _vm.SetStartupModeAsync(applyOnBoot: false, _vm.State.Takeover.ConfiguredStartupMode));
+            return;
+        }
+        if (tag is not null && Enum.TryParse<OperatingMode>(tag, out var mode))
+        {
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                new Control[] { StartupModeCombo },
+                () => _vm.SetStartupModeAsync(applyOnBoot: true, mode));
+        }
     }
 
     private async void CloseBehaviorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -320,9 +386,15 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
             iconToSpin: CopyDiagIco);
     }
 
-    private async void RevokeExperimental_Click(object sender, RoutedEventArgs e)
+    private async void ExperimentalAction_Click(object sender, RoutedEventArgs e)
     {
-        RevokeExperimentalBtn.IsEnabled = false;
+        if (_vm.State.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate)
+        {
+            _requestOpenExperimentalModal?.Invoke();
+            return;
+        }
+
+        ExperimentalActionBtn.IsEnabled = false;
         try
         {
             var (ok, msg) = await _vm.SetExperimentalCompatibilityAsync(false);
@@ -335,7 +407,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         }
         finally
         {
-            RevokeExperimentalBtn.IsEnabled = true;
+            ExperimentalActionBtn.IsEnabled = true;
         }
     }
 

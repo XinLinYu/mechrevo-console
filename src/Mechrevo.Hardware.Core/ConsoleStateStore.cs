@@ -71,6 +71,17 @@ public static class ConsoleStateStore
         return new ConsoleStateLoadResult(null, ConsoleStateLoadOutcome.NotFound);
     }
 
+    public static ConsoleFullState? TryReadPrimarySnapshotLocked(string stateFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(stateFilePath)) return null;
+        using var _ = AcquireCrossProcessLock(stateFilePath);
+        if (TryReadJsonWithRetry(stateFilePath, out var primary) && primary is not null)
+        {
+            return primary;
+        }
+        return null;
+    }
+
     public static ConsoleFullState? TryReadSnapshot(string stateFilePath)
     {
         if (string.IsNullOrWhiteSpace(stateFilePath)) return null;
@@ -84,34 +95,73 @@ public static class ConsoleStateStore
     }
 
     /// <summary>
-    /// Atomically saves state to disk with rolling backup. Unless <paramref name="allowEmptyAppBindingsOverwrite"/> is true
-    /// (explicit user edit of AppBinding rules), refuses to erase existing non-empty AppBinding rules on disk.
+    /// Atomically saves state to disk with rolling backup. Unless explicitly opted in,
+    /// refuses to erase existing non-empty AppBinding rules, experimental consent fingerprint,
+    /// or observed hybrid MUX code on disk.
     /// </summary>
-    public static bool SaveAtomic(string stateFilePath, ConsoleFullState state, bool allowEmptyAppBindingsOverwrite = false)
+    public static bool SaveAtomic(
+        string stateFilePath,
+        ConsoleFullState state,
+        bool allowEmptyAppBindingsOverwrite = false,
+        bool allowClearExperimentalConsent = false) =>
+        TrySaveAtomic(stateFilePath, state, out _, allowEmptyAppBindingsOverwrite, allowClearExperimentalConsent);
+
+    public static bool TrySaveAtomic(
+        string stateFilePath,
+        ConsoleFullState state,
+        out string errorDetail,
+        bool allowEmptyAppBindingsOverwrite = false,
+        bool allowClearExperimentalConsent = false)
     {
-        if (string.IsNullOrWhiteSpace(stateFilePath)) return false;
+        errorDetail = "";
+        if (string.IsNullOrWhiteSpace(stateFilePath))
+        {
+            errorDetail = "状态文件路径为空。";
+            return false;
+        }
 
         try
         {
             using var _ = AcquireCrossProcessLock(stateFilePath);
             var effectiveState = state;
 
-            if (!allowEmptyAppBindingsOverwrite &&
-                effectiveState.AppBinding.Rules.Count == 0 &&
-                File.Exists(stateFilePath) &&
-                TryReadJsonWithRetry(stateFilePath, out var onDisk) &&
-                onDisk is not null &&
-                onDisk.AppBinding.Rules.Count > 0)
+            ConsoleFullState? onDisk = null;
+            if (File.Exists(stateFilePath) && TryReadJsonWithRetry(stateFilePath, out var parsedDisk))
             {
-                effectiveState = effectiveState with { AppBinding = onDisk.AppBinding };
-                LogStateNotice($"Protected {onDisk.AppBinding.Rules.Count} existing AppBinding rules from accidental empty overwrite.");
+                onDisk = parsedDisk;
             }
 
-            WriteAtomicallyLocked(stateFilePath, effectiveState, updateBackup: true);
+            if (onDisk is not null)
+            {
+                effectiveState = PreserveProtectedFields(
+                    effectiveState,
+                    onDisk,
+                    allowEmptyAppBindingsOverwrite,
+                    allowClearExperimentalConsent);
+            }
+
+            bool newlyUnlockedConsent =
+                !string.IsNullOrWhiteSpace(effectiveState.Preferences.ExperimentalCompatibilityFingerprint) &&
+                (onDisk is null || string.IsNullOrWhiteSpace(onDisk.Preferences.ExperimentalCompatibilityFingerprint));
+
+            WriteAtomicallyLocked(stateFilePath, effectiveState, updateBackup: true, syncBackupWithLatest: newlyUnlockedConsent);
             return true;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            errorDetail = $"无权写入配置文件（{stateFilePath}）：{ex.Message}。请以管理员身份运行或重新启用独立接管以修复目录权限。";
+            LogStateNotice($"SaveAtomic unauthorized: {ex.Message}");
+            return false;
+        }
+        catch (IOException ex)
+        {
+            errorDetail = $"写入配置文件失败（文件可能正被占用或受安全软件拦截）：{ex.Message}";
+            LogStateNotice($"SaveAtomic IO failure: {ex.Message}");
+            return false;
         }
         catch (Exception ex)
         {
+            errorDetail = $"写入配置文件失败（{ex.GetType().Name}）：{ex.Message}";
             LogStateNotice($"SaveAtomic failed: {ex.GetType().Name}: {ex.Message}");
             return false;
         }
@@ -124,7 +174,8 @@ public static class ConsoleStateStore
     public static bool TryUpdateAtomic(
         string stateFilePath,
         Func<ConsoleFullState, ConsoleFullState> transform,
-        bool allowEmptyAppBindingsOverwrite = false)
+        bool allowEmptyAppBindingsOverwrite = false,
+        bool allowClearExperimentalConsent = false)
     {
         if (string.IsNullOrWhiteSpace(stateFilePath)) return false;
 
@@ -154,15 +205,17 @@ public static class ConsoleStateStore
                 baseState = new ConsoleFullState();
             }
 
-            var updated = transform(baseState);
-            if (!allowEmptyAppBindingsOverwrite &&
-                updated.AppBinding.Rules.Count == 0 &&
-                baseState.AppBinding.Rules.Count > 0)
-            {
-                updated = updated with { AppBinding = baseState.AppBinding };
-            }
+            var updated = PreserveProtectedFields(
+                transform(baseState),
+                baseState,
+                allowEmptyAppBindingsOverwrite,
+                allowClearExperimentalConsent);
 
-            WriteAtomicallyLocked(stateFilePath, updated, updateBackup: true);
+            bool newlyUnlockedConsent =
+                !string.IsNullOrWhiteSpace(updated.Preferences.ExperimentalCompatibilityFingerprint) &&
+                string.IsNullOrWhiteSpace(baseState.Preferences.ExperimentalCompatibilityFingerprint);
+
+            WriteAtomicallyLocked(stateFilePath, updated, updateBackup: true, syncBackupWithLatest: newlyUnlockedConsent);
             return true;
         }
         catch (Exception ex)
@@ -172,7 +225,65 @@ public static class ConsoleStateStore
         }
     }
 
-    private static void WriteAtomicallyLocked(string stateFilePath, ConsoleFullState state, bool updateBackup)
+    private static ConsoleFullState PreserveProtectedFields(
+        ConsoleFullState candidate,
+        ConsoleFullState existing,
+        bool allowEmptyAppBindingsOverwrite,
+        bool allowClearExperimentalConsent)
+    {
+        var result = candidate;
+
+        if (!allowEmptyAppBindingsOverwrite &&
+            result.AppBinding.Rules.Count == 0 &&
+            existing.AppBinding.Rules.Count > 0)
+        {
+            result = result with { AppBinding = existing.AppBinding };
+            LogStateNotice($"Protected {existing.AppBinding.Rules.Count} existing AppBinding rules from accidental empty overwrite.");
+        }
+
+        var prefs = result.Preferences;
+        bool prefsChanged = false;
+
+        if (!allowClearExperimentalConsent &&
+            string.IsNullOrWhiteSpace(prefs.ExperimentalCompatibilityFingerprint) &&
+            !string.IsNullOrWhiteSpace(existing.Preferences.ExperimentalCompatibilityFingerprint))
+        {
+            prefs = prefs with
+            {
+                ExperimentalCompatibilityFingerprint = existing.Preferences.ExperimentalCompatibilityFingerprint,
+                ExperimentalConsentRevision = Math.Max(prefs.ExperimentalConsentRevision, existing.Preferences.ExperimentalConsentRevision)
+            };
+            prefsChanged = true;
+            LogStateNotice("Protected existing ExperimentalCompatibilityFingerprint from accidental empty overwrite.");
+        }
+
+        if (!allowClearExperimentalConsent &&
+            existing.Preferences.ExperimentalConsentRevision > prefs.ExperimentalConsentRevision)
+        {
+            prefs = prefs with { ExperimentalConsentRevision = existing.Preferences.ExperimentalConsentRevision };
+            prefsChanged = true;
+        }
+
+        bool canRestoreObservedMux =
+            prefs.ObservedHybridMuxCode == 0 &&
+            existing.Preferences.ObservedHybridMuxCode is 1 or 4 &&
+            (string.IsNullOrWhiteSpace(prefs.ObservedHybridMuxFingerprint) ||
+             string.Equals(prefs.ObservedHybridMuxFingerprint, existing.Preferences.ObservedHybridMuxFingerprint, StringComparison.OrdinalIgnoreCase));
+
+        if (canRestoreObservedMux)
+        {
+            prefs = prefs with
+            {
+                ObservedHybridMuxCode = existing.Preferences.ObservedHybridMuxCode,
+                ObservedHybridMuxFingerprint = existing.Preferences.ObservedHybridMuxFingerprint
+            };
+            prefsChanged = true;
+        }
+
+        return prefsChanged ? result with { Preferences = prefs } : result;
+    }
+
+    private static void WriteAtomicallyLocked(string stateFilePath, ConsoleFullState state, bool updateBackup, bool syncBackupWithLatest = false)
     {
         string? dir = Path.GetDirectoryName(stateFilePath);
         if (!string.IsNullOrEmpty(dir))
@@ -198,7 +309,7 @@ public static class ConsoleStateStore
             string bakPath = GetBackupPath(stateFilePath);
             if (File.Exists(stateFilePath))
             {
-                if (updateBackup)
+                if (updateBackup && !syncBackupWithLatest)
                 {
                     // File.Replace atomically swaps tmp -> target and rotates previous target -> bak!
                     try
@@ -213,14 +324,17 @@ public static class ConsoleStateStore
                     }
                 }
                 File.Move(tmpPath, stateFilePath, overwrite: true);
-            }
-            else
-            {
-                File.Move(tmpPath, stateFilePath, overwrite: true);
-                if (updateBackup)
+                if (updateBackup && syncBackupWithLatest)
                 {
                     try { File.Copy(stateFilePath, bakPath, overwrite: true); } catch { }
                 }
+                return;
+            }
+
+            File.Move(tmpPath, stateFilePath, overwrite: true);
+            if (updateBackup)
+            {
+                try { File.Copy(stateFilePath, bakPath, overwrite: true); } catch { }
             }
         }
         finally

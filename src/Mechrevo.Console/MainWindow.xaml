@@ -74,19 +74,24 @@
             <ColumnDefinition Width="*" MinWidth="12" />
           </Grid.ColumnDefinitions>
 
-          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
-            <ctrl:LucideIcon Glyph="Laptop" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
-            <TextBlock x:Name="TopModelNameText" Text="正在识别机型..." FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}"
-                       VerticalAlignment="Center" MaxWidth="220" TextTrimming="CharacterEllipsis" />
-            <Border x:Name="TopUnsupportedPill" Visibility="Collapsed" Background="{ThemeResource AccentRoseWashBrush}"
-                    BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center">
-              <TextBlock x:Name="TopUnsupportedPillText" Text="暂未适配" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" />
-            </Border>
-            <Border x:Name="TopExperimentalPill" Visibility="Collapsed" Background="{ThemeResource AccentTealWashBrush}"
-                    BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
-                    IsHitTestVisible="True" ToolTipService.ToolTip="当前机型正以试验性兼容模式运行，可在「我的设备」中查看或关闭">
-              <TextBlock Text="试验性兼容" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
-            </Border>
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
+              <ctrl:LucideIcon Glyph="Laptop" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
+              <TextBlock x:Name="TopModelNameText" Text="正在识别机型..." FontSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}"
+                         VerticalAlignment="Center" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Button x:Name="TopUnsupportedPill" Click="TopUnsupportedPill_Click" Visibility="Collapsed"
+                    Style="{StaticResource FlatActionButtonStyle}" Height="22" MinWidth="0" Padding="7,0" CornerRadius="3"
+                    Background="{ThemeResource AccentRoseWashBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1"
+                    VerticalAlignment="Center" ToolTipService.ToolTip="点击查看适配状态或开启试验性兼容模式">
+              <TextBlock x:Name="TopUnsupportedPillText" Text="暂未适配" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="TopExperimentalPill" Click="TopExperimentalPill_Click" Visibility="Collapsed"
+                    Style="{StaticResource FlatActionButtonStyle}" Height="22" MinWidth="0" Padding="7,0" CornerRadius="3"
+                    Background="{ThemeResource AccentTealWashBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1"
+                    VerticalAlignment="Center" ToolTipService.ToolTip="当前机型正以试验性兼容模式运行，点击前往「我的设备」查看或关闭">
+              <TextBlock x:Name="TopExperimentalPillText" Text="试验性兼容" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+            </Button>
           </StackPanel>
 
           <Grid x:Name="TitleDragLeft" Grid.Column="1" Background="Transparent" PointerPressed="TitleBar_PointerPressed" />
@@ -674,10 +679,10 @@
         </Border>
       </Grid>
 
-      <!-- 9. Compatibility Gate & Experimental Unlock Modal (ADR-0007 / ADR-0009) -->
+      <!-- 9. Compatibility Gate & Experimental Unlock Modal (ADR-0007 / ADR-0009 / ADR-0013) -->
       <Grid x:Name="UnsupportedCompatBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
             Background="{ThemeResource OverlayBackdropBrush}">
-        <Border x:Name="UnsupportedCompatPanel" Width="508" VerticalAlignment="Center"
+        <Border x:Name="UnsupportedCompatPanel" Width="540" VerticalAlignment="Center"
                 Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1">
           <Grid>
             <Grid.RowDefinitions>
@@ -732,6 +737,21 @@
                   </Button>
                 </Grid>
               </Border>
+              <Border x:Name="UnsupportedWriteErrorBox" Visibility="Collapsed"
+                      Background="{ThemeResource AccentRoseWashBrush}"
+                      BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1"
+                      Padding="12,9">
+                <Grid ColumnSpacing="8">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <ctrl:LucideIcon Grid.Column="0" Glyph="AlertTriangle" IconSize="14"
+                                   Foreground="{ThemeResource AccentRoseBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                  <TextBlock x:Name="UnsupportedWriteErrorText" Grid.Column="1" FontSize="12" LineHeight="18"
+                             Foreground="{ThemeResource AccentRoseBrush}" TextWrapping="Wrap" />
+                </Grid>
+              </Border>
             </StackPanel>
 
             <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
@@ -750,7 +770,7 @@
               </Button>
               <Button x:Name="UnsupportedUnlockBtn" Grid.Column="2" Visibility="Collapsed" Click="UnsupportedUnlockExperimental_Click"
                       Style="{StaticResource FlushCellButtonStyle}" Background="{ThemeResource AccentTealWashBrush}">
-                <TextBlock x:Name="UnsupportedUnlockText" Text="知悉风险并开启试用" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <TextBlock x:Name="UnsupportedUnlockText" Text="知悉风险并开启试验性兼容模式" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Button>
             </Grid>
           </Grid>
@@ -836,8 +856,8 @@
                   <ctrl:LucideIcon Glyph="Shield" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
                 </Border>
                 <StackPanel Spacing="2" VerticalAlignment="Center">
-                  <TextBlock Text="获取更完整的适配诊断信息" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock Text="开启更高读取权限可采集完整硬件规格，提升适配准确度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                  <TextBlock x:Name="DiagPrivTitleText" Text="获取更完整的适配诊断信息" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock x:Name="DiagPrivSubText" Text="开启更高读取权限可采集完整硬件规格，提升适配准确度" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
                 </StackPanel>
               </StackPanel>
               <Button x:Name="DiagPrivCloseXBtn" Click="DiagPrivilegeDismiss_Click" Style="{StaticResource FlatLinkButtonStyle}"
@@ -853,8 +873,8 @@
               <Button x:Name="DiagPrivTakeoverBtn" Click="DiagPrivilegeTakeover_Click" Style="{StaticResource FlushCellButtonStyle}"
                       BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1" Background="{ThemeResource AccentTealWashBrush}" Padding="16,12">
                 <StackPanel Spacing="3">
-                  <TextBlock Text="启用独立接管并复制完整报告" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
-                  <TextBlock Text="自动开启后台硬件服务并采集完整硬件信息，后续控制散热与性能也更稳定，随时可在「我的设备」一键恢复原厂。"
+                  <TextBlock x:Name="DiagPrivTakeoverTitle" Text="启用独立接管并复制完整报告" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+                  <TextBlock x:Name="DiagPrivTakeoverDesc" Text="自动开启后台硬件服务并采集完整硬件信息，后续控制散热与性能也更稳定，随时可在「我的设备」一键恢复原厂。"
                              FontSize="12" LineHeight="18" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap" />
                 </StackPanel>
               </Button>
@@ -863,7 +883,7 @@
                       BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1" Padding="16,12">
                 <StackPanel Spacing="3">
                   <TextBlock x:Name="DiagPrivAdminTitle" Text="以管理员身份重新打开并自动复制" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock Text="通过系统授权以管理员权限重启本软件，打开后将自动复制完整诊断报告，全程仅做安全只读检测，不会改动原厂程序或硬件设置。"
+                  <TextBlock x:Name="DiagPrivAdminDesc" Text="通过系统授权以管理员权限重启本软件，打开后将自动复制完整诊断报告，全程仅做安全只读检测，不会改动原厂程序或硬件设置。"
                              FontSize="12" LineHeight="18" Foreground="{ThemeResource TextMutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
               </Button>
@@ -874,7 +894,7 @@
 
             <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
               <Button x:Name="DiagPrivCancelCopyBtn" Click="DiagPrivilegeCancelAndCopy_Click" Style="{StaticResource FlushCellButtonStyle}">
-                <TextBlock Text="取消，直接复制当前诊断信息" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <TextBlock x:Name="DiagPrivCancelText" Text="取消，直接复制当前诊断信息" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Button>
             </Grid>
           </Grid>

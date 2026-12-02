@@ -77,6 +77,154 @@ public sealed class PerformanceEngine
         }
     };
 
+    public bool TryReadFactoryPowerLimits(OperatingMode mode, out int pl1, out int pl2, out int pl4)
+    {
+        pl1 = 0;
+        pl2 = 0;
+        pl4 = 0;
+        if (!_ec.IsAvailable) return false;
+
+        (ushort regPl1, ushort regPl2, ushort regPl4) = mode switch
+        {
+            OperatingMode.Office => (EcRegisterMap.OfficePl1Default, EcRegisterMap.OfficePl2Default, EcRegisterMap.OfficePl4Default),
+            OperatingMode.Balanced => (EcRegisterMap.GamingPl1Default, EcRegisterMap.GamingPl2Default, EcRegisterMap.GamingPl4Default),
+            OperatingMode.Turbo => (EcRegisterMap.TurboPl1Default, EcRegisterMap.TurboPl2Default, EcRegisterMap.TurboPl4Default),
+            _ => ((ushort)0, (ushort)0, (ushort)0)
+        };
+        if (regPl1 == 0) return false;
+
+        if (!_ec.TryReadByte(regPl1, out byte rawPl1) ||
+            !_ec.TryReadByte(regPl2, out byte rawPl2) ||
+            !_ec.TryReadByte(regPl4, out byte rawPl4))
+        {
+            return false;
+        }
+
+        if (rawPl1 is < 15 or > 200 || rawPl2 is < 15 or > 220 || rawPl4 is < 30 or 0xFF)
+            return false;
+
+        (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(rawPl1, rawPl2, rawPl4);
+        return true;
+    }
+
+    public bool TryReadActivePowerLimits(out int pl1, out int pl2, out int pl4)
+    {
+        pl1 = 0;
+        pl2 = 0;
+        pl4 = 0;
+        if (!_ec.IsAvailable) return false;
+
+        if (!_ec.TryReadByte(EcRegisterMap.Pl1Setting, out byte rawPl1) ||
+            !_ec.TryReadByte(EcRegisterMap.Pl2Setting, out byte rawPl2) ||
+            !_ec.TryReadByte(EcRegisterMap.Pl4Setting, out byte rawPl4))
+        {
+            return false;
+        }
+
+        if (rawPl1 is < 15 or > 200 || rawPl2 is < 15 or > 220 || rawPl4 is < 30 or 0xFF)
+            return false;
+
+        (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(rawPl1, rawPl2, rawPl4);
+        return true;
+    }
+
+    public bool TryReadCpuTccOffset(out int tccOffsetC)
+    {
+        tccOffsetC = 5;
+        if (!_ec.IsAvailable || !_ec.TryReadByte(EcRegisterMap.CpuTccOffset, out byte raw)) return false;
+        if (raw == 0 || raw == 0xFF) return false;
+        tccOffsetC = Math.Clamp(raw & 0x7F, 0, 30);
+        return true;
+    }
+
+    public bool TryReadSmoothSwitchMs(out int smoothSwitchMs)
+    {
+        smoothSwitchMs = 300;
+        if (!_ec.IsAvailable || !_ec.TryReadByte(EcRegisterMap.FanSwitchSpeed100ms, out byte raw)) return false;
+        int steps = raw & 0x7F;
+        if (steps is < 1 or > 127) return false;
+        smoothSwitchMs = steps * 100;
+        return true;
+    }
+
+    public bool TryReadGpuEcPowerSettings(
+        int baseTgpWatts,
+        int maxTgpWatts,
+        out int configurableTgpWatts,
+        out int dynamicBoostWatts)
+    {
+        int effectiveBase = baseTgpWatts is >= 35 and <= 200 ? baseTgpWatts : DefaultGpuBaseTgp;
+        int effectiveMax = Math.Max(effectiveBase, maxTgpWatts is >= 35 and <= 250 ? maxTgpWatts : Math.Max(effectiveBase, 140));
+        configurableTgpWatts = effectiveBase;
+        dynamicBoostWatts = 0;
+        if (!_ec.IsAvailable || !_ec.TryReadByte(EcRegisterMap.GpuCtgpDbCtrl, out byte ctrl)) return false;
+
+        _ec.TryReadByte(EcRegisterMap.GpuCtgpDelta, out byte delta);
+        _ec.TryReadByte(EcRegisterMap.GpuDbMaxBoost, out byte dbMax);
+
+        bool ctgpEnabled = (ctrl & 0x04) != 0;
+        if (ctgpEnabled && delta <= 120)
+        {
+            configurableTgpWatts = Math.Clamp(effectiveBase + delta, Math.Min(35, effectiveBase), effectiveMax);
+        }
+
+        bool dbEnabled = (ctrl & 0x02) != 0;
+        dynamicBoostWatts = dbEnabled ? Math.Clamp((int)dbMax, 0, 25) : 0;
+        return true;
+    }
+
+    public (int OfficePl1, int BalancedPl1, int TurboPl1, int MaxPl1, int MaxPl2) ReadFactoryPowerMetadata()
+    {
+        int officePl1 = TryReadFactoryPowerLimits(OperatingMode.Office, out int o1, out _, out _) ? o1 : 45;
+        int balPl1 = TryReadFactoryPowerLimits(OperatingMode.Balanced, out int b1, out int b2, out _) ? b1 : 75;
+        int turboPl1 = TryReadFactoryPowerLimits(OperatingMode.Turbo, out int t1, out int t2, out _) ? t1 : 140;
+        int turboPl2 = t2 > 0 ? t2 : Math.Max(165, b2);
+
+        int maxPl1 = Math.Clamp(Math.Max(140, Math.Max(turboPl1, balPl1)), 140, 200);
+        int maxPl2 = Math.Clamp(Math.Max(165, Math.Max(maxPl1, turboPl2)), maxPl1, 220);
+        return (officePl1, balPl1, turboPl1, maxPl1, maxPl2);
+    }
+
+    public PerformanceSettings CreatePresetForHardware(OperatingMode mode)
+    {
+        var preset = CreatePreset(mode);
+        var meta = ReadFactoryPowerMetadata();
+        preset = preset with
+        {
+            OfficeDefaultPl1Watts = meta.OfficePl1,
+            BalancedDefaultPl1Watts = meta.BalancedPl1,
+            TurboDefaultPl1Watts = meta.TurboPl1,
+            CpuPl1MaxWatts = meta.MaxPl1,
+            CpuPl2MaxWatts = meta.MaxPl2
+        };
+
+        if (!TryReadFactoryPowerLimits(mode, out int pl1, out int pl2, out int pl4))
+            return preset;
+
+        return preset with
+        {
+            CpuPl1Watts = pl1,
+            CpuPl2Watts = pl2,
+            CpuPl4Watts = pl4
+        };
+    }
+
+    public bool EnsureApExistEnabled()
+    {
+        if (!_ec.IsAvailable) return false;
+        if (!_ec.TryReadByte(EcRegisterMap.ApOemByte, out byte b1857)) return false;
+        if ((b1857 & 0x01) != 0) return true;
+        return _ec.TryWriteByte(EcRegisterMap.ApOemByte, (byte)(b1857 | 0x01));
+    }
+
+    public bool ClearApExistOnShutdown()
+    {
+        if (!_ec.IsAvailable) return false;
+        if (!_ec.TryReadByte(EcRegisterMap.ApOemByte, out byte b1857)) return false;
+        if ((b1857 & 0x01) == 0) return true;
+        return _ec.TryWriteByte(EcRegisterMap.ApOemByte, (byte)(b1857 & 0xFE));
+    }
+
     /// <summary>
     /// Exact 1:1 implementation of MyFanManager_RamFan1p5.SetFanMode (EC 1873 / 0x0751).
     /// Balanced = 0x00, Office = 0xA0, Turbo/Custom = 0x10; FanBoost adds bit 6 (0x40).
@@ -107,8 +255,14 @@ public sealed class PerformanceEngine
         return (mode, boost);
     }
 
-    public void ApplyModeAndSettings(PerformanceSettings settings, bool onBattery)
+    public (bool FanCurveVerified, string FanCurveWarning) ApplyModeAndSettings(
+        PerformanceSettings settings,
+        bool onBattery,
+        bool writeCpuVoltageOffset = true)
     {
+        // 0. Assert OEM ApExist flag (EC 1857 bit 0) so EC honors host RAM Fan 1.5 table & AP tuning
+        EnsureApExistEnabled();
+
         // 1. Custom mode flag EC 1798 (65=Custom, 64=Normal)
         _ec.TryWriteByte(EcRegisterMap.ApBiosControl, settings.Mode == OperatingMode.Custom ? (byte)65 : (byte)64);
 
@@ -134,11 +288,12 @@ public sealed class PerformanceEngine
         // 4..7. CPU power limits, GPU cTGP/DB & NVAPI
         ApplyPowerAndGpuRegisters(settings, onBattery);
 
-        // 5. Fan switch smooth speed (EC 1927) & 8. Complete RAM Fan 1.5 16-point curves
-        ApplyFanCurveOnly(settings.FanCurve);
+        // 5. Fan switch smooth speed (EC 1927) & 8. Complete RAM Fan 1.5 16-point curves with read-back check
+        var verify = ApplyFanCurveOnly(settings.FanCurve);
 
         // 9. Persist PowerMode & CPU Voltage Offset in UEFI NVRAM if available
-        WriteUefiPowerAndVoltage(settings, onBattery, writePowerMode: true);
+        WriteUefiPowerAndVoltage(settings, onBattery, writePowerMode: true, writeCpuVoltageOffset: writeCpuVoltageOffset);
+        return verify;
     }
 
     /// <summary>
@@ -155,30 +310,38 @@ public sealed class PerformanceEngine
     }
 
     /// <summary>
-    /// Isolated same-mode update: writes smooth-switch rate + complete 2-channel RAM Fan 1.5 table.
+    /// Isolated same-mode update: asserts ApExist, writes smooth-switch rate + complete 2-channel RAM Fan 1.5 table,
+    /// and verifies read-back on key EC registers.
     /// </summary>
-    public void ApplyFanCurveOnly(FanCurveTable fanCurve)
+    public (bool Verified, string Warning) ApplyFanCurveOnly(FanCurveTable fanCurve)
     {
+        EnsureApExistEnabled();
         int steps100ms = Math.Clamp(fanCurve.SmoothSwitchMs / 100, 1, 127);
         _ec.TryWriteByte(EcRegisterMap.FanSwitchSpeed100ms, (byte)(steps100ms | 0x80));
-        WriteRamFan1p5Table(fanCurve);
+        return WriteRamFan1p5TableVerified(fanCurve);
     }
 
     /// <summary>
     /// Isolated same-mode update: CPU PL/TCC, GPU cTGP/DB, NVAPI OC/Thermal/Whisper &amp; UEFI voltage
     /// without rewriting an unchanged RAM Fan 1.5 curve table.
     /// </summary>
-    public void ApplyPowerAndGpuTuningOnly(PerformanceSettings settings, bool onBattery, bool voltageChanged)
+    public void ApplyPowerAndGpuTuningOnly(PerformanceSettings settings, bool onBattery, bool voltageChanged, bool writeCpuVoltageOffset = true)
     {
+        EnsureApExistEnabled();
         ApplyPowerAndGpuRegisters(settings, onBattery);
-        if (voltageChanged)
-            WriteUefiPowerAndVoltage(settings, onBattery, writePowerMode: false);
+        if (voltageChanged && writeCpuVoltageOffset)
+            WriteUefiPowerAndVoltage(settings, onBattery, writePowerMode: false, writeCpuVoltageOffset: true);
     }
 
     private void ApplyPowerAndGpuRegisters(PerformanceSettings settings, bool onBattery)
     {
         // CPU PL1 / PL2 / PL4 & TCC offset
-        var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(settings.CpuPl1Watts, settings.CpuPl2Watts, settings.CpuPl4Watts);
+        var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(
+            settings.CpuPl1Watts,
+            settings.CpuPl2Watts,
+            settings.CpuPl4Watts,
+            Math.Max(140, settings.CpuPl1MaxWatts),
+            Math.Max(165, settings.CpuPl2MaxWatts));
         if (onBattery)
         {
             pl1 = Math.Min(pl1, 45);
@@ -196,7 +359,8 @@ public sealed class PerformanceEngine
             b1859 = (byte)((b1859 & 0xF8) | 0x04 | (allowDb ? 0x03 : 0x01));
             _ec.TryWriteByte(EcRegisterMap.GpuCtgpDbCtrl, b1859);
         }
-        byte ctgpDelta = (byte)Math.Clamp(settings.GpuConfigurableTgpWatts - DefaultGpuBaseTgp, 0, 60);
+        int baseTgp = settings.GpuBaseTgpWatts is >= 35 and <= 200 ? settings.GpuBaseTgpWatts : DefaultGpuBaseTgp;
+        byte ctgpDelta = (byte)Math.Clamp(settings.GpuConfigurableTgpWatts - baseTgp, 0, 80);
         _ec.TryWriteByte(EcRegisterMap.GpuCtgpDelta, ctgpDelta);
         _ec.TryWriteByte(EcRegisterMap.GpuDbTotalPower, 255);
         _ec.TryWriteByte(EcRegisterMap.GpuDbMaxBoost, (byte)(onBattery ? 0 : Math.Clamp(settings.GpuDynamicBoostWatts, 0, 25)));
@@ -215,32 +379,34 @@ public sealed class PerformanceEngine
         catch { }
     }
 
-    private void WriteUefiPowerAndVoltage(PerformanceSettings settings, bool onBattery, bool writePowerMode)
+    private void WriteUefiPowerAndVoltage(PerformanceSettings settings, bool onBattery, bool writePowerMode, bool writeCpuVoltageOffset)
     {
-        if (_uefi.TryReadStruct(out var nvram, out int rawSize))
+        if (!_uefi.TryReadStruct(out var nvram, out int rawSize)) return;
+
+        if (writePowerMode)
         {
-            if (writePowerMode)
-            {
-                nvram.PowerMode = (byte)settings.Mode;
-                nvram.ApExistFlag = 1;
-            }
+            nvram.PowerMode = (byte)settings.Mode;
+            nvram.ApExistFlag = 1;
+        }
+        if (writeCpuVoltageOffset)
+        {
             if (!onBattery && settings.CpuVoltageOffsetMv < 0)
             {
                 nvram.ICpuCoreVoltageOffsetValue = 0;
                 nvram.ICpuCoreVoltageOffsetNegativeValue = (ushort)Math.Clamp(Math.Abs(settings.CpuVoltageOffsetMv), 0, 150);
             }
-            else if (!onBattery && settings.CpuVoltageOffsetMv > 0)
+            if (!onBattery && settings.CpuVoltageOffsetMv > 0)
             {
                 nvram.ICpuCoreVoltageOffsetValue = (ushort)Math.Clamp(settings.CpuVoltageOffsetMv, 0, 100);
                 nvram.ICpuCoreVoltageOffsetNegativeValue = 0;
             }
-            else
+            if (onBattery || settings.CpuVoltageOffsetMv == 0)
             {
                 nvram.ICpuCoreVoltageOffsetValue = 0;
                 nvram.ICpuCoreVoltageOffsetNegativeValue = 0;
             }
-            _uefi.TryWriteStruct(nvram, rawSize);
         }
+        _uefi.TryWriteStruct(nvram, rawSize);
     }
 
     public bool SetFanBoostOnly(OperatingMode currentMode, bool enabled)
@@ -264,9 +430,19 @@ public sealed class PerformanceEngine
 
     /// <summary>
     /// Exact 1:1 implementation of FanTable_Manager1p5.SetEcFanTable (EC 3840..3935, Duty * 2).
+    /// Asserts EC[1857] bit 0 (ApExist) first so the EC activates the RAM Fan 1.5 table.
     /// </summary>
-    public void WriteRamFan1p5Table(FanCurveTable table)
+    public void WriteRamFan1p5Table(FanCurveTable table) => _ = WriteRamFan1p5TableVerified(table);
+
+    public (bool Verified, string Warning) WriteRamFan1p5TableVerified(FanCurveTable table)
     {
+        if (!_ec.IsAvailable)
+        {
+            return (false, "EC 硬件通道未就绪，风扇曲线未写入。");
+        }
+
+        EnsureApExistEnabled();
+
         var cpu = SafetyGuardrails.SanitizeFanCurve(table.CpuPoints, table.SafetyFloorEnabled);
         var gpu = table.IndependentControl
             ? SafetyGuardrails.SanitizeFanCurve(table.GpuPoints, table.SafetyFloorEnabled)
@@ -281,6 +457,31 @@ public sealed class PerformanceEngine
 
         WriteSingleChannelCurve(cpu, EcRegisterMap.RamFanCpuUpTBase, EcRegisterMap.RamFanCpuDownTBase, EcRegisterMap.RamFanCpuDutyBase);
         WriteSingleChannelCurve(gpu, EcRegisterMap.RamFanGpuUpTBase, EcRegisterMap.RamFanGpuDownTBase, EcRegisterMap.RamFanGpuDutyBase);
+
+        // Lightweight read-back verification: ApExist bit + sample points [0], [6], [10]
+        if (!_ec.TryReadByte(EcRegisterMap.ApOemByte, out byte verifyApOem) || (verifyApOem & 0x01) == 0)
+        {
+            return (false, "EC 未接受软件风扇接管标志（ApExist=0），风扇曲线可能未生效。");
+        }
+
+        if (cpu.Count >= 11 && gpu.Count >= 11)
+        {
+            int[] sampleIndices = { 0, 6, 10 };
+            foreach (int idx in sampleIndices)
+            {
+                byte expectedCpu = (byte)Math.Clamp(cpu[idx].DutyPercent * 2, 0, 200);
+                byte expectedGpu = (byte)Math.Clamp(gpu[idx].DutyPercent * 2, 0, 200);
+                if (!_ec.TryReadByte((ushort)(EcRegisterMap.RamFanCpuDutyBase + idx), out byte actualCpu) ||
+                    Math.Abs(actualCpu - expectedCpu) > 2 ||
+                    !_ec.TryReadByte((ushort)(EcRegisterMap.RamFanGpuDutyBase + idx), out byte actualGpu) ||
+                    Math.Abs(actualGpu - expectedGpu) > 2)
+                {
+                    return (false, "风扇曲线写入后 EC 回读不一致，当前固件可能暂未放行自定义风扇表。");
+                }
+            }
+        }
+
+        return (true, string.Empty);
     }
 
     private void WriteSingleChannelCurve(List<FanCurvePoint> pts, ushort upBase, ushort dnBase, ushort dutyBase)
@@ -292,6 +493,19 @@ public sealed class PerformanceEngine
             if (i < 15) _ec.TryWriteByte((ushort)(dnBase + i + 1), pts[i].DownTempC);
             _ec.TryWriteByte((ushort)(dutyBase + i), (byte)Math.Clamp(pts[i].DutyPercent * 2, 0, 200));
         }
+    }
+
+    public bool TryReadValidRamFan1p5Table(out FanCurveTable table, bool safetyFloorEnabled = true)
+    {
+        table = new FanCurveTable();
+        if (!_ec.IsAvailable) return false;
+        var raw = ReadRamFan1p5Table();
+        if (raw is null || raw.CpuPoints.Count < 16 || raw.GpuPoints.Count < 16) return false;
+        bool hasMeaningfulData = raw.CpuPoints.Any(p => p.UpTempC > 0 || p.DutyPercent > 0);
+        if (!hasMeaningfulData) return false;
+        int smoothMs = TryReadSmoothSwitchMs(out int ms) ? ms : 300;
+        table = raw with { SmoothSwitchMs = smoothMs, SafetyFloorEnabled = safetyFloorEnabled };
+        return true;
     }
 
     public FanCurveTable? ReadRamFan1p5Table()
@@ -405,6 +619,59 @@ public sealed class SingleZoneRgbEngine : IDisposable
                 WriteStaticRgb(settings.Red, settings.Green, settings.Blue);
                 break;
         }
+    }
+
+    public static (byte R, byte G, byte B) ConvertEcLevelsToRgb(byte lr, byte lg, byte lb)
+    {
+        if (lr == 50 && lg == 40 && lb == 40) return (255, 255, 255);
+        if (lr == 50 && lg == 0 && lb == 6) return (255, 0, 80);
+        if (lr == 50 && lg == 5 && lb == 0) return (255, 50, 0);
+        if (lr == 50 && lg == 10 && lb == 0) return (255, 80, 0);
+        static byte Scale(byte level) => (byte)Math.Clamp((int)Math.Round(Math.Clamp((int)level, 0, 50) * 255.0 / 50.0), 0, 255);
+        return (Scale(lr), Scale(lg), Scale(lb));
+    }
+
+    public bool TryReadFullHardwareState(KeyboardLightingSettings fallback, bool onBattery, out KeyboardLightingSettings settings)
+    {
+        settings = fallback;
+        if (!TryReadHardwareState(out bool powerOn, out int brightnessLevel)) return false;
+
+        bool rainbow = _ec.TryReadByte(EcRegisterMap.TriggerByte, out byte trig) && (trig & 0x80) != 0;
+        int breathIdx = _ec.TryReadByte(EcRegisterMap.ApOemByte5, out byte b1989) ? (b1989 & 0x07) : 0;
+
+        byte red = fallback.Red;
+        byte green = fallback.Green;
+        byte blue = fallback.Blue;
+        if (_ec.TryReadByte(EcRegisterMap.RgbLevelR, out byte lr) &&
+            _ec.TryReadByte(EcRegisterMap.RgbLevelG, out byte lg) &&
+            _ec.TryReadByte(EcRegisterMap.RgbLevelB, out byte lb) &&
+            lr <= 50 && lg <= 50 && lb <= 50 &&
+            (lr > 0 || lg > 0 || lb > 0))
+        {
+            (red, green, blue) = ConvertEcLevelsToRgb(lr, lg, lb);
+        }
+
+        KeyboardEffectMode effect = rainbow
+            ? KeyboardEffectMode.Rainbow
+            : breathIdx is >= 1 and <= 4
+                ? KeyboardEffectMode.Breathing
+                : (fallback.Effect == KeyboardEffectMode.ManualCycle && _manualTimer is not null)
+                    ? KeyboardEffectMode.ManualCycle
+                    : KeyboardEffectMode.Static;
+
+        settings = fallback with
+        {
+            ReadStatus = HardwareItemStatus.Available,
+            PowerOn = powerOn,
+            Effect = effect,
+            Red = red,
+            Green = green,
+            Blue = blue,
+            AcBrightnessLevel = onBattery ? fallback.AcBrightnessLevel : brightnessLevel,
+            DcBrightnessLevel = onBattery ? brightnessLevel : fallback.DcBrightnessLevel,
+            BreathingColorIndex = breathIdx is >= 1 and <= 4 ? breathIdx : fallback.BreathingColorIndex
+        };
+        return true;
     }
 
     public bool TryReadHardwareState(out bool powerOn, out int brightnessLevel)

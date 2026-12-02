@@ -12,6 +12,21 @@ namespace Mechrevo.Console.ViewModels;
 
 public sealed record CommandPaletteItem(string Id, string Title, string Subtitle, string Category, LucideGlyph Icon, string TargetPage, Action Execute);
 
+public enum PrivilegeElevationReason
+{
+    Diagnostics = 0,
+    MuxSwitch = 1,
+    GeneralToggle = 2,
+    RetryHardwareRead = 3
+}
+
+public sealed record PrivilegeElevationRequest(
+    PrivilegeElevationReason Reason,
+    string Title,
+    string Subtitle,
+    string Body,
+    Func<Task>? ContinueAfterTakeoverAsync = null);
+
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly ConsoleBackendClient _backend;
@@ -47,6 +62,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public event Action? UpdateModalRequested;
     public event Action<int, bool>? BluetoothSummaryChanged;
     public event Action<bool>? HardwareLockStateChanged;
+    public event Action? ExperimentalModalRequested;
+    public event Action? CopyDiagnosticsRequested;
+    public event Action<PrivilegeElevationRequest>? PrivilegeElevationRequested;
+
+    public void RequestPrivilegeElevation(PrivilegeElevationRequest request) =>
+        PrivilegeElevationRequested?.Invoke(request);
 
     public bool ForceCompatibleOverride { get; set; }
     public int BluetoothConnectedCount { get; private set; }
@@ -56,6 +77,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public UpdateStateSnapshot UpdateState => _updater.CurrentState;
     public string AppVersionDisplay => AppVersionInfo.DisplayVersion;
     public bool EffectiveOnBattery => IsBatterySimulated || !State.Telemetry.AcOnline;
+    public bool CanUnlockExperimental => State.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
+    public bool IsExperimentalReadOnlyLocked => IsHardwareLocked && CanUnlockExperimental;
     public string? ActiveBindingRuleId => _localBindingEvaluator.ActiveRuleId;
 
     public MainViewModel(DispatcherQueue dispatcher)
@@ -169,48 +192,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ThemePreference = full.Preferences.Theme;
         _lastAcOnline = full.Telemetry.AcOnline;
         _acStateInitialized = true;
-        IsHardwareLocked = !SandboxRuntime.IsSandbox && !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
-        ApplyState(full);
+        ApplyState(full, notifyLockTransition: false);
         if (!IsHardwareLocked)
-        {
-            _pollTimer.Start();
-            if (!SandboxRuntime.IsSandbox)
-                _backgroundGuardianTimer.Start();
             _ = RefreshBluetoothBadgeAsync();
-        }
     }
 
     public async Task ReconnectBackendAsync()
     {
         var full = await _backend.ReconnectAsync();
-        IsHardwareLocked = !SandboxRuntime.IsSandbox && !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
-        ApplyState(full);
+        ApplyState(full, notifyLockTransition: true);
     }
 
     public async Task<(bool Success, string Message)> SetExperimentalCompatibilityAsync(bool enable)
     {
-        bool prevLocked = IsHardwareLocked;
         var (ok, msg, st) = await _backend.SetExperimentalCompatibilityAsync(enable);
-        IsHardwareLocked = !ForceCompatibleOverride && st.Capabilities.IsCompatibilityEvaluated && !st.Capabilities.IsHardwareCompatible;
-
-        if (!IsHardwareLocked)
-        {
-            if (!_pollTimer.IsRunning) _pollTimer.Start();
-            if (!_backgroundGuardianTimer.IsRunning) _backgroundGuardianTimer.Start();
-            _ = RefreshBluetoothBadgeAsync();
-            if (!ForceCompatibleOverride && (st.Preferences.TaskbarBluetooth?.Enabled ?? true))
-                _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
-        }
-        else
-        {
-            _pollTimer.Stop();
-            _backgroundGuardianTimer.Stop();
-            _ = Task.Run(OemTakeoverManager.StopTrayOsd);
-        }
-
-        ApplyState(st);
-        if (prevLocked != IsHardwareLocked)
-            HardwareLockStateChanged?.Invoke(IsHardwareLocked);
+        ApplyState(st, notifyLockTransition: true);
         return (ok, msg);
     }
 
@@ -397,15 +393,61 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = _backend.SetKeyboardTempSleepAsync(suspending);
     }
 
-    private void ApplyState(ConsoleFullState st)
+    private bool ComputeHardwareLocked(ConsoleFullState st) =>
+        !SandboxRuntime.IsSandbox &&
+        !ForceCompatibleOverride &&
+        st.Capabilities.IsCompatibilityEvaluated &&
+        !st.Capabilities.IsHardwareCompatible;
+
+    private void SyncRuntimeTimersForLockState(ConsoleFullState st, bool locked)
     {
+        bool allowReadOnlyPolling =
+            !locked || st.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
+
+        if (allowReadOnlyPolling && !_pollTimer.IsRunning)
+            _pollTimer.Start();
+        if (!allowReadOnlyPolling && _pollTimer.IsRunning)
+            _pollTimer.Stop();
+
+        if (!locked)
+        {
+            if (!SandboxRuntime.IsSandbox && !_backgroundGuardianTimer.IsRunning)
+                _backgroundGuardianTimer.Start();
+            return;
+        }
+
+        if (_backgroundGuardianTimer.IsRunning)
+            _backgroundGuardianTimer.Stop();
+    }
+
+    private void ApplyState(ConsoleFullState st, bool notifyLockTransition = true)
+    {
+        bool prevLocked = IsHardwareLocked;
+        bool nextLocked = ComputeHardwareLocked(st);
+        IsHardwareLocked = nextLocked;
+
         State = st with
         {
             Safety = st.Safety with { OnBatteryPower = EffectiveOnBattery }
         };
         IsConnectedToElevatedService = _backend.ConnectedToElevatedService;
+        SyncRuntimeTimersForLockState(State, nextLocked);
         UpdatePollingCadence();
         StateRefreshed?.Invoke(State);
+
+        if (!notifyLockTransition || prevLocked == nextLocked)
+            return;
+
+        if (!nextLocked)
+        {
+            _ = RefreshBluetoothBadgeAsync();
+            if (!SandboxRuntime.IsSandbox && !ForceCompatibleOverride && (State.Preferences.TaskbarBluetooth?.Enabled ?? true))
+                _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
+        }
+        if (nextLocked && !SandboxRuntime.IsSandbox)
+            _ = Task.Run(OemTakeoverManager.StopTrayOsd);
+
+        HardwareLockStateChanged?.Invoke(nextLocked);
     }
 
     public async Task SetOperatingModeAsync(OperatingMode mode)
@@ -457,10 +499,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         });
     }
 
-    public async Task UpdatePerformanceAsync(PerformanceSettings updated)
+    public async Task<(bool Success, string Message)> UpdatePerformanceAsync(PerformanceSettings updated)
     {
-        var st = await _backend.UpdatePerformanceAsync(updated);
+        var (ok, msg, st) = await _backend.UpdatePerformanceDetailedAsync(updated);
         ApplyState(st);
+        if (!ok && !string.IsNullOrWhiteSpace(msg))
+        {
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "风扇曲线未能生效",
+                Subtitle = msg,
+                AccentHex = "#F43F5E"
+            });
+        }
+        return (ok, msg);
     }
 
     public async Task<bool> UpdateGeneralAsync(GeneralSettings updated, HardwareOsdEvent? osd = null)
@@ -470,6 +522,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ApplyState(st);
         if (!ok)
         {
+            bool needsPriv = !IsConnectedToElevatedService &&
+                             (msg.Contains("管理员权限", StringComparison.Ordinal) ||
+                              msg.Contains("硬件服务权限", StringComparison.Ordinal) ||
+                              msg.Contains("后台独立硬件服务", StringComparison.Ordinal));
+            if (needsPriv)
+            {
+                RequestPrivilegeElevation(new PrivilegeElevationRequest(
+                    PrivilegeElevationReason.GeneralToggle,
+                    "需要管理员或硬件服务权限",
+                    "当前硬件开关需要更高系统权限才能生效",
+                    $"{msg}是否自动开启独立接管（推荐）并继续执行该操作，或仅本次以管理员身份重启？",
+                    ContinueAfterTakeoverAsync: async () => await UpdateGeneralAsync(updated, osd)));
+                return false;
+            }
             TriggerOsd(new HardwareOsdEvent
             {
                 Title = "操作未能生效",
@@ -485,15 +551,45 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task<(bool Success, string Message)> ApplyMuxModeAsync(MuxDisplayMode target)
     {
-        var (ok, msg, st) = await _backend.SetMuxModeAsync(target);
-        ApplyState(st);
+        var res = await _backend.SetMuxModeDetailedAsync(target);
+        if (res.State is not null)
+            ApplyState(res.State);
+
+        if (res.Success)
+        {
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "显卡输出模式已保存",
+                Subtitle = "重新启动电脑后即可切换生效",
+                AccentHex = "#14B8A6"
+            });
+            return (true, res.Message);
+        }
+
+        if (res.FailureKind == MuxFailureKind.NeedsPrivilege)
+        {
+            RequestPrivilegeElevation(new PrivilegeElevationRequest(
+                PrivilegeElevationReason.MuxSwitch,
+                "切换显卡直连需要更高权限",
+                "读写主板 UEFI 显卡输出配置需要独立硬件服务或管理员权限",
+                "当前软件未持有 UEFI 写入权限。您可以开启独立接管（推荐）并在就绪后自动完成本次切换，或仅本次以管理员身份重新打开本页面。",
+                ContinueAfterTakeoverAsync: async () => await ApplyMuxModeAsync(target)));
+            return (false, res.Message);
+        }
+
+        string title = res.FailureKind switch
+        {
+            MuxFailureKind.FirmwareUnsupported => "当前机型暂不支持软件切换",
+            MuxFailureKind.ObservedHybridRequired => "为保护主板已拦截写入",
+            _ => "显卡模式切换未能生效"
+        };
         TriggerOsd(new HardwareOsdEvent
         {
-            Title = ok ? "显卡输出模式已保存" : "需要后台硬件服务权限",
-            Subtitle = ok ? "重新启动电脑后即可切换生效" : msg,
-            AccentHex = ok ? "#14B8A6" : "#F43F5E"
+            Title = title,
+            Subtitle = res.Message,
+            AccentHex = "#F43F5E"
         });
-        return (ok, msg);
+        return (false, res.Message);
     }
 
     public async Task UpdateLightingAsync(KeyboardLightingSettings updated)
@@ -561,14 +657,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ApplyState(State with { Capabilities = nextCaps });
     }
 
-    public async Task SetStartupModeAsync(OperatingMode mode)
+    public Task SetStartupModeAsync(OperatingMode mode) => SetStartupModeAsync(applyOnBoot: true, mode);
+
+    public async Task SetStartupModeAsync(bool applyOnBoot, OperatingMode mode)
     {
-        var st = await _backend.SetStartupModeAsync(mode);
+        var st = await _backend.SetStartupModeAsync(applyOnBoot, mode);
         ApplyState(st);
         TriggerOsd(new HardwareOsdEvent
         {
             Title = "开机默认性能模式已保存",
-            Subtitle = $"下次开机将自动切换至{GetModeFullTitle(mode)}",
+            Subtitle = applyOnBoot
+                ? $"下次开机将自动切换至{GetModeFullTitle(mode)}"
+                : "开机时将保持当前电脑现有性能模式与散热策略",
+            AccentHex = "#14B8A6"
+        });
+    }
+
+    public async Task RetrySyncHardwareAsync()
+    {
+        await ReconnectBackendAsync();
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = "已重新同步本机硬件状态",
+            Subtitle = "界面状态已刷新为当前硬件实态",
             AccentHex = "#14B8A6"
         });
     }
@@ -700,28 +811,53 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void DismissBanner() => IsStatusBannerVisible = false;
 
-    public List<CommandPaletteItem> BuildCommandCatalog() => new()
+    public List<CommandPaletteItem> BuildCommandCatalog()
     {
-        new("go-overview", "前往：首页总览", "查看核心温度、双风扇转速与快捷开关", "页面", LucideGlyph.Grid, "overview", () => NavigateRequested?.Invoke("overview")),
-        new("go-general", "前往：常规与显卡", "独显直连、Win 键锁定、触控板与摄像头开关", "页面", LucideGlyph.Sliders, "general", () => NavigateRequested?.Invoke("general")),
-        new("go-perf", "前往：性能与散热", "四档运行模式、功耗调节与自定义风扇曲线", "页面", LucideGlyph.Gauge, "performance", () => NavigateRequested?.Invoke("performance")),
-        new("go-bindings", "前往：应用绑定", "打开软件或游戏时自动切换性能模式，支持一键导入平台游戏", "页面", LucideGlyph.Layers, "bindings", () => NavigateRequested?.Invoke("bindings")),
-        new("go-light", "前往：键盘背光", "自定义键盘灯光色彩、动态灯效与亮度", "页面", LucideGlyph.Keyboard, "lighting", () => NavigateRequested?.Invoke("lighting")),
-        new("go-bat", "前往：电池养护", "设置 100% / 80% / 60% 充电保护上限", "页面", LucideGlyph.Battery, "battery", () => NavigateRequested?.Invoke("battery")),
-        new("go-disp", "前往：显示与色彩", "护眼低蓝光、色温调节与出厂专业校色", "页面", LucideGlyph.Monitor, "display", () => NavigateRequested?.Invoke("display")),
-        new("go-bt", "前往：无线外设", "查看蓝牙与 2.4G / 5.8G / 星闪 USB 无线接收器外设状态及实时电量", "页面", LucideGlyph.Bluetooth, "bluetooth", () => NavigateRequested?.Invoke("bluetooth")),
-        new("go-bt-taskbar", "配置：任务栏外设电量显示", "自定义任务栏右侧无线外设电量样式、同屏数量与避让微调", "页面", LucideGlyph.Monitor, "bluetooth", () => NavigateRequested?.Invoke("bluetooth:taskbar")),
-        new("go-info", "前往：我的设备", "整机硬件配置清单、开机自启与原厂恢复设置", "页面", LucideGlyph.Cpu, "device", () => NavigateRequested?.Invoke("device")),
-        new("mode-office", "切换至：办公静音", "安静低噪，适合会议办公与长续航", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Office)),
-        new("mode-bal", "切换至：智能均衡", "日常推荐，自动平衡性能与温控", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Balanced)),
-        new("mode-turbo", "切换至：狂暴性能", "游戏满血释放，强劲性能输出", "快捷操作", LucideGlyph.Zap, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Turbo)),
-        new("fan-boost", "切换一键强冷散热", "双风扇全速运转快速降温", "快捷操作", LucideGlyph.Wind, "performance", () => _ = ToggleFanBoostAsync()),
-        new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = UpdateGeneralAsync(State.General with { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
-        new("bat-80", "开启电池 80% 均衡养护", "插电使用更护电芯，延长电池寿命", "快捷操作", LucideGlyph.Battery, "battery", () => _ = UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 })),
-        new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync()),
-        new("check-update", "检查软件更新", $"当前版本 {AppVersionInfo.DisplayVersion}，查询 GitHub 最新正式版", "系统", LucideGlyph.ArrowUpCircle, "device", () => _ = CheckForUpdatesAsync(isManual: true)),
-        new("open-github", "前往：GitHub 项目主页", $"{AppVersionInfo.GitHubRepoSlug} · 查看源码、发布版与反馈问题", "开源", LucideGlyph.Github, "device", () => OpenExternalUrl(AppVersionInfo.GitHubRepoUrl))
-    };
+        if (IsHardwareLocked)
+        {
+            var lockedItems = new List<CommandPaletteItem>();
+            if (CanUnlockExperimental)
+            {
+                lockedItems.Add(new("exp-unlock", "开启试验性兼容模式", "查看风险提示并解锁本机全部硬件控制功能", "兼容模式", LucideGlyph.Shield, "device", () => ExperimentalModalRequested?.Invoke()));
+                lockedItems.Add(new("go-info", "前往：我的设备", "查看整机硬件配置清单、实时温度与原厂恢复", "页面", LucideGlyph.Cpu, "device", () => NavigateRequested?.Invoke("device")));
+            }
+            lockedItems.Add(new("copy-diag", "复制机型适配诊断信息", "导出去敏硬件诊断报告，协助官方收录适配", "诊断", LucideGlyph.Activity, "device", () => CopyDiagnosticsRequested?.Invoke()));
+            lockedItems.Add(new("check-update", "检查软件更新", $"当前版本 {AppVersionInfo.DisplayVersion}，查询 GitHub 最新正式版", "系统", LucideGlyph.ArrowUpCircle, "device", () => _ = CheckForUpdatesAsync(isManual: true)));
+            lockedItems.Add(new("open-github", "前往：GitHub 项目主页", $"{AppVersionInfo.GitHubRepoSlug} · 查看源码、发布版与反馈问题", "开源", LucideGlyph.Github, "device", () => OpenExternalUrl(AppVersionInfo.GitHubRepoUrl)));
+            return lockedItems;
+        }
+
+        var items = new List<CommandPaletteItem>
+        {
+            new("go-overview", "前往：首页总览", "查看核心温度、双风扇转速与快捷开关", "页面", LucideGlyph.Grid, "overview", () => NavigateRequested?.Invoke("overview")),
+            new("go-general", "前往：常规与显卡", "独显直连、Win 键锁定、触控板与摄像头开关", "页面", LucideGlyph.Sliders, "general", () => NavigateRequested?.Invoke("general")),
+            new("go-perf", "前往：性能与散热", "四档运行模式、功耗调节与自定义风扇曲线", "页面", LucideGlyph.Gauge, "performance", () => NavigateRequested?.Invoke("performance")),
+            new("go-bindings", "前往：应用绑定", "打开软件或游戏时自动切换性能模式，支持一键导入平台游戏", "页面", LucideGlyph.Layers, "bindings", () => NavigateRequested?.Invoke("bindings")),
+            new("go-light", "前往：键盘背光", "自定义键盘灯光色彩、动态灯效与亮度", "页面", LucideGlyph.Keyboard, "lighting", () => NavigateRequested?.Invoke("lighting")),
+            new("go-bat", "前往：电池养护", "设置 100% / 80% / 60% 充电保护上限", "页面", LucideGlyph.Battery, "battery", () => NavigateRequested?.Invoke("battery")),
+            new("go-disp", "前往：显示与色彩", "护眼低蓝光、色温调节与出厂专业校色", "页面", LucideGlyph.Monitor, "display", () => NavigateRequested?.Invoke("display")),
+            new("go-bt", "前往：无线外设", "查看蓝牙与 2.4G / 5.8G / 星闪 USB 无线接收器外设状态及实时电量", "页面", LucideGlyph.Bluetooth, "bluetooth", () => NavigateRequested?.Invoke("bluetooth")),
+            new("go-bt-taskbar", "配置：任务栏外设电量显示", "自定义任务栏右侧无线外设电量样式、同屏数量与避让微调", "页面", LucideGlyph.Monitor, "bluetooth", () => NavigateRequested?.Invoke("bluetooth:taskbar")),
+            new("go-info", "前往：我的设备", "整机硬件配置清单、开机自启与原厂恢复设置", "页面", LucideGlyph.Cpu, "device", () => NavigateRequested?.Invoke("device")),
+            new("mode-office", "切换至：办公静音", "安静低噪，适合会议办公与长续航", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Office)),
+            new("mode-bal", "切换至：智能均衡", "日常推荐，自动平衡性能与温控", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Balanced)),
+            new("mode-turbo", "切换至：狂暴性能", "游戏满血释放，强劲性能输出", "快捷操作", LucideGlyph.Zap, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Turbo)),
+            new("fan-boost", "切换一键强冷散热", "双风扇全速运转快速降温", "快捷操作", LucideGlyph.Wind, "performance", () => _ = ToggleFanBoostAsync()),
+            new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = UpdateGeneralAsync(State.General with { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
+            new("bat-80", "开启电池 80% 均衡养护", "插电使用更护电芯，延长电池寿命", "快捷操作", LucideGlyph.Battery, "battery", () => _ = UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 })),
+            new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync()),
+            new("copy-diag", "复制机型适配诊断信息", "导出去敏硬件诊断报告，协助反馈与适配", "诊断", LucideGlyph.Activity, "device", () => CopyDiagnosticsRequested?.Invoke()),
+            new("check-update", "检查软件更新", $"当前版本 {AppVersionInfo.DisplayVersion}，查询 GitHub 最新正式版", "系统", LucideGlyph.ArrowUpCircle, "device", () => _ = CheckForUpdatesAsync(isManual: true)),
+            new("open-github", "前往：GitHub 项目主页", $"{AppVersionInfo.GitHubRepoSlug} · 查看源码、发布版与反馈问题", "开源", LucideGlyph.Github, "device", () => OpenExternalUrl(AppVersionInfo.GitHubRepoUrl))
+        };
+
+        if (State.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked)
+        {
+            items.Insert(0, new("exp-revoke", "关闭试验性兼容模式", "停用兼容模式并恢复锁定保护", "兼容模式", LucideGlyph.Shield, "device", () => _ = SetExperimentalCompatibilityAsync(false)));
+        }
+
+        return items;
+    }
 
     public static string GetModeShortTitle(OperatingMode mode) => mode switch
     {

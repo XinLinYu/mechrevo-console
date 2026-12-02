@@ -24,18 +24,38 @@ internal sealed class FakeUefiTransport : IUefiTransport
 {
     public UniwillNvramStruct Data;
     public int RawSize = 256;
-    public bool IsAvailable => true;
+    public bool Available = true;
+    public uint FailureWin32Error;
+    public UefiFailureKind FailureKind = UefiFailureKind.None;
+
+    public bool IsAvailable => Available;
+
     public bool TryReadStruct(out UniwillNvramStruct data, out int rawSize)
     {
+        if (!Available)
+        {
+            data = default;
+            rawSize = 0;
+            return false;
+        }
         data = Data;
         rawSize = RawSize;
         return true;
     }
+
     public bool TryWriteStruct(in UniwillNvramStruct data, int expectedSize)
     {
-        if (expectedSize != RawSize) return false;
+        if (!Available || expectedSize != RawSize) return false;
         Data = data;
         return true;
+    }
+
+    public UefiReadResult TryReadRawBytesDetailed(out byte[] rawBytes)
+    {
+        rawBytes = Array.Empty<byte>();
+        if (Available)
+            return new UefiReadResult(true, RawSize, 0, UefiFailureKind.None, RawSize);
+        return new UefiReadResult(false, 0, FailureWin32Error, FailureKind, 512);
     }
 }
 
@@ -279,5 +299,301 @@ public class HardwareParityAndGuardrailTests
         {
             Environment.SetEnvironmentVariable(ConsolePaths.DataDirEnvVar, original);
         }
+    }
+
+    [Fact]
+    public void VariableLengthUefi180B_DecodesAndPatchesPayloadWhilePreservingTrailingReservedBytes()
+    {
+        Assert.Equal(108, NativeUefiTransport.MinimumPayloadSize);
+        Assert.Equal(184, NativeUefiTransport.FullStructSize);
+
+        // Simulate Jiguang X GM6AR57C 180-byte UniWillVariable with distinct firmware tail bytes [108..179]
+        byte[] raw180 = new byte[180];
+        BitConverter.GetBytes(0x13991D05u).CopyTo(raw180, 0);
+        int projectIdOffset = (int)System.Runtime.InteropServices.Marshal.OffsetOf<UniwillNvramStruct>(nameof(UniwillNvramStruct.ProjectID));
+        int muxOffset = (int)System.Runtime.InteropServices.Marshal.OffsetOf<UniwillNvramStruct>(nameof(UniwillNvramStruct.OemDisplayMode));
+        raw180[projectIdOffset] = 25;
+        raw180[muxOffset] = 0x01;
+        for (int i = NativeUefiTransport.MinimumPayloadSize; i < raw180.Length; i++)
+            raw180[i] = (byte)((i * 7 + 13) & 0xFF);
+
+        Assert.True(NativeUefiTransport.TryDecodeStruct(raw180, out var parsed));
+        Assert.Equal(0x13991D05u, parsed.OemBoardSsid);
+        Assert.Equal((byte)25, parsed.ProjectID);
+        Assert.Equal((byte)0x01, parsed.OemDisplayMode);
+
+        // Modify OemDisplayMode and patch back into a fresh 180B firmware buffer
+        parsed.OemDisplayMode = 0x02;
+        byte[] writeBuf = (byte[])raw180.Clone();
+        Assert.True(NativeUefiTransport.TryPatchStructBuffer(parsed, writeBuf));
+        Assert.Equal((byte)0x02, writeBuf[muxOffset]);
+        Assert.Equal((byte)25, writeBuf[projectIdOffset]);
+
+        // Trailing firmware Reserved bytes [108..179] MUST remain untouched byte-for-byte
+        for (int i = NativeUefiTransport.MinimumPayloadSize; i < writeBuf.Length; i++)
+            Assert.Equal(raw180[i], writeBuf[i]);
+
+        // Undersized buffer (< 108B) must be rejected cleanly
+        Assert.False(NativeUefiTransport.TryDecodeStruct(new byte[100], out _));
+    }
+
+    [Fact]
+    public void MuxSwitch_PreservesObservedMsHybrid0x01AndBlocksBlindWriteOnUnverifiedDiscreteBoard()
+    {
+        // 1. Jiguang X starts in MSHybrid (0x01): read as HybridDynamic, switch to 0x02, then restore exact 0x01 (NOT 0x04)
+        var uefi = new FakeUefiTransport { Data = new UniwillNvramStruct { OemDisplayMode = 0x01 }, RawSize = 180 };
+        var gen = new GeneralDevicesEngine(new FakeEcTransport(), uefi);
+
+        Assert.Equal(MuxDisplayMode.HybridDynamic, gen.ReadMuxMode());
+        Assert.True(gen.TryReadRawMuxMode(out byte observedHybrid));
+        Assert.Equal((byte)0x01, observedHybrid);
+
+        var (okDiscrete, _) = gen.SetMuxMode(MuxDisplayMode.DiscreteOnly, preferredHybridCode: observedHybrid, allowDefaultIntelDynamicFallback: false);
+        Assert.True(okDiscrete);
+        Assert.Equal((byte)0x02, uefi.Data.OemDisplayMode);
+
+        var (okHybrid, _) = gen.SetMuxMode(MuxDisplayMode.HybridDynamic, preferredHybridCode: observedHybrid, allowDefaultIntelDynamicFallback: false);
+        Assert.True(okHybrid);
+        Assert.Equal((byte)0x01, uefi.Data.OemDisplayMode);
+
+        // 2. Unverified board starting directly in DiscreteOnly (0x02) with no observed hybrid code MUST refuse blind write
+        var unverifiedDiscreteUefi = new FakeUefiTransport { Data = new UniwillNvramStruct { OemDisplayMode = 0x02 }, RawSize = 180 };
+        var unverifiedGen = new GeneralDevicesEngine(new FakeEcTransport(), unverifiedDiscreteUefi);
+        var (okBlind, blindMsg) = unverifiedGen.SetMuxMode(MuxDisplayMode.HybridDynamic, preferredHybridCode: 0, allowDefaultIntelDynamicFallback: false);
+        Assert.False(okBlind);
+        Assert.Contains("拒绝写入", blindMsg);
+        Assert.Equal((byte)0x02, unverifiedDiscreteUefi.Data.OemDisplayMode);
+
+        // 3. Verified board starting in 0x02 with no observed code still allows 0x04 fallback
+        var (okVerifiedFallback, _) = unverifiedGen.SetMuxMode(MuxDisplayMode.HybridDynamic, preferredHybridCode: 0, allowDefaultIntelDynamicFallback: true);
+        Assert.True(okVerifiedFallback);
+        Assert.Equal((byte)0x04, unverifiedDiscreteUefi.Data.OemDisplayMode);
+    }
+
+    [Fact]
+    public void PerformanceEngine_ReadsFactoryEcPowerLimitsForTurboPreset()
+    {
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.OfficePl1Default] = 45;
+        ec.Memory[EcRegisterMap.OfficePl2Default] = 45;
+        ec.Memory[EcRegisterMap.OfficePl4Default] = 200;
+        ec.Memory[EcRegisterMap.GamingPl1Default] = 75;
+        ec.Memory[EcRegisterMap.GamingPl2Default] = 75;
+        ec.Memory[EcRegisterMap.GamingPl4Default] = 200;
+        ec.Memory[EcRegisterMap.TurboPl1Default] = 130;
+        ec.Memory[EcRegisterMap.TurboPl2Default] = 130;
+        ec.Memory[EcRegisterMap.TurboPl4Default] = 200;
+
+        var perf = new PerformanceEngine(ec, new FakeUefiTransport());
+        var turbo = perf.CreatePresetForHardware(OperatingMode.Turbo);
+        Assert.Equal(130, turbo.CpuPl1Watts);
+        Assert.Equal(130, turbo.CpuPl2Watts);
+        Assert.Equal(200, turbo.CpuPl4Watts);
+
+        var office = perf.CreatePresetForHardware(OperatingMode.Office);
+        Assert.Equal(45, office.CpuPl1Watts);
+        Assert.Equal(45, office.CpuPl2Watts);
+        Assert.Equal(200, office.CpuPl4Watts);
+
+        // Unpopulated EC (zeros) falls back cleanly to static preset
+        var fallbackPerf = new PerformanceEngine(new FakeEcTransport(), new FakeUefiTransport());
+        var fallbackTurbo = fallbackPerf.CreatePresetForHardware(OperatingMode.Turbo);
+        Assert.Equal(140, fallbackTurbo.CpuPl1Watts);
+        Assert.Equal(165, fallbackTurbo.CpuPl2Watts);
+        Assert.Equal(250, fallbackTurbo.CpuPl4Watts);
+    }
+
+    private sealed class RejectingApExistEcTransport : IEcTransport
+    {
+        public Dictionary<ushort, byte> Memory { get; } = new();
+        public bool RejectApExist { get; set; }
+        public bool IsAvailable => true;
+        public bool TryReadByte(ushort address, out byte value)
+        {
+            value = Memory.TryGetValue(address, out byte b) ? b : (byte)0;
+            return true;
+        }
+        public bool TryWriteByte(ushort address, byte value)
+        {
+            if (RejectApExist && address == EcRegisterMap.ApOemByte)
+                return true; // silently ignore bit 0 write
+            Memory[address] = value;
+            return true;
+        }
+    }
+
+    [Fact]
+    public void RamFan1p5_AssertsApExistClearsOnShutdownAndVerifiesReadback()
+    {
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.ApOemByte] = 0x80; // Exact JIAOLONG baseline: bit 0 = 0
+        var perf = new PerformanceEngine(ec, new FakeUefiTransport());
+        var curve = PerformanceEngine.CreateDefaultCurve(OperatingMode.Custom);
+
+        var (ok, warning) = perf.WriteRamFan1p5TableVerified(curve);
+        Assert.True(ok);
+        Assert.Equal("", warning);
+        Assert.Equal((byte)0x81, ec.Memory[EcRegisterMap.ApOemByte]); // bit 0 asserted while preserving bit 7
+
+        Assert.True(perf.ClearApExistOnShutdown());
+        Assert.Equal((byte)0x80, ec.Memory[EcRegisterMap.ApOemByte]); // cleanly returned to EC ROM
+
+        var rejectingEc = new RejectingApExistEcTransport { RejectApExist = true };
+        rejectingEc.Memory[EcRegisterMap.ApOemByte] = 0x80;
+        var rejectingPerf = new PerformanceEngine(rejectingEc, new FakeUefiTransport());
+        var (badOk, badWarn) = rejectingPerf.WriteRamFan1p5TableVerified(curve);
+        Assert.False(badOk);
+        Assert.Contains("ApExist", badWarn);
+    }
+
+    [Fact]
+    public void MuxSwitch_SupportsAmdEncodingAndSeparatesViewOnlyFromNeedsPrivilege()
+    {
+        // 1. AMD platform encoding: 0x00 = HybridDynamic, 0x01 = DiscreteOnly
+        var amdUefi = new FakeUefiTransport { Data = new UniwillNvramStruct { OemDisplayMode = 0x00 } };
+        var amdGen = new GeneralDevicesEngine(new FakeEcTransport(), amdUefi);
+        Assert.Equal(MuxDisplayMode.HybridDynamic, amdGen.ReadMuxMode(isAmdPlatform: true));
+
+        var toDiscrete = amdGen.SetMuxModeDetailed(MuxDisplayMode.DiscreteOnly, isAmdPlatform: true, isElevatedContext: true);
+        Assert.True(toDiscrete.Success);
+        Assert.Equal((byte)0x01, amdUefi.Data.OemDisplayMode);
+        Assert.Equal(MuxDisplayMode.DiscreteOnly, amdGen.ReadMuxMode(isAmdPlatform: true));
+
+        var backHybrid = amdGen.SetMuxModeDetailed(MuxDisplayMode.HybridDynamic, isAmdPlatform: true, isElevatedContext: true);
+        Assert.True(backHybrid.Success);
+        Assert.Equal((byte)0x00, amdUefi.Data.OemDisplayMode);
+
+        // 2. JIAOLONG SYSTEM service: UEFI NotFound (203) + OS topology DiscreteOnly => ViewOnly (NEVER fake HybridDynamic or NeedsPrivilege)
+        var missingUefi = new FakeUefiTransport
+        {
+            Available = false,
+            FailureWin32Error = 203,
+            FailureKind = UefiFailureKind.NotFound
+        };
+        var jiaolongGen = new GeneralDevicesEngine(new FakeEcTransport(), missingUefi);
+        var dgpuOnlyTopology = new DisplayGpuTopologyInfo(
+            MuxDisplayMode.DiscreteOnly,
+            "独立显卡直连输出",
+            "",
+            "NVIDIA GeForce RTX 5060 Laptop GPU",
+            new List<string>());
+
+        var readRes = jiaolongGen.ReadMuxState(isAmdPlatform: true, isElevatedContext: true, topologyOverride: dgpuOnlyTopology);
+        Assert.Equal(MuxDisplayMode.DiscreteOnly, readRes.Mode);
+        Assert.Equal(HardwareItemStatus.ViewOnly, readRes.Status);
+        Assert.Contains("BIOS", readRes.Reason);
+
+        var setRes = jiaolongGen.SetMuxModeDetailed(MuxDisplayMode.HybridDynamic, isAmdPlatform: true, isElevatedContext: true);
+        Assert.False(setRes.Success);
+        Assert.Equal(MuxFailureKind.FirmwareUnsupported, setRes.FailureKind);
+
+        // 3. Standard user with ERROR_PRIVILEGE_NOT_HELD (1314) => UnavailableRetryable + NeedsPrivilege
+        var privDeniedUefi = new FakeUefiTransport
+        {
+            Available = false,
+            FailureWin32Error = 1314,
+            FailureKind = UefiFailureKind.PrivilegeDenied
+        };
+        var stdGen = new GeneralDevicesEngine(new FakeEcTransport(), privDeniedUefi);
+        var stdRead = stdGen.ReadMuxState(isAmdPlatform: false, isElevatedContext: false, topologyOverride: dgpuOnlyTopology);
+        Assert.Equal(HardwareItemStatus.UnavailableRetryable, stdRead.Status);
+
+        var stdSet = stdGen.SetMuxModeDetailed(MuxDisplayMode.DiscreteOnly, isAmdPlatform: false, isElevatedContext: false);
+        Assert.False(stdSet.Success);
+        Assert.Equal(MuxFailureKind.NeedsPrivilege, stdSet.FailureKind);
+    }
+
+    [Fact]
+    public void BatteryEngine_PreservesBalancedAndHealthyThresholdsWhenEcLimitRegistersAreZero()
+    {
+        var ec = new FakeEcTransport();
+        var bat = new BatteryEngine(ec);
+
+        ec.Memory[EcRegisterMap.ApOemByte4] = 0x10; // Balanced80
+        ec.Memory[EcRegisterMap.BatteryChargeLimitUp] = 0x00;
+        ec.Memory[EcRegisterMap.BatteryChargeLimitDn] = 0x00;
+        Assert.True(bat.TryReadHardwareSettings(out var bal));
+        Assert.Equal(BatteryHealthMode.Balanced80, bal.HealthMode);
+        Assert.Equal(80, bal.ChargeUpLimitPercent);
+        Assert.Equal(70, bal.ChargeDownLimitPercent);
+
+        ec.Memory[EcRegisterMap.ApOemByte4] = 0x20; // Healthy60
+        Assert.True(bat.TryReadHardwareSettings(out var healthy));
+        Assert.Equal(BatteryHealthMode.Healthy60, healthy.HealthMode);
+        Assert.Equal(60, healthy.ChargeUpLimitPercent);
+        Assert.Equal(50, healthy.ChargeDownLimitPercent);
+    }
+
+    [Fact]
+    public void HardwareTruthInit_JiaolongEcBaselineInitializesRealStateAndDefaultsBootKeepCurrent()
+    {
+        var ec = new FakeEcTransport();
+        ec.Memory[EcRegisterMap.ProjectId] = 26;
+        ec.Memory[EcRegisterMap.ApBiosControl] = 64;
+        ec.Memory[EcRegisterMap.FanModeControl] = 0x00; // Balanced
+        ec.Memory[EcRegisterMap.ApOemByte] = 0x80;
+        ec.Memory[EcRegisterMap.ApOemByte4] = 0x08;     // Performance100, TP enabled
+        ec.Memory[EcRegisterMap.OfficePl1Default] = 45;
+        ec.Memory[EcRegisterMap.OfficePl2Default] = 45;
+        ec.Memory[EcRegisterMap.OfficePl4Default] = 45;
+        ec.Memory[EcRegisterMap.GamingPl1Default] = 75;
+        ec.Memory[EcRegisterMap.GamingPl2Default] = 85;
+        ec.Memory[EcRegisterMap.GamingPl4Default] = 85;
+        ec.Memory[EcRegisterMap.TurboPl1Default] = 145;
+        ec.Memory[EcRegisterMap.TurboPl2Default] = 145;
+        ec.Memory[EcRegisterMap.TurboPl4Default] = 174;
+        ec.Memory[EcRegisterMap.Pl1Setting] = 0;        // Active=0 -> fallback to active mode (Balanced) factory EC defaults!
+        ec.Memory[EcRegisterMap.Pl2Setting] = 0;
+        ec.Memory[EcRegisterMap.Pl4Setting] = 0;
+        ec.Memory[EcRegisterMap.CpuTccOffset] = 0x85;   // 5C offset
+        ec.Memory[EcRegisterMap.GpuCtgpDbCtrl] = 0x05;  // cTGP on, DB switch off
+        ec.Memory[EcRegisterMap.GpuCtgpDelta] = 0;
+        ec.Memory[EcRegisterMap.GpuDbMaxBoost] = 0;
+        ec.Memory[EcRegisterMap.KbPowerAndBright] = 0x20; // ON, level 1
+        ec.Memory[EcRegisterMap.RgbLevelR] = 3;
+        ec.Memory[EcRegisterMap.RgbLevelG] = 37;
+        ec.Memory[EcRegisterMap.RgbLevelB] = 25;
+
+        var uefi = new FakeUefiTransport { Available = false, FailureWin32Error = 203, FailureKind = UefiFailureKind.NotFound };
+        string tmpState = Path.Combine(Path.GetTempPath(), $"mc-jiaolong-init-{Guid.NewGuid():N}.json");
+        try
+        {
+            using var orch = new HardwareOrchestrator(ec, uefi, tmpState, enforceCompatibilityGate: false);
+            var st = orch.GetFullState();
+
+            Assert.False(st.Takeover.ApplyStartupModeOnBoot); // Default: keep live machine state
+            Assert.Equal(OperatingMode.Balanced, st.Performance.Mode);
+            Assert.Equal(75, st.Performance.CpuPl1Watts);
+            Assert.Equal(85, st.Performance.CpuPl2Watts);
+            Assert.Equal(85, st.Performance.CpuPl4Watts);
+            Assert.Equal(45, st.Performance.OfficeDefaultPl1Watts);
+            Assert.Equal(75, st.Performance.BalancedDefaultPl1Watts);
+            Assert.Equal(145, st.Performance.TurboDefaultPl1Watts);
+            Assert.Equal(145, st.Performance.CpuPl1MaxWatts); // Never truncated to 140W!
+            Assert.Equal(5, st.Performance.CpuTccOffsetC);
+            Assert.Equal(0, st.Performance.GpuDynamicBoostWatts);
+            Assert.Equal(BatteryHealthMode.Performance100, st.Battery.HealthMode);
+            Assert.True(st.Lighting.PowerOn);
+            Assert.Equal((byte)15, st.Lighting.Red);
+            Assert.Equal((byte)189, st.Lighting.Green);
+            Assert.Equal((byte)128, st.Lighting.Blue);
+        }
+        finally
+        {
+            if (File.Exists(tmpState)) File.Delete(tmpState);
+        }
+    }
+
+    [Fact]
+    public void DiagnosticCollector_ReadsPeExportNamesWithoutLoadingLibrary()
+    {
+        string nativeDll = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Mechrevo.Hardware.Native", "bin", "x64", "Release", "Mechrevo.Hardware.Native.dll"));
+        if (!File.Exists(nativeDll)) return;
+
+        var exports = HardwareDiagnosticCollector.ReadPeExportNames(nativeDll);
+        Assert.Contains("McUefiReadUniwillVarEx", exports);
+        Assert.Contains("McUefiReadVariableByGuid", exports);
     }
 }

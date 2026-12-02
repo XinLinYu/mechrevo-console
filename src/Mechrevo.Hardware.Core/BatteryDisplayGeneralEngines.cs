@@ -70,7 +70,7 @@ public sealed class BatteryEngine
 
     public bool TryReadHardwareSettings(out BatterySettings settings)
     {
-        settings = new BatterySettings();
+        settings = new BatterySettings { ReadStatus = HardwareItemStatus.UnavailableRetryable };
         if (!_ec.TryReadByte(EcRegisterMap.ApOemByte4, out byte b1958)) return false;
         int modeBits = b1958 & 0x30;
         var mode = modeBits switch
@@ -94,15 +94,27 @@ public sealed class BatteryEngine
         if (_ec.TryReadByte(EcRegisterMap.BatteryChargeLimitUp, out byte b1977))
         {
             int rawUp = b1977 & 0x7F;
-            up = rawUp == 0 ? 100 : Math.Clamp(rawUp, 50, 100);
-            if (up != 100 && up != 80 && up != 60) mode = BatteryHealthMode.Custom;
+            if (rawUp > 0)
+            {
+                up = Math.Clamp(rawUp, 50, 100);
+                if (up != 100 && up != 80 && up != 60) mode = BatteryHealthMode.Custom;
+            }
         }
         if (_ec.TryReadByte(EcRegisterMap.BatteryChargeLimitDn, out byte b2000))
         {
             int rawDn = b2000 & 0x7F;
-            dn = rawDn == 0 ? 95 : Math.Clamp(rawDn, 40, 95);
+            if (rawDn > 0)
+            {
+                dn = Math.Clamp(rawDn, 40, 95);
+            }
         }
-        settings = new BatterySettings { HealthMode = mode, ChargeUpLimitPercent = up, ChargeDownLimitPercent = Math.Min(dn, Math.Max(40, up - 5)) };
+        settings = new BatterySettings
+        {
+            ReadStatus = HardwareItemStatus.Available,
+            HealthMode = mode,
+            ChargeUpLimitPercent = up,
+            ChargeDownLimitPercent = Math.Min(dn, Math.Max(40, up - 5))
+        };
         return true;
     }
 
@@ -272,6 +284,7 @@ public sealed class DisplayColorEngine
 
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("gdi32.dll")] private static extern bool GetDeviceGammaRamp(IntPtr hDC, ref RAMP lpRamp);
     [DllImport("gdi32.dll")] private static extern bool SetDeviceGammaRamp(IntPtr hDC, ref RAMP lpRamp);
     [DllImport("Magnification.dll")] private static extern bool MagInitialize();
     [DllImport("Magnification.dll")] private static extern bool MagSetFullscreenColorEffect(ref MAGCOLOREFFECT pEffect);
@@ -281,6 +294,9 @@ public sealed class DisplayColorEngine
     [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool InstallColorProfile(IntPtr hdc, string path);
     [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool WcsSetUsePerUserProfiles(string deviceName, uint deviceClass, uint usePerUser);
     [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool WcsSetDefaultColorProfile(uint scope, string deviceName, uint type, uint subType, uint profileId, string profileName);
+    [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool WcsGetDefaultColorProfileSize(uint scope, string deviceName, uint type, uint subType, uint profileId, out uint cbProfileName);
+    [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool WcsGetDefaultColorProfile(uint scope, string deviceName, uint type, uint subType, uint profileId, uint cbProfileName, StringBuilder pProfileName);
+    [DllImport("Mscms.dll")] private static extern bool WcsGetCalibrationManagementState(out bool pbIsEnabled);
     [DllImport("Mscms.dll")] private static extern bool WcsSetCalibrationManagementState(in bool pbIsEnabled);
 
     private bool _magInitialized;
@@ -495,6 +511,92 @@ public sealed class DisplayColorEngine
         catch { return false; }
     }
 
+    public (string ActiveIccProfile, bool FactoryCalibrationActive, bool? IsLinearNeutralGamma) QueryLiveColorState(
+        IReadOnlyList<string> discoveredIccProfiles)
+    {
+        string activeProfile = "";
+        bool calEnabled = false;
+        bool? isLinearNeutral = null;
+
+        try
+        {
+            WcsGetCalibrationManagementState(out calEnabled);
+            string? monitorKey = GetPrimaryMonitorDeviceKey();
+            if (!string.IsNullOrEmpty(monitorKey))
+            {
+                activeProfile = TryQueryWcsDefaultProfile(1u, monitorKey)
+                    ?? TryQueryWcsDefaultProfile(0u, monitorKey)
+                    ?? "";
+            }
+        }
+        catch { }
+
+        try
+        {
+            var ramp = new RAMP { Red = new ushort[256], Green = new ushort[256], Blue = new ushort[256] };
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            if (hdc != IntPtr.Zero)
+            {
+                try
+                {
+                    if (GetDeviceGammaRamp(hdc, ref ramp))
+                    {
+                        bool linear = true;
+                        for (int i = 0; i < 256; i++)
+                        {
+                            int expected = i * 257;
+                            if (Math.Abs(ramp.Red[i] - expected) > 512 ||
+                                Math.Abs(ramp.Green[i] - expected) > 512 ||
+                                Math.Abs(ramp.Blue[i] - expected) > 512)
+                            {
+                                linear = false;
+                                break;
+                            }
+                        }
+                        isLinearNeutral = linear;
+                    }
+                }
+                finally { ReleaseDC(IntPtr.Zero, hdc); }
+            }
+        }
+        catch { }
+
+        bool isFactoryProfile =
+            !string.IsNullOrWhiteSpace(activeProfile) &&
+            !activeProfile.StartsWith("sRGB", StringComparison.OrdinalIgnoreCase) &&
+            (discoveredIccProfiles.Count == 0 ||
+             discoveredIccProfiles.Any(p => string.Equals(p, activeProfile, StringComparison.OrdinalIgnoreCase)));
+
+        return (activeProfile, isFactoryProfile && calEnabled, isLinearNeutral);
+    }
+
+    private static string? GetPrimaryMonitorDeviceKey()
+    {
+        var dev = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+        string? adapter = null;
+        for (uint i = 0; EnumDisplayDevices(null, i, ref dev, 1) != 0; i++)
+        {
+            if ((dev.StateFlags & 0x05) == 0x05) { adapter = dev.DeviceName; break; }
+        }
+        if (adapter is null) return null;
+        for (uint i = 0; EnumDisplayDevices(adapter, i, ref dev, 1) != 0; i++)
+        {
+            if ((dev.StateFlags & 0x03) == 0x03) return dev.DeviceKey;
+        }
+        return null;
+    }
+
+    private static string? TryQueryWcsDefaultProfile(uint scope, string monitorKey)
+    {
+        if (!WcsGetDefaultColorProfileSize(scope, monitorKey, 0u, 5u, 0u, out uint cb) || cb < 2 || cb > 2048)
+            return null;
+        var sb = new StringBuilder((int)(cb / 2) + 2);
+        if (!WcsGetDefaultColorProfile(scope, monitorKey, 0u, 5u, 0u, cb, sb))
+            return null;
+        string name = sb.ToString().Trim();
+        return string.IsNullOrEmpty(name) ? null : Path.GetFileName(name);
+    }
+
     public static PrimaryDisplayModeInfo QueryPrimaryDisplayMode()
     {
         try
@@ -602,12 +704,43 @@ public sealed class DisplayColorEngine
     }
 }
 
+public sealed record DisplayGpuTopologyInfo(
+    MuxDisplayMode InferredMuxMode,
+    string Summary,
+    string IGpuName,
+    string DGpuName,
+    List<string> DiagnosticLines);
+
+public sealed record MuxStateReadResult(
+    MuxDisplayMode Mode,
+    HardwareItemStatus Status,
+    string Reason,
+    byte? RawCode,
+    UefiReadResult UefiResult);
+
+public sealed record MuxOperationResult(
+    bool Success,
+    MuxFailureKind FailureKind,
+    string Message);
+
 public sealed class GeneralDevicesEngine
 {
     private readonly IEcTransport _ec;
     private readonly IUefiTransport _uefi;
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAY_DEVICE_INFO
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICE_INFO lpDisplayDevice, uint dwFlags);
 
     public GeneralDevicesEngine(IEcTransport ec, IUefiTransport uefi)
     {
@@ -650,6 +783,14 @@ public sealed class GeneralDevicesEngine
 
     public void SetTouchpadEnabled(bool enabled) => SetTouchpadEcFlag(enabled);
 
+    public bool TryReadTouchpadEcEnabled(out bool enabled)
+    {
+        enabled = true;
+        if (!_ec.TryReadByte(EcRegisterMap.ApOemByte4, out byte b1958)) return false;
+        enabled = (b1958 & 0x40) == 0;
+        return true;
+    }
+
     public bool SetFnKeyLock(bool locked)
     {
         bool ok = false;
@@ -666,19 +807,34 @@ public sealed class GeneralDevicesEngine
         return ok;
     }
 
-    public bool SetAcRecovery(bool enabled)
+    public bool SetAcRecovery(bool enabled) => SetAcRecoveryDetailed(enabled, isElevatedContext: true).Success;
+
+    public (bool Success, bool NeedsPrivilege, string Message) SetAcRecoveryDetailed(bool enabled, bool isElevatedContext)
     {
         if (_uefi.TryReadStruct(out var nvram, out int sz) && nvram.ACRecoverySupport == 1)
         {
             nvram.ACRecoveryStatus = (byte)(enabled ? 1 : 0);
-            return _uefi.TryWriteStruct(nvram, sz);
+            if (_uefi.TryWriteStruct(nvram, sz))
+            {
+                return (true, false, "");
+            }
+            return (false, !isElevatedContext, isElevatedContext
+                ? "接通电源自动开机写入被固件拒绝。"
+                : "接通电源自动开机需要管理员权限或后台独立硬件服务。");
         }
         if (_ec.TryReadByte(EcRegisterMap.AcRecoveryEc, out byte b1830))
         {
             b1830 = enabled ? (byte)(b1830 | 0x08) : (byte)(b1830 & 0xF7);
-            return _ec.TryWriteByte(EcRegisterMap.AcRecoveryEc, b1830);
+            if (_ec.TryWriteByte(EcRegisterMap.AcRecoveryEc, b1830))
+            {
+                return (true, false, "");
+            }
         }
-        return false;
+        if (!isElevatedContext)
+        {
+            return (false, true, "接通电源自动开机需要管理员权限或后台独立硬件服务。");
+        }
+        return (false, false, "当前机型固件未开放接通电源自动开机通道。");
     }
 
     public bool TryReadEcFlags(out bool winKeyLocked, out bool usbSleepCharge, out bool fnKeyLocked, out bool acRecovery)
@@ -692,53 +848,323 @@ public sealed class GeneralDevicesEngine
         if (_ec.TryReadByte(EcRegisterMap.TriggerByte, out byte tr)) usbSleepCharge = (tr & 0x10) != 0;
         if (_ec.TryReadByte(EcRegisterMap.BiosOemByte, out byte b1870)) fnKeyLocked = (b1870 & 0x10) != 0;
         if (_uefi.TryReadStruct(out var nvram, out _) && nvram.ACRecoverySupport == 1)
+        {
             acRecovery = nvram.ACRecoveryStatus == 1;
-        else if (_ec.TryReadByte(EcRegisterMap.AcRecoveryEc, out byte b1830))
-            acRecovery = (b1830 & 0x08) != 0;
+            return true;
+        }
+        if (_ec.TryReadByte(EcRegisterMap.AcRecoveryEc, out byte b1830)) acRecovery = (b1830 & 0x08) != 0;
         return true;
     }
 
-    public MuxDisplayMode ReadMuxMode()
+    public const byte MuxCodeAmdHybrid = 0x00;
+    public const byte MuxCodeAmdDiscrete = 0x01;
+    public const byte MuxCodeMsHybrid = 0x01;
+    public const byte MuxCodeDiscreteOnly = 0x02;
+    public const byte MuxCodeIntelDynamic = 0x04;
+
+    public static bool IsKnownHybridMuxCode(byte rawMode) =>
+        rawMode is MuxCodeMsHybrid or MuxCodeIntelDynamic;
+
+    public static bool IsVirtualDisplayAdapter(string name) =>
+        name.Contains("Microsoft Basic Display", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Indirect Display", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Parsec", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Oray", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("ToDesk", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Sunlogin", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Citrix", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("VMware", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("RDPDD", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsDiscreteGpuName(string name) =>
+        name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("GTX", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Quadro", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Radeon Pro", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Arc A", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Arc B", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsIntegratedGpuName(string name)
     {
-        if (_uefi.TryReadStruct(out var nvram, out _))
+        if (IsDiscreteGpuName(name) || IsVirtualDisplayAdapter(name)) return false;
+        return name.Contains("Intel", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Radeon", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("AMD", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static DisplayGpuTopologyInfo ProbeOsDisplayGpuTopology()
+    {
+        var lines = new List<string>();
+        var activeDiscrete = new List<string>();
+        var activeIntegrated = new List<string>();
+
+        try
         {
-            return nvram.OemDisplayMode switch
+            using var gpu = new ManagementObjectSearcher("SELECT Name, ConfigManagerErrorCode, Status FROM Win32_VideoController");
+            foreach (ManagementObject o in gpu.Get())
             {
-                2 => MuxDisplayMode.DiscreteOnly,
-                4 => MuxDisplayMode.HybridDynamic,
+                string name = o["Name"]?.ToString()?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(name) || IsVirtualDisplayAdapter(name)) continue;
+                int errCode = o["ConfigManagerErrorCode"] is null ? 0 : Convert.ToInt32(o["ConfigManagerErrorCode"]);
+                string status = o["Status"]?.ToString()?.Trim() ?? "";
+                bool healthy = errCode == 0;
+                string role = IsDiscreteGpuName(name) ? "dGPU" : (IsIntegratedGpuName(name) ? "iGPU" : "GPU");
+                lines.Add($"Adapter={name} | Role={role} | Status={(string.IsNullOrEmpty(status) ? "OK" : status)} | ErrCode={errCode}");
+                if (!healthy) continue;
+                if (role == "dGPU") activeDiscrete.Add(name);
+                if (role == "iGPU") activeIntegrated.Add(name);
+            }
+        }
+        catch { }
+
+        string primaryAdapterString = "";
+        try
+        {
+            var dev = new DISPLAY_DEVICE_INFO { cb = Marshal.SizeOf<DISPLAY_DEVICE_INFO>() };
+            for (uint i = 0; EnumDisplayDevicesW(null, i, ref dev, 0); i++)
+            {
+                bool attached = (dev.StateFlags & 0x01) != 0;
+                bool isPrimary = (dev.StateFlags & 0x04) != 0;
+                if (!attached) continue;
+                string adapterStr = dev.DeviceString?.Trim() ?? "";
+                if (isPrimary && string.IsNullOrEmpty(primaryAdapterString))
+                {
+                    primaryAdapterString = adapterStr;
+                }
+                lines.Add($"Display={dev.DeviceName} | Primary={isPrimary} | DrivenBy={adapterStr}");
+            }
+        }
+        catch { }
+
+        string dGpu = activeDiscrete.FirstOrDefault() ?? "";
+        string iGpu = activeIntegrated.FirstOrDefault() ?? "";
+
+        if (!string.IsNullOrEmpty(dGpu) && string.IsNullOrEmpty(iGpu))
+        {
+            return new DisplayGpuTopologyInfo(MuxDisplayMode.DiscreteOnly, "独立显卡直连输出", "", dGpu, lines);
+        }
+
+        if (!string.IsNullOrEmpty(dGpu) && !string.IsNullOrEmpty(iGpu))
+        {
+            bool primaryOnDiscrete = !string.IsNullOrEmpty(primaryAdapterString) && IsDiscreteGpuName(primaryAdapterString);
+            return primaryOnDiscrete
+                ? new DisplayGpuTopologyInfo(MuxDisplayMode.DiscreteOnly, "独立显卡直连主屏", iGpu, dGpu, lines)
+                : new DisplayGpuTopologyInfo(MuxDisplayMode.HybridDynamic, "核显与独显混合输出", iGpu, dGpu, lines);
+        }
+
+        return new DisplayGpuTopologyInfo(MuxDisplayMode.Unknown, string.IsNullOrEmpty(iGpu) ? "" : "仅集成显卡", iGpu, dGpu, lines);
+    }
+
+    public static MuxDisplayMode DecodeMuxCode(byte rawMode, bool isAmdPlatform)
+    {
+        if (rawMode == 0xFF) return MuxDisplayMode.Unknown;
+        if (isAmdPlatform)
+        {
+            return rawMode switch
+            {
+                MuxCodeAmdHybrid => MuxDisplayMode.HybridDynamic,
+                MuxCodeAmdDiscrete => MuxDisplayMode.DiscreteOnly,
                 _ => MuxDisplayMode.Unknown
             };
         }
-        return MuxDisplayMode.HybridDynamic;
+        return rawMode switch
+        {
+            MuxCodeDiscreteOnly => MuxDisplayMode.DiscreteOnly,
+            MuxCodeMsHybrid or MuxCodeIntelDynamic => MuxDisplayMode.HybridDynamic,
+            _ => MuxDisplayMode.Unknown
+        };
     }
 
-    public (bool Success, string Message) SetMuxMode(MuxDisplayMode target)
+    public bool TryReadRawMuxMode(out byte rawMode)
+    {
+        rawMode = 0xFF;
+        if (!_uefi.TryReadStruct(out var nvram, out _)) return false;
+        rawMode = nvram.OemDisplayMode;
+        return rawMode != 0xFF;
+    }
+
+    public MuxDisplayMode ReadMuxMode(bool isAmdPlatform = false)
+    {
+        if (!_uefi.TryReadStruct(out var nvram, out _))
+            return MuxDisplayMode.Unknown;
+        return DecodeMuxCode(nvram.OemDisplayMode, isAmdPlatform);
+    }
+
+    public MuxStateReadResult ReadMuxState(
+        bool isAmdPlatform,
+        bool isElevatedContext,
+        DisplayGpuTopologyInfo? topologyOverride = null)
+    {
+        if (_uefi.TryReadStruct(out var nvram, out int rawSize))
+        {
+            var decoded = DecodeMuxCode(nvram.OemDisplayMode, isAmdPlatform);
+            if (nvram.OemDisplayMode != 0xFF && decoded != MuxDisplayMode.Unknown)
+            {
+                return new MuxStateReadResult(
+                    decoded,
+                    HardwareItemStatus.Available,
+                    "",
+                    nvram.OemDisplayMode,
+                    new UefiReadResult(true, rawSize, 0, UefiFailureKind.None, rawSize));
+            }
+        }
+
+        var uefiRes = _uefi.TryReadRawBytesDetailed(out _);
+        var topology = topologyOverride ?? ProbeOsDisplayGpuTopology();
+
+        bool isPrivilegeBlocked =
+            uefiRes.FailureKind == UefiFailureKind.PrivilegeDenied ||
+            (!isElevatedContext &&
+             uefiRes.FailureKind != UefiFailureKind.NotFound &&
+             uefiRes.FailureKind != UefiFailureKind.UnsupportedFirmware);
+
+        if (isPrivilegeBlocked)
+        {
+            string privReason = topology.InferredMuxMode != MuxDisplayMode.Unknown
+                ? "已识别本机显卡输出，但读取固件切换通道需要管理员或独立硬件服务权限。"
+                : "需要管理员或独立硬件服务权限以读取当前显卡输出模式。";
+            return new MuxStateReadResult(
+                topology.InferredMuxMode,
+                HardwareItemStatus.UnavailableRetryable,
+                privReason,
+                null,
+                uefiRes);
+        }
+
+        if (topology.InferredMuxMode != MuxDisplayMode.Unknown)
+        {
+            return new MuxStateReadResult(
+                topology.InferredMuxMode,
+                HardwareItemStatus.ViewOnly,
+                "暂不支持软件切换（可前往 BIOS 调整）",
+                null,
+                uefiRes);
+        }
+
+        return new MuxStateReadResult(
+            MuxDisplayMode.Unknown,
+            HardwareItemStatus.Unsupported,
+            "当前机型暂不支持显卡直连识别与切换。",
+            null,
+            uefiRes);
+    }
+
+    public (bool Success, string Message) SetMuxMode(
+        MuxDisplayMode target,
+        byte preferredHybridCode = 0,
+        bool allowDefaultIntelDynamicFallback = false,
+        bool isAmdPlatform = false,
+        bool isElevatedContext = true)
+    {
+        var res = SetMuxModeDetailed(target, isAmdPlatform, isElevatedContext, preferredHybridCode, allowDefaultIntelDynamicFallback);
+        return (res.Success, res.Message);
+    }
+
+    public MuxOperationResult SetMuxModeDetailed(
+        MuxDisplayMode target,
+        bool isAmdPlatform,
+        bool isElevatedContext,
+        byte preferredHybridCode = 0,
+        bool allowDefaultIntelDynamicFallback = false)
     {
         if (target != MuxDisplayMode.HybridDynamic && target != MuxDisplayMode.DiscreteOnly)
-            return (false, "无效的显卡输出形态参数。");
-        if (!_uefi.TryReadStruct(out var nvram, out int rawSize))
-            return (false, "读取 UEFI UniWillVariable 失败（需要 LocalSystem/管理员权限运行硬件服务）。");
-        if (nvram.OemDisplayMode == 0xFF)
-            return (false, "当前 BIOS 未开放独显直连硬件通道。");
+            return new MuxOperationResult(false, MuxFailureKind.WriteRejected, "无效的显卡输出形态参数。");
 
-        nvram.OemDisplayMode = (byte)target;
+        if (!_uefi.TryReadStruct(out var nvram, out int rawSize))
+        {
+            var uefiRes = _uefi.TryReadRawBytesDetailed(out _);
+            bool isPriv =
+                uefiRes.FailureKind == UefiFailureKind.PrivilegeDenied ||
+                (!isElevatedContext &&
+                 uefiRes.FailureKind != UefiFailureKind.NotFound &&
+                 uefiRes.FailureKind != UefiFailureKind.UnsupportedFirmware);
+
+            if (isPriv)
+            {
+                return new MuxOperationResult(
+                    false,
+                    MuxFailureKind.NeedsPrivilege,
+                    "切换独显直连需要管理员权限或后台独立硬件服务。");
+            }
+
+            string errHint = uefiRes.Win32Error != 0 ? $"（错误码 {uefiRes.Win32Error}）" : "";
+            return new MuxOperationResult(
+                false,
+                MuxFailureKind.FirmwareUnsupported,
+                $"当前机型固件暂未开放软件切换独显直连通道{errHint}，可前往 BIOS 调整。");
+        }
+
+        if (nvram.OemDisplayMode == 0xFF)
+            return new MuxOperationResult(false, MuxFailureKind.FirmwareUnsupported, "当前 BIOS 未开放独显直连硬件通道，可前往 BIOS 调整。");
+
+        byte targetCode = isAmdPlatform
+            ? (target == MuxDisplayMode.DiscreteOnly ? MuxCodeAmdDiscrete : MuxCodeAmdHybrid)
+            : MuxCodeDiscreteOnly;
+
+        if (!isAmdPlatform && target == MuxDisplayMode.HybridDynamic)
+        {
+            targetCode = IsKnownHybridMuxCode(nvram.OemDisplayMode)
+                ? nvram.OemDisplayMode
+                : IsKnownHybridMuxCode(preferredHybridCode)
+                    ? preferredHybridCode
+                    : allowDefaultIntelDynamicFallback ? MuxCodeIntelDynamic : (byte)0;
+
+            if (targetCode == 0)
+            {
+                return new MuxOperationResult(
+                    false,
+                    MuxFailureKind.ObservedHybridRequired,
+                    "当前主板处于独显直连（0x02），且尚未观测到本机 BIOS 的混合输出编码（0x01/0x04）。为防止写入不匹配的固件值导致异常，已拒绝写入；请先在 BIOS 中切回混合输出一次后再由控制台切换。");
+            }
+        }
+
+        nvram.OemDisplayMode = targetCode;
         bool ok = _uefi.TryWriteStruct(nvram, rawSize);
-        return ok
-            ? (true, $"UEFI NVRAM (UniWillVariable, {rawSize}B) 写入校验通过，重启后切换至 {(target == MuxDisplayMode.DiscreteOnly ? "独显直连" : "混合输出")}。")
-            : (false, "UEFI NVRAM 写入被固件或权限策略拒绝。");
+        if (ok)
+        {
+            return new MuxOperationResult(
+                true,
+                MuxFailureKind.None,
+                $"UEFI NVRAM (UniWillVariable, {rawSize}B, OemDisplayMode=0x{targetCode:X2}) 写入校验通过，重启后切换至 {(target == MuxDisplayMode.DiscreteOnly ? "独显直连" : "混合输出")}。");
+        }
+
+        return isElevatedContext
+            ? new MuxOperationResult(false, MuxFailureKind.WriteRejected, "UEFI NVRAM 写入被固件安全策略拒绝，可前往 BIOS 调整。")
+            : new MuxOperationResult(false, MuxFailureKind.NeedsPrivilege, "写入独显直连配置需要管理员权限或后台独立硬件服务。");
     }
 
-    public int GetScreenBrightness()
+    public bool TryGetScreenBrightness(out int percent, out HardwareItemStatus status)
     {
+        percent = 80;
         try
         {
             using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
             foreach (ManagementObject obj in searcher.Get())
-                return Convert.ToInt32(obj["CurrentBrightness"]);
+            {
+                percent = Math.Clamp(Convert.ToInt32(obj["CurrentBrightness"]), 0, 100);
+                status = HardwareItemStatus.Available;
+                return true;
+            }
+            status = HardwareItemStatus.Unsupported;
+            return false;
         }
-        catch { }
-        return 80;
+        catch (ManagementException ex) when (ex.ErrorCode is ManagementStatus.NotSupported or ManagementStatus.InvalidClass)
+        {
+            status = HardwareItemStatus.Unsupported;
+            return false;
+        }
+        catch
+        {
+            status = HardwareItemStatus.UnavailableRetryable;
+            return false;
+        }
     }
+
+    public int GetScreenBrightness() => TryGetScreenBrightness(out int percent, out _) ? percent : 80;
 
     public bool SetScreenBrightness(int percent)
     {
@@ -790,7 +1216,7 @@ public sealed class GeneralDevicesEngine
         return (wifi, bt);
     }
 
-    public List<(string InstanceId, bool IsEnabled)> EnumerateCameraDevices()
+    public (List<(string InstanceId, bool IsEnabled)> Devices, bool QuerySucceeded) EnumerateCameraDevicesDetailed()
     {
         var list = new List<(string, bool)>();
         try
@@ -810,25 +1236,39 @@ public sealed class GeneralDevicesEngine
                 int errCode = obj["ConfigManagerErrorCode"] is null ? 0 : Convert.ToInt32(obj["ConfigManagerErrorCode"]);
                 list.Add((id, errCode == 0));
             }
+            return (list, true);
         }
-        catch { }
-        return list;
+        catch
+        {
+            return (list, false);
+        }
     }
 
-    public bool? ReadWebcamEnabled()
+    public List<(string InstanceId, bool IsEnabled)> EnumerateCameraDevices() => EnumerateCameraDevicesDetailed().Devices;
+
+    public (bool? Enabled, HardwareItemStatus Status) ReadWebcamState()
     {
-        var cams = EnumerateCameraDevices();
-        if (cams.Count == 0) return null;
-        return cams.Any(c => c.IsEnabled);
+        var (cams, queryOk) = EnumerateCameraDevicesDetailed();
+        if (!queryOk) return (null, HardwareItemStatus.UnavailableRetryable);
+        if (cams.Count == 0) return (null, HardwareItemStatus.Unsupported);
+        return (cams.Any(c => c.IsEnabled), HardwareItemStatus.Available);
     }
+
+    public bool? ReadWebcamEnabled() => ReadWebcamState().Enabled;
 
     public (bool Success, string Message) SetWebcamEnabled(bool enable)
     {
-        var cams = EnumerateCameraDevices();
-        if (cams.Count == 0) return (false, "未检测到内置摄像头设备。");
+        var res = SetWebcamEnabledDetailed(enable, isElevatedContext: true);
+        return (res.Success, res.Message);
+    }
+
+    public (bool Success, bool NeedsPrivilege, string Message) SetWebcamEnabledDetailed(bool enable, bool isElevatedContext)
+    {
+        var (cams, queryOk) = EnumerateCameraDevicesDetailed();
+        if (!queryOk) return (false, false, "无法枚举摄像头设备，请稍后重试。");
+        if (cams.Count == 0) return (false, false, "当前机型未检测到内置摄像头设备。");
 
         bool anyOk = false;
-        string lastOut = "";
         foreach (var (id, _) in cams)
         {
             try
@@ -842,14 +1282,15 @@ public sealed class GeneralDevicesEngine
                     RedirectStandardError = true
                 });
                 if (proc is null) continue;
-                lastOut = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd();
+                _ = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd();
                 proc.WaitForExit(4000);
                 if (proc.ExitCode == 0) anyOk = true;
             }
-            catch (Exception ex) { lastOut = ex.Message; }
+            catch { }
         }
-        if (anyOk) return (true, enable ? "摄像头已开启" : "摄像头已停用");
-        return (false, "摄像头启停需要管理员权限（请先启用独立后台硬件服务）。");
+        if (anyOk) return (true, false, enable ? "摄像头已开启" : "摄像头已停用");
+        if (!isElevatedContext) return (false, true, "摄像头启停需要管理员权限或后台独立硬件服务。");
+        return (false, false, "系统拒绝修改摄像头设备状态。");
     }
 
     public void TurnOffDisplayNow()

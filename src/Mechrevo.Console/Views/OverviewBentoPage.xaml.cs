@@ -61,6 +61,9 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         CpuModelTitle.Text = shortCpu;
         GpuModelTitle.Text = shortGpu;
         HeroModeLbl.Text = MainViewModel.GetModeFullTitle(st.Performance.Mode);
+        ModeS_Office.Text = $"{st.Performance.OfficeDefaultPl1Watts}W";
+        ModeS_Balanced.Text = $"{st.Performance.BalancedDefaultPl1Watts}W";
+        ModeS_Turbo.Text = $"{st.Performance.TurboDefaultPl1Watts}W";
 
         // Flush 4-Mode Strip + Sliding Rail (Case 1)
         FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, ModeS_Office, st.Performance.Mode == OperatingMode.Office, light);
@@ -105,13 +108,16 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
             sw.BorderBrush = string.Equals(sw.Tag?.ToString(), hexNow, StringComparison.OrdinalIgnoreCase) ? ringFocus : ringOff;
 
         // Battery Care 3-Tier Strip
-        OvBatNote.Text = st.Battery.HealthMode == BatteryHealthMode.Custom
-            ? $"上限 {st.Battery.ChargeUpLimitPercent}%"
-            : $"上限 {(st.Battery.HealthMode == BatteryHealthMode.Performance100 ? 100 : st.Battery.HealthMode == BatteryHealthMode.Healthy60 ? 60 : 80)}%";
+        bool batUnknown = st.Battery.ReadStatus == HardwareItemStatus.UnavailableRetryable;
+        OvBatNote.Text = batUnknown
+            ? "暂未获取"
+            : st.Battery.HealthMode == BatteryHealthMode.Custom
+                ? $"上限 {st.Battery.ChargeUpLimitPercent}%"
+                : $"上限 {(st.Battery.HealthMode == BatteryHealthMode.Performance100 ? 100 : st.Battery.HealthMode == BatteryHealthMode.Healthy60 ? 60 : 80)}%";
 
-        FlushStripHelper.StyleFlushSegment(BatBtn100, BatT100, null, st.Battery.HealthMode == BatteryHealthMode.Performance100, light);
-        FlushStripHelper.StyleFlushSegment(BatBtn80, BatT80, null, st.Battery.HealthMode == BatteryHealthMode.Balanced80, light);
-        FlushStripHelper.StyleFlushSegment(BatBtn60, BatT60, null, st.Battery.HealthMode == BatteryHealthMode.Healthy60, light);
+        FlushStripHelper.StyleFlushSegment(BatBtn100, BatT100, null, !batUnknown && st.Battery.HealthMode == BatteryHealthMode.Performance100, light);
+        FlushStripHelper.StyleFlushSegment(BatBtn80, BatT80, null, !batUnknown && st.Battery.HealthMode == BatteryHealthMode.Balanced80, light);
+        FlushStripHelper.StyleFlushSegment(BatBtn60, BatT60, null, !batUnknown && st.Battery.HealthMode == BatteryHealthMode.Healthy60, light);
         UpdateBatStripRail(animate: _hasInitialLayout);
 
         // Display & Graphics
@@ -128,7 +134,13 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         };
         OvColorLbl.Text = $"{presetCn} · {st.Display.ColorTempKelvin}K";
         OvCalibBadge.Text = st.Display.FactoryCalibrationActive ? "已出厂校色" : "实时色彩";
-        OvMuxLbl.Text = st.General.CurrentMuxMode == MuxDisplayMode.DiscreteOnly ? "独显直连" : "混合输出";
+        bool muxViewOnly = st.General.MuxStatus == HardwareItemStatus.ViewOnly;
+        OvMuxLbl.Text = st.General.CurrentMuxMode switch
+        {
+            MuxDisplayMode.DiscreteOnly => muxViewOnly ? "独显直连 · 仅可查看" : "独显直连",
+            MuxDisplayMode.HybridDynamic => muxViewOnly ? "混合输出 · 仅可查看" : "混合输出",
+            _ => st.General.MuxStatus == HardwareItemStatus.Unsupported ? "当前机型不支持" : "暂未获取"
+        };
 
         // 3x2 Seamless Quick Controls
         StyleQuickTile(QtBtn_WinKey, QtIco_WinKey, QtVal_WinKey, st.General.WinKeyLocked, "已锁定", "未锁定");
@@ -210,13 +222,15 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
 
     private void UpdateBatStripRail(bool animate)
     {
-        int idx = _vm.State.Battery.HealthMode switch
-        {
-            BatteryHealthMode.Performance100 => 0,
-            BatteryHealthMode.Balanced80 => 1,
-            BatteryHealthMode.Healthy60 => 2,
-            _ => -1
-        };
+        int idx = _vm.State.Battery.ReadStatus == HardwareItemStatus.UnavailableRetryable
+            ? -1
+            : _vm.State.Battery.HealthMode switch
+            {
+                BatteryHealthMode.Performance100 => 0,
+                BatteryHealthMode.Balanced80 => 1,
+                BatteryHealthMode.Healthy60 => 2,
+                _ => -1
+            };
         FlushStripHelper.UpdateSlidingIndicator(OvBatStrip, OvBatRail, idx, 3, animate);
     }
 

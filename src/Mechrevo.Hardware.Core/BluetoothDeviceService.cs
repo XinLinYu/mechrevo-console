@@ -432,7 +432,10 @@ public static partial class BluetoothDeviceClassifier
 
             string manufacturer = list.Select(x => CleanOptionalValue(x.Manufacturer)).FirstOrDefault(s => !string.IsNullOrEmpty(s)) ?? "";
             string model = list.Select(x => CleanOptionalValue(x.ModelName)).FirstOrDefault(s => !string.IsNullOrEmpty(s)) ?? "";
-            bool connected = list.Any(x => x.IsConnected);
+            var authoritativeNodes = list.Where(IsAuthoritativeLinkNode).ToList();
+            bool connected = authoritativeNodes.Count > 0
+                ? authoritativeNodes.Any(x => x.IsConnected)
+                : list.Any(x => x.IsConnected);
             bool paired = list.Any(x => x.IsPaired) || connected;
             uint? cod = list.Select(x => x.ClassOfDevice).FirstOrDefault(c => c.HasValue && c.Value != 0);
             ushort? appearance = list.Select(x => x.BleAppearance).FirstOrDefault(a => a.HasValue && a.Value != 0);
@@ -518,6 +521,12 @@ public static partial class BluetoothDeviceClassifier
             .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    private static bool IsAuthoritativeLinkNode(RawBluetoothNode node) =>
+        !node.IsAuxiliaryChild ||
+        string.Equals(node.SourceChannel, "WinRT-BLE-AEP", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(node.SourceChannel, "WinRT-Classic-AEP", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(node.SourceChannel, "Win32-BluetoothAPIs", StringComparison.OrdinalIgnoreCase);
 
     private static string PickCleanDeviceName(List<RawBluetoothNode> list)
     {
@@ -1409,17 +1418,12 @@ public sealed class BluetoothDeviceService
                     bool isAuxiliary = !isPrimaryDevNode;
 
                     bool? propConnected = CfgMgr32Native.ReadBoolProperty(devInst, CfgMgr32Native.DevPKeyIsConnected);
-                    bool? propPresent = CfgMgr32Native.ReadBoolProperty(devInst, CfgMgr32Native.DevPKeyIsPresent);
-                    bool startedHealthy = CfgMgr32Native.IsDevNodeStartedAndHealthy(devInst);
 
-                    // Connection truth across Bluetooth PnP & HID layers (ADR-0010):
-                    // - Any Bluetooth PnP node with DEVPKEY_Device_IsConnected == true is connected.
-                    // - For Bluetooth HID mouse/keyboard/gamepad interfaces (HID\{00001812}/{00001124} or BTHLEDevice\{00001812}),
-                    //   Windows keeps the DevNode present & DN_STARTED while linked (including shallow BLE sleep) and removes/stops it on disconnect.
-                    bool isBleHidGattService = enumerator.Equals("BTHLEDevice", StringComparison.OrdinalIgnoreCase) &&
-                        instId.Contains(BleHidServiceGuid, StringComparison.OrdinalIgnoreCase);
-                    bool isConnected = propConnected == true ||
-                        ((isHidEnum || isBleHidGattService) && propPresent == true && startedHealthy);
+                    // Authoritative link truth across Bluetooth PnP (ADR-0014 revising ADR-0010):
+                    // Only honor DEVPKEY_Device_IsConnected == true. Disconnected BLE HID/GATT child nodes
+                    // (HID\{00001812}, BTHLEDevice\{00001812}) frequently remain Present + DN_STARTED on Win11
+                    // with stale cached battery and must never fabricate an online link.
+                    bool isConnected = propConnected == true;
 
                     int? bat = CfgMgr32Native.ReadBatteryPercentProperty(devInst, CfgMgr32Native.DevPKeyBatteryLevel);
                     bool? charging = CfgMgr32Native.ReadBoolProperty(devInst, CfgMgr32Native.DevPKeyBatteryPlusCharging);

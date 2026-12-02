@@ -77,24 +77,47 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         _suppress = true;
         bool light = _vm.IsLightTheme;
         var g = st.General;
+        bool hasKnownMode = g.CurrentMuxMode is MuxDisplayMode.DiscreteOnly or MuxDisplayMode.HybridDynamic;
         bool isDiscrete = g.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
+        bool isHybrid = g.CurrentMuxMode == MuxDisplayMode.HybridDynamic;
+        bool isViewOnly = g.MuxStatus == HardwareItemStatus.ViewOnly;
+        bool isUnsupported = g.MuxStatus == HardwareItemStatus.Unsupported;
+        bool isRetryable = g.MuxStatus == HardwareItemStatus.UnavailableRetryable;
 
-        GenMuxStatus.Text = isDiscrete ? "独显直连" : "混合输出";
         var actBg = ThemeBrushHelper.Get("AccentTealWashBrush", light);
         var actStrongBg = ThemeBrushHelper.Get("AccentTealWashStrongBrush", light);
         var actFg = ThemeBrushHelper.Get("AccentTealBrush", light);
         var normFg = ThemeBrushHelper.Get("TextPrimaryBrush", light);
         var normIco = ThemeBrushHelper.Get("TextSecondaryBrush", light);
+        var mutedFg = ThemeBrushHelper.Get("TextMutedBrush", light);
         var subtleBg = ThemeBrushHelper.Get("SurfaceSubtleBrush", light);
         var hairlineStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
         var transparent = new SolidColorBrush(Colors.Transparent);
 
-        MuxHybridBtn.Background = !isDiscrete ? actBg : transparent;
-        MuxHybridTitle.Foreground = !isDiscrete ? actFg : normFg;
-        MuxHybridIco.Foreground = !isDiscrete ? actFg : normIco;
-        MuxHybridIconBox.Background = !isDiscrete ? actStrongBg : subtleBg;
-        MuxHybridIconBox.BorderBrush = !isDiscrete ? actFg : hairlineStrong;
-        MuxHybridActiveBadge.Visibility = !isDiscrete ? Visibility.Visible : Visibility.Collapsed;
+        string baseModeName = isDiscrete ? "独显直连" : (isHybrid ? "混合输出" : "暂未获取");
+        GenMuxStatus.Text = g.MuxStatus switch
+        {
+            HardwareItemStatus.ViewOnly => hasKnownMode ? $"{baseModeName} · 仅可查看" : "仅可查看",
+            HardwareItemStatus.Unsupported => "当前机型不支持",
+            HardwareItemStatus.UnavailableRetryable => hasKnownMode ? $"{baseModeName} · 暂未获取切换权限" : "暂未获取",
+            _ => baseModeName
+        };
+        GenMuxStatus.Foreground = isUnsupported || isRetryable ? mutedFg : actFg;
+
+        MuxRetryBtn.Visibility = isRetryable ? Visibility.Visible : Visibility.Collapsed;
+        MuxRetryText.Text = st.Capabilities.IsElevatedBackend ? "重试" : "授权读取";
+
+        MuxHybridBtn.IsEnabled = !isUnsupported;
+        MuxDiscreteBtn.IsEnabled = !isUnsupported;
+        MuxHybridBtn.Opacity = isUnsupported ? 0.55 : (isViewOnly && !isHybrid ? 0.72 : 1.0);
+        MuxDiscreteBtn.Opacity = isUnsupported ? 0.55 : (isViewOnly && !isDiscrete ? 0.72 : 1.0);
+
+        MuxHybridBtn.Background = isHybrid ? actBg : transparent;
+        MuxHybridTitle.Foreground = isHybrid ? actFg : normFg;
+        MuxHybridIco.Foreground = isHybrid ? actFg : normIco;
+        MuxHybridIconBox.Background = isHybrid ? actStrongBg : subtleBg;
+        MuxHybridIconBox.BorderBrush = isHybrid ? actFg : hairlineStrong;
+        MuxHybridActiveBadge.Visibility = isHybrid ? Visibility.Visible : Visibility.Collapsed;
 
         MuxDiscreteBtn.Background = isDiscrete ? actBg : transparent;
         MuxDiscreteTitle.Foreground = isDiscrete ? actFg : normFg;
@@ -102,7 +125,30 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         MuxDiscreteIconBox.Background = isDiscrete ? actStrongBg : subtleBg;
         MuxDiscreteIconBox.BorderBrush = isDiscrete ? actFg : hairlineStrong;
         MuxDiscreteActiveBadge.Visibility = isDiscrete ? Visibility.Visible : Visibility.Collapsed;
+
+        MuxHybridSub.Text = isUnsupported
+            ? "当前机型不支持"
+            : isViewOnly && !isHybrid
+                ? "暂不支持软件切换（可前往 BIOS 调整）"
+                : g.PendingMuxMode == MuxDisplayMode.HybridDynamic && !isHybrid
+                    ? "iGPU + dGPU · 重启后生效"
+                    : "iGPU + dGPU";
+
+        MuxDiscreteSub.Text = isUnsupported
+            ? "当前机型不支持"
+            : isViewOnly && !isDiscrete
+                ? "暂不支持软件切换（可前往 BIOS 调整）"
+                : isViewOnly && isDiscrete
+                    ? "dGPU → 内屏"
+                    : g.PendingMuxMode == MuxDisplayMode.DiscreteOnly && !isDiscrete
+                        ? "dGPU → 内屏 · 重启后生效"
+                        : "dGPU → 内屏 · 重启生效";
+
         UpdateMuxRail(animate: _hasShown);
+
+        EcFlagsRetryPanel.Visibility = g.EcFlagsStatus == HardwareItemStatus.UnavailableRetryable
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         FluidPillSwitch[] allSw = { TglWinKey, TglTouchpad, TglUsbCharge, TglFnLock, TglAcRecovery, TglOsd, TglWifi, TglBluetooth, TglWebcam };
         foreach (var s in allSw) s.IsLightTheme = light;
@@ -117,10 +163,25 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         TglBluetooth.SetStateSilently(g.BluetoothEnabled);
         TglWebcam.SetStateSilently(g.WebcamEnabled);
 
+        bool camUnsupported = g.WebcamStatus == HardwareItemStatus.Unsupported;
+        bool camRetryable = g.WebcamStatus == HardwareItemStatus.UnavailableRetryable;
+        TglWebcam.IsEnabled = !camUnsupported;
+        TglWebcam.Opacity = camUnsupported ? 0.45 : 1.0;
+        WebcamStatusText.Visibility = camUnsupported || camRetryable ? Visibility.Visible : Visibility.Collapsed;
+        WebcamStatusText.Text = camUnsupported ? "当前机型不支持" : (camRetryable ? "暂未获取" : "");
+
+        bool brightUnsupported = g.BrightnessStatus == HardwareItemStatus.Unsupported;
+        bool brightRetryable = g.BrightnessStatus == HardwareItemStatus.UnavailableRetryable;
+        BrightnessSlider.IsEnabled = !brightUnsupported;
+        BrightnessSlider.Opacity = brightUnsupported ? 0.45 : 1.0;
         if (!_brightnessCommitter.IsEditingOrSyncing)
         {
-            BrightnessSlider.Value = g.ScreenBrightnessPercent;
-            BrightnessValText.Text = $"{g.ScreenBrightnessPercent}%";
+            BrightnessSlider.Value = Math.Clamp(g.ScreenBrightnessPercent, 10, 100);
+            BrightnessValText.Text = brightUnsupported
+                ? "当前机型不支持"
+                : brightRetryable
+                    ? "暂未获取"
+                    : $"{g.ScreenBrightnessPercent}%";
         }
         KbSleepCombo.SelectedIndex = g.KeyboardSleepMinutes switch { 1 => 1, 3 => 2, 5 => 3, 15 => 4, _ => 0 };
         _suppress = false;
@@ -131,8 +192,35 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
 
     private void UpdateMuxRail(bool animate)
     {
-        bool isDiscrete = _vm.State.General.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
-        FlushStripHelper.UpdateSlidingIndicator(MuxStrip, MuxTopRail, isDiscrete ? 1 : 0, 2, animate);
+        var g = _vm.State.General;
+        int idx = g.CurrentMuxMode switch
+        {
+            MuxDisplayMode.HybridDynamic => 0,
+            MuxDisplayMode.DiscreteOnly => 1,
+            _ => -1
+        };
+        if (g.MuxStatus == HardwareItemStatus.Unsupported) idx = -1;
+        FlushStripHelper.UpdateSlidingIndicator(MuxStrip, MuxTopRail, idx, 2, animate);
+    }
+
+    private async void MuxRetryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.State.Capabilities.IsElevatedBackend && !_vm.IsConnectedToElevatedService)
+        {
+            _vm.RequestPrivilegeElevation(new PrivilegeElevationRequest(
+                PrivilegeElevationReason.RetryHardwareRead,
+                "授权读取显卡直连状态",
+                "需要独立硬件服务或管理员权限访问主板显卡配置",
+                "开启独立接管（推荐）后将立刻重新读取本机显卡输出通道，无需重启界面；或选择仅本次以管理员身份重启。",
+                ContinueAfterTakeoverAsync: () => _vm.RetrySyncHardwareAsync()));
+            return;
+        }
+        await _vm.RetrySyncHardwareAsync();
+    }
+
+    private async void HardwareRetryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.RetrySyncHardwareAsync();
     }
 
     private void Back_Click(object sender, RoutedEventArgs e) => _navigate("overview");

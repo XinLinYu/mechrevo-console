@@ -67,6 +67,23 @@ public enum HardwareCompatibilityTier
     Blocked = 3
 }
 
+public enum HardwareItemStatus
+{
+    Available = 0,
+    UnavailableRetryable = 1,
+    Unsupported = 2,
+    ViewOnly = 3
+}
+
+public enum MuxFailureKind
+{
+    None = 0,
+    NeedsPrivilege = 1,
+    FirmwareUnsupported = 2,
+    ObservedHybridRequired = 3,
+    WriteRejected = 4
+}
+
 public sealed record HardwareCapabilities
 {
     public string DeviceModel { get; init; } = "";
@@ -105,6 +122,9 @@ public sealed record HardwareCapabilities
     public bool NvApiReady { get; init; }
     public bool UefiReady { get; init; }
     public bool XtuServiceReady { get; init; }
+    public bool IsAmdPlatform { get; init; }
+    public bool SupportsCpuVoltageOffset { get; init; } = true;
+    public string ActiveDisplayTopology { get; init; } = "";
 }
 
 public sealed record FanCurvePoint(int Index, byte UpTempC, byte DownTempC, byte DutyPercent);
@@ -120,17 +140,25 @@ public sealed record FanCurveTable
 
 public sealed record PerformanceSettings
 {
+    public HardwareItemStatus ReadStatus { get; init; } = HardwareItemStatus.Available;
     public OperatingMode Mode { get; init; } = OperatingMode.Balanced;
     public int CustomProfileIndex { get; init; } = 1;
     public bool FanBoostEnabled { get; init; }
     public int CpuPl1Watts { get; init; } = 75;
     public int CpuPl2Watts { get; init; } = 75;
     public int CpuPl4Watts { get; init; } = 200;
+    public int OfficeDefaultPl1Watts { get; init; } = 35;
+    public int BalancedDefaultPl1Watts { get; init; } = 75;
+    public int TurboDefaultPl1Watts { get; init; } = 120;
+    public int CpuPl1MaxWatts { get; init; } = 150;
+    public int CpuPl2MaxWatts { get; init; } = 175;
     public int CpuTccOffsetC { get; init; } = 5;
     public int CpuVoltageOffsetMv { get; init; } = 0;
     public int GpuCoreClockOffsetMhz { get; init; } = 0;
     public int GpuMemClockOffsetMhz { get; init; } = 0;
     public int GpuConfigurableTgpWatts { get; init; } = 115;
+    public int GpuBaseTgpWatts { get; init; } = 100;
+    public int GpuMaxTgpWatts { get; init; } = 140;
     public int GpuDynamicBoostWatts { get; init; } = 15;
     public int GpuTempLimitC { get; init; } = 85;
     public bool WhisperModeEnabled { get; init; }
@@ -167,6 +195,9 @@ public sealed record AppPreferences
     public bool AutoRestoreOnCrashEnabled { get; init; } = true;
     public bool SleepAutoOffBacklightEnabled { get; init; } = true;
     public string ExperimentalCompatibilityFingerprint { get; init; } = "";
+    public long ExperimentalConsentRevision { get; init; }
+    public byte ObservedHybridMuxCode { get; init; }
+    public string ObservedHybridMuxFingerprint { get; init; } = "";
     public TaskbarBluetoothSettings TaskbarBluetooth { get; init; } = new();
     public WirelessUsbOverrideSettings WirelessUsbOverrides { get; init; } = new();
 }
@@ -188,12 +219,18 @@ public sealed record GeneralSettings
     public bool WebcamEnabled { get; init; } = true;
     public int ScreenBrightnessPercent { get; init; } = 80;
     public bool DGpuHighPerfPowerMgmt { get; init; }
-    public MuxDisplayMode CurrentMuxMode { get; init; } = MuxDisplayMode.HybridDynamic;
+    public MuxDisplayMode CurrentMuxMode { get; init; } = MuxDisplayMode.Unknown;
     public MuxDisplayMode? PendingMuxMode { get; init; }
+    public HardwareItemStatus MuxStatus { get; init; } = HardwareItemStatus.Available;
+    public string MuxStatusReason { get; init; } = "";
+    public HardwareItemStatus EcFlagsStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus WebcamStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus BrightnessStatus { get; init; } = HardwareItemStatus.Available;
 }
 
 public sealed record KeyboardLightingSettings
 {
+    public HardwareItemStatus ReadStatus { get; init; } = HardwareItemStatus.Available;
     public bool PowerOn { get; init; } = true;
     public KeyboardEffectMode Effect { get; init; } = KeyboardEffectMode.Static;
     public byte Red { get; init; } = 50;
@@ -208,6 +245,7 @@ public sealed record KeyboardLightingSettings
 
 public sealed record BatterySettings
 {
+    public HardwareItemStatus ReadStatus { get; init; } = HardwareItemStatus.Available;
     public BatteryHealthMode HealthMode { get; init; } = BatteryHealthMode.Balanced80;
     public int ChargeUpLimitPercent { get; init; } = 80;
     public int ChargeDownLimitPercent { get; init; } = 70;
@@ -293,8 +331,13 @@ public sealed record TakeoverStatus
     public bool NewServiceInstalled { get; init; }
     public bool NewServiceRunning { get; init; }
     public bool LegacyStartupBalancedTaskExists { get; init; }
+    public bool ApplyStartupModeOnBoot { get; init; }
     public OperatingMode ConfiguredStartupMode { get; init; } = OperatingMode.Balanced;
 }
+
+public sealed record StartupModeConfig(bool ApplyOnBoot, OperatingMode Mode);
+
+public sealed record MuxSwitchResponse(bool Success, MuxFailureKind FailureKind, string Message, ConsoleFullState? State = null);
 
 public sealed record ConsoleFullState
 {
@@ -456,6 +499,8 @@ public sealed record HardwareDiagnosticSnapshot
     public bool UefiStructAvailable { get; init; }
     public int UefiRawSize { get; init; }
     public int UefiExpectedSize { get; init; }
+    public uint UefiWin32Error { get; init; }
+    public string UefiProbeDetail { get; init; } = "";
     public bool OemGpuDllFound { get; init; }
     public bool NvControlDllReady { get; init; }
     public bool OemRegistryPresent { get; init; }
@@ -464,6 +509,9 @@ public sealed record HardwareDiagnosticSnapshot
     public UefiCapabilityDiagnostic? UefiCapabilities { get; init; }
     public EcRegisterDiagnostic? EcRegisters { get; init; }
     public GpuPowerDiagnostic? GpuBounds { get; init; }
+    public List<string> OemNativeModules { get; init; } = new();
+    public List<string> AcpiWmiClasses { get; init; } = new();
+    public List<string> DisplayTopologyLines { get; init; } = new();
     public List<string> HidLightingDevices { get; init; } = new();
     public List<string> DiscoveredIccFiles { get; init; } = new();
     public List<OemStartupDiagnosticRecord> OemStartupEntries { get; init; } = new();
@@ -503,6 +551,10 @@ public static class IpcConstants
 
 [JsonSerializable(typeof(ConsoleFullState))]
 [JsonSerializable(typeof(HardwareCompatibilityTier))]
+[JsonSerializable(typeof(HardwareItemStatus))]
+[JsonSerializable(typeof(MuxFailureKind))]
+[JsonSerializable(typeof(StartupModeConfig))]
+[JsonSerializable(typeof(MuxSwitchResponse))]
 [JsonSerializable(typeof(HardwareDiagnosticSnapshot))]
 [JsonSerializable(typeof(BluetoothDiagnosticSummary))]
 [JsonSerializable(typeof(BluetoothChannelDiagnostic))]

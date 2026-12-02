@@ -98,6 +98,12 @@
             <ctrl:LucideIcon x:Name="BatSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
             <TextBlock Text="写入中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
           </StackPanel>
+          <StackPanel x:Name="BatReadRetryPanel" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
+            <TextBlock Text="暂未获取当前策略" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+            <Button Click="BatRetryRead_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+              <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </Button>
+          </StackPanel>
         </Grid>
 
         <!-- Flush 4-Strategy Strip with Editorial Cap Numerals -->

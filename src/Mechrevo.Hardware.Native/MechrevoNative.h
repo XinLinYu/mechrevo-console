@@ -48,6 +48,8 @@ MAPI int32_t __stdcall McAcpiCustomCtl(const char fourCC[4], int32_t input, uint
 // UEFI NVRAM (UniWillVariable / {9f33f85c-13ca-4fd1-9c4a-96217722c593})
 MAPI int32_t __stdcall McUefiEnablePrivilege();
 MAPI int32_t __stdcall McUefiReadUniwillVar(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead);
+MAPI int32_t __stdcall McUefiReadUniwillVarEx(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError);
+MAPI int32_t __stdcall McUefiReadVariableByGuid(const wchar_t* name, const wchar_t* guid, uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError);
 MAPI int32_t __stdcall McUefiWriteUniwillVar(const uint8_t* buffer, int32_t bufferSize);
 
 // Battery Win32 IOCTL (SetupAPI + IOCTL_BATTERY_*)

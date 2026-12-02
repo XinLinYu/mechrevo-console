@@ -133,7 +133,39 @@ function Get-ShortcutTargetPath {
     }
 }
 
+function Ensure-DataDirectoryAcl {
+    param([string]$RootPath)
+    $targets = @(
+        $RootPath,
+        (Join-Path $RootPath 'config'),
+        (Join-Path $RootPath 'logs'),
+        (Join-Path $RootPath 'updates')
+    )
+    $usersSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinUsersSid, $null)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $usersSid,
+        [System.Security.AccessControl.FileSystemRights]::Modify,
+        $inherit,
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    foreach ($dir in $targets) {
+        try {
+            if (-not (Test-Path $dir)) {
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            }
+            $acl = Get-Acl -Path $dir
+            $acl.SetAccessRule($rule)
+            Set-Acl -Path $dir -AclObject $acl
+        } catch {
+            Write-TakeoverLog "  -> WARN: 设置数据目录权限跳过 ($dir): $($_.Exception.Message)" 'Yellow'
+        }
+    }
+}
+
 try {
+    Ensure-DataDirectoryAcl $DataRoot
     Write-TakeoverLog "Install-Takeover started (PauseOEM=$PauseOriginalGcuBridge, DisableTask=$DisableLegacyStartupTask, RegTray=$RegisterTrayAutoStart, LaunchTray=$LaunchTrayNow)" 'Cyan'
 
     $ServiceCandidates = @(

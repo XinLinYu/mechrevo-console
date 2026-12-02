@@ -17,6 +17,7 @@ public sealed class TelemetryEngine : IDisposable
 {
     private readonly IEcTransport _ec;
     private readonly BatteryEngine _battery;
+    private readonly SmbiosIdentity? _smbiosOverride;
     private ulong _prevIdle, _prevKernel, _prevUser;
     private long _lastRxBytes;
     private long _lastTxBytes;
@@ -24,6 +25,7 @@ public sealed class TelemetryEngine : IDisposable
     private bool _nvReady;
     private readonly object _identityLock = new();
     private bool _identityProbed;
+    private long _lastIdentityAttemptTickMs;
     private SmbiosIdentity _cachedSmbios = new("", "", "", "", "", "");
     private string _cachedDiskModel = "";
     private string _cachedBiosVersion = "";
@@ -49,6 +51,9 @@ public sealed class TelemetryEngine : IDisposable
     private double _lastNvidiaW = 0;
     private double _lastNvidiaVramUsed = 0;
     private double _lastNvidiaVramTotal = 8.0;
+    private int _cachedGpuDefaultTgpWatts;
+    private int _cachedGpuMaxTgpWatts;
+    private bool _gpuPowerBoundsProbed;
     private DateTime _lastSmiPoll = DateTime.MinValue;
     private double _lastAcpiCpuTemp;
     private volatile TelemetrySnapshot? _latestSnapshot;
@@ -113,12 +118,78 @@ public sealed class TelemetryEngine : IDisposable
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
     private static extern int nvmlDeviceGetName(IntPtr device, StringBuilder name, uint length);
 
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int nvmlDeviceGetPowerManagementDefaultLimit(IntPtr device, out uint defaultLimitMw);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minLimitMw, out uint maxLimitMw);
+
     public bool NvApiReady => _nvReady;
 
-    public TelemetryEngine(IEcTransport ec, BatteryEngine battery)
+    public (int DefaultTgpWatts, int MaxTgpWatts) GetGpuPowerBounds()
+    {
+        if (!_gpuPowerBoundsProbed)
+        {
+            _gpuPowerBoundsProbed = true;
+            ProbeGpuPowerBoundsOnce();
+        }
+        return (_cachedGpuDefaultTgpWatts, _cachedGpuMaxTgpWatts);
+    }
+
+    private void ProbeGpuPowerBoundsOnce()
+    {
+        if (_nvReady && _nvmlDevice != IntPtr.Zero)
+        {
+            try
+            {
+                if (nvmlDeviceGetPowerManagementDefaultLimit(_nvmlDevice, out uint defMw) == 0 && defMw >= 15000)
+                {
+                    _cachedGpuDefaultTgpWatts = (int)Math.Round(defMw / 1000.0);
+                }
+                if (nvmlDeviceGetPowerManagementLimitConstraints(_nvmlDevice, out _, out uint maxMw) == 0 && maxMw >= 15000)
+                {
+                    _cachedGpuMaxTgpWatts = (int)Math.Round(maxMw / 1000.0);
+                }
+                if (_cachedGpuMaxTgpWatts > 0) return;
+            }
+            catch { }
+        }
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo("nvidia-smi",
+                "--query-gpu=power.default_limit,power.max_limit --format=csv,noheader,nounits")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            if (proc is null) return;
+            var readTask = proc.StandardOutput.ReadLineAsync();
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return;
+            }
+            string line = readTask.Wait(250) ? (readTask.Result ?? "") : "";
+            var parts = line.Split(',').Select(p => p.Trim()).ToArray();
+            if (parts.Length >= 2)
+            {
+                if (double.TryParse(parts[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double defW) && defW >= 15)
+                    _cachedGpuDefaultTgpWatts = (int)Math.Round(defW);
+                if (double.TryParse(parts[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double maxW) && maxW >= 15)
+                    _cachedGpuMaxTgpWatts = (int)Math.Round(maxW);
+            }
+        }
+        catch { }
+    }
+
+    public TelemetryEngine(IEcTransport ec, BatteryEngine battery, SmbiosIdentity? smbiosOverride = null)
     {
         _ec = ec;
         _battery = battery;
+        _smbiosOverride = smbiosOverride;
         if (GetSystemTimes(out var i, out var k, out var u))
         {
             _prevIdle = ToUInt64(i);
@@ -191,10 +262,27 @@ public sealed class TelemetryEngine : IDisposable
     private void EnsureIdentityProbed()
     {
         if (_identityProbed) return;
+        long now = Environment.TickCount64;
+        long lastAttempt = Interlocked.Read(ref _lastIdentityAttemptTickMs);
+        if (lastAttempt != 0 && now - lastAttempt < 2000) return;
+
         lock (_identityLock)
         {
             if (_identityProbed) return;
-            _cachedSmbios = HardwareCompatibilityEvaluator.ProbeCurrentSmbiosIdentity();
+            now = Environment.TickCount64;
+            if (_lastIdentityAttemptTickMs != 0 && now - _lastIdentityAttemptTickMs < 2000) return;
+            _lastIdentityAttemptTickMs = now;
+
+            if (_smbiosOverride is not null)
+            {
+                _cachedSmbios = _smbiosOverride;
+                _cachedBiosVersion = _smbiosOverride.BiosVersion;
+                _identityProbed = true;
+                return;
+            }
+
+            var (smbios, allSmbiosQueriesSucceeded) = HardwareCompatibilityEvaluator.ProbeCurrentSmbiosIdentityDetailed();
+            _cachedSmbios = smbios;
             _cachedBiosVersion = _cachedSmbios.BiosVersion;
             _cachedEcVersion = HardwareCompatibilityEvaluator.ProbeEcFirmwareVersion();
             _cachedOemEnvDetected = OemEnvironmentDiscovery.DetectOemEnvironmentInstalled();
@@ -216,28 +304,28 @@ public sealed class TelemetryEngine : IDisposable
 
             try
             {
-                using var gpu = new ManagementObjectSearcher("SELECT Name FROM Win32_VideoController");
+                using var gpu = new ManagementObjectSearcher("SELECT Name, ConfigManagerErrorCode FROM Win32_VideoController");
                 var allGpus = new List<string>();
                 foreach (ManagementObject o in gpu.Get())
                 {
                     string? g = o["Name"]?.ToString()?.Trim();
-                    if (!string.IsNullOrWhiteSpace(g)) allGpus.Add(g);
+                    int errCode = o["ConfigManagerErrorCode"] is null ? 0 : Convert.ToInt32(o["ConfigManagerErrorCode"]);
+                    if (!string.IsNullOrWhiteSpace(g) && errCode == 0 && !GeneralDevicesEngine.IsVirtualDisplayAdapter(g))
+                    {
+                        allGpus.Add(g);
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(_cachedGpuName))
                 {
-                    _cachedGpuName = allGpus.FirstOrDefault(g =>
-                        g.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
-                        g.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
-                        g.Contains("GTX", StringComparison.OrdinalIgnoreCase) ||
-                        g.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase))
+                    _cachedGpuName = allGpus.FirstOrDefault(GeneralDevicesEngine.IsDiscreteGpuName)
                         ?? allGpus.FirstOrDefault()
                         ?? "";
                 }
 
                 _cachedIGpuName = allGpus.FirstOrDefault(g =>
                     !string.Equals(g, _cachedGpuName, StringComparison.OrdinalIgnoreCase) &&
-                    (g.Contains("Intel", StringComparison.OrdinalIgnoreCase) || g.Contains("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase)))
+                    GeneralDevicesEngine.IsIntegratedGpuName(g))
                     ?? "";
             }
             catch { }
@@ -246,7 +334,15 @@ public sealed class TelemetryEngine : IDisposable
             _cachedDisplaySummary = resSummary;
             _cachedPanelModel = panelDesc;
             _cachedPanelHardwareId = panelHwId;
-            _identityProbed = true;
+
+            bool hasAnySmbiosIdentity =
+                !string.IsNullOrWhiteSpace(_cachedSmbios.SystemManufacturer) ||
+                !string.IsNullOrWhiteSpace(_cachedSmbios.SystemModel) ||
+                !string.IsNullOrWhiteSpace(_cachedSmbios.ProductName) ||
+                !string.IsNullOrWhiteSpace(_cachedSmbios.BaseBoardManufacturer) ||
+                !string.IsNullOrWhiteSpace(_cachedSmbios.BaseBoardProduct);
+            if (allSmbiosQueriesSucceeded && hasAnySmbiosIdentity)
+                _identityProbed = true;
         }
     }
 
@@ -317,7 +413,9 @@ public sealed class TelemetryEngine : IDisposable
             acceptedExperimentalFingerprint: acceptedExperimentalFingerprint);
 
         int adapterW = 0;
-        if (compat.IsCompatible && _ec.IsAvailable && _ec.TryReadByte(EcRegisterMap.AdapterWattInfo, out byte adp))
+        bool allowReadOnlyAdapterProbe =
+            compat.IsCompatible || compat.Tier == HardwareCompatibilityTier.ExperimentalCandidate;
+        if (allowReadOnlyAdapterProbe && _ec.IsAvailable && _ec.TryReadByte(EcRegisterMap.AdapterWattInfo, out byte adp))
         {
             adapterW = (adp & 0x78) switch
             {
@@ -331,6 +429,12 @@ public sealed class TelemetryEngine : IDisposable
             xtuReady = sc.Status == ServiceControllerStatus.Running;
         }
         catch { }
+
+        bool uefiReady = uefi.TryReadStruct(out var nvram, out _);
+        bool isAmd =
+            _cachedCpuName.Contains("AMD", StringComparison.OrdinalIgnoreCase) ||
+            _cachedCpuName.Contains("Ryzen", StringComparison.OrdinalIgnoreCase);
+        bool supportsVoltageOffset = !isAmd && (!uefiReady || nvram.ICpuCoreVoltageOffsetSupport != 0);
 
         return new HardwareCapabilities
         {
@@ -360,8 +464,10 @@ public sealed class TelemetryEngine : IDisposable
             IsElevatedBackend = isElevated,
             AcpiDriverReady = _ec.IsAvailable,
             NvApiReady = _nvReady || _lastNvidiaTemp > 0,
-            UefiReady = uefi.IsAvailable,
-            XtuServiceReady = xtuReady
+            UefiReady = uefiReady,
+            XtuServiceReady = xtuReady,
+            IsAmdPlatform = isAmd,
+            SupportsCpuVoltageOffset = supportsVoltageOffset
         };
     }
 
@@ -604,6 +710,8 @@ public sealed class HardwareOrchestrator : IDisposable
     private DateTime? _lastBsodRestoredUtc;
     private ManagementEventWatcher? _wmiScanWatcher;
     private bool _suppressAutoSaveDueToCorruptLoad;
+    private DateTime _lastStateFileWriteUtc = DateTime.MinValue;
+    private long _lastStateFileLength = -1;
     private volatile TakeoverStatus? _cachedTakeover;
     private long _lastTakeoverProbeTickMs;
 
@@ -622,7 +730,8 @@ public sealed class HardwareOrchestrator : IDisposable
         IEcTransport? ec = null,
         IUefiTransport? uefi = null,
         string? stateFilePath = null,
-        bool? enforceCompatibilityGate = null)
+        bool? enforceCompatibilityGate = null,
+        SmbiosIdentity? smbiosOverride = null)
     {
         _enforceCompatibilityGate = enforceCompatibilityGate ?? (ec is null);
         _ec = ec ?? new NativeAcpiEcTransport();
@@ -632,10 +741,11 @@ public sealed class HardwareOrchestrator : IDisposable
         _battery = new BatteryEngine(_ec);
         _display = new DisplayColorEngine();
         _general = new GeneralDevicesEngine(_ec, _uefi);
-        _telemetry = new TelemetryEngine(_ec, _battery);
+        _telemetry = new TelemetryEngine(_ec, _battery, smbiosOverride);
 
         _stateFilePath = stateFilePath ?? ConsolePaths.StateFilePath;
         _state = LoadOrCreateInitialState();
+        (_lastStateFileWriteUtc, _lastStateFileLength) = TryGetStateFileMetadata();
         if (!IsHardwareWriteBlocked)
         {
             RunBootGuardrails();
@@ -654,8 +764,18 @@ public sealed class HardwareOrchestrator : IDisposable
 
         var prefs = loaded?.Preferences ?? new AppPreferences();
         var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: prefs.ExperimentalCompatibilityFingerprint);
+        var topology = GeneralDevicesEngine.ProbeOsDisplayGpuTopology();
+        caps = caps with
+        {
+            ActiveDisplayTopology = topology.Summary,
+            DGpuName = string.IsNullOrEmpty(caps.DGpuName) ? topology.DGpuName : caps.DGpuName,
+            IGpuName = string.IsNullOrEmpty(caps.IGpuName) ? topology.IGpuName : caps.IGpuName
+        };
+
         var tel = _telemetry.GetLatestSnapshotFast();
         var iccList = _display.DiscoverIccProfiles(caps.PanelHardwareId);
+        var liveColor = _display.QueryLiveColorState(iccList);
+        var gpuBounds = _telemetry.GetGpuPowerBounds();
 
         // Clean out legacy explorer.exe / dummy sample bindings from v1 state files
         var appBinding = loaded?.AppBinding ?? new AppBindingConfig();
@@ -669,56 +789,33 @@ public sealed class HardwareOrchestrator : IDisposable
             };
         }
 
-        var perf = loaded?.Performance ?? PerformanceEngine.CreatePreset(OperatingMode.Balanced);
-        perf = perf with { AppBindings = new List<AppProfileBindingRule>() };
-        if (perf.FanCurve.CpuPoints.Count < 16)
-            perf = perf with { FanCurve = PerformanceEngine.CreateDefaultCurve(perf.Mode) };
+        bool allowEcRead = caps.IsHardwareCompatible || caps.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
+        var perf = ReadLivePerformanceState(loaded?.Performance, allowEcRead, caps, gpuBounds);
 
-        // Read REAL EC hardware state for Performance mode & FanBoost
-        if (_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
+        bool hasBright = _general.TryGetScreenBrightness(out int hwBright, out var brightStatus);
+        var (hwCam, camStatus) = _general.ReadWebcamState();
+        var muxRead = _general.ReadMuxState(caps.IsAmdPlatform, caps.IsElevatedBackend, topology);
+        if (muxRead.RawCode.HasValue && !caps.IsAmdPlatform)
         {
-            perf = perf with { Mode = hwMode, FanBoostEnabled = hwBoost };
+            prefs = CaptureObservedHybridMux(prefs, muxRead.RawCode.Value, caps.CompatibilityFingerprint);
         }
 
-        var general = loaded?.General ?? new GeneralSettings();
-        if (_general.TryReadEcFlags(out bool winLock, out bool usbCharge, out bool fnLock, out bool acRec))
-        {
-            general = general with
-            {
-                WinKeyLocked = winLock,
-                UsbSleepChargeEnabled = usbCharge,
-                FnKeyLocked = fnLock,
-                AcRecoveryEnabled = acRec
-            };
-        }
-        bool? hwCam = _general.ReadWebcamEnabled();
-        general = general with
-        {
-            ScreenBrightnessPercent = _general.GetScreenBrightness(),
-            CurrentMuxMode = _general.ReadMuxMode(),
-            WebcamEnabled = hwCam ?? general.WebcamEnabled
-        };
+        var general = ReadLiveGeneralState(
+            loaded?.General ?? new GeneralSettings(),
+            allowEcRead,
+            hasBright,
+            hwBright,
+            brightStatus,
+            hwCam,
+            camStatus,
+            muxRead);
 
-        var battery = loaded?.Battery ?? new BatterySettings();
-        if (_battery.TryReadHardwareSettings(out var hwBat))
-            battery = hwBat;
+        var battery = ReadLiveBatteryState(loaded?.Battery ?? new BatterySettings(), allowEcRead);
+        var lighting = ReadLiveLightingState(loaded?.Lighting ?? new KeyboardLightingSettings(), allowEcRead, !tel.AcOnline);
+        var display = BuildLiveDisplayState(loaded?.Display ?? new DisplaySettings(), iccList, liveColor);
 
-        var lighting = loaded?.Lighting ?? new KeyboardLightingSettings();
-        if (_rgb.TryReadHardwareState(out bool kbOn, out int kbBright))
-        {
-            lighting = lighting with
-            {
-                PowerOn = kbOn,
-                AcBrightnessLevel = tel.AcOnline ? kbBright : lighting.AcBrightnessLevel,
-                DcBrightnessLevel = !tel.AcOnline ? kbBright : lighting.DcBrightnessLevel
-            };
-        }
-
-        var display = (loaded?.Display ?? new DisplaySettings()) with
-        {
-            AvailableIccProfiles = iccList,
-            ActiveIccProfile = string.IsNullOrEmpty(loaded?.Display.ActiveIccProfile) ? (iccList.FirstOrDefault() ?? "") : loaded!.Display.ActiveIccProfile
-        };
+        bool applyStartupOnBoot = loaded?.Takeover.ApplyStartupModeOnBoot ?? false;
+        var startupMode = loaded?.Takeover.ConfiguredStartupMode ?? OperatingMode.Balanced;
 
         return new ConsoleFullState
         {
@@ -730,24 +827,196 @@ public sealed class HardwareOrchestrator : IDisposable
             Display = display,
             Safety = new SafetyGuardrailStatus { OnBatteryPower = !tel.AcOnline, FanSafetyFloorActive = perf.FanCurve.SafetyFloorEnabled },
             Telemetry = tel,
-            Takeover = GetTakeoverStatusFast(loaded?.Takeover.ConfiguredStartupMode ?? OperatingMode.Balanced, forceRefresh: true),
+            Takeover = GetTakeoverStatusFast(applyStartupOnBoot, startupMode, forceRefresh: true),
             AppBinding = appBinding,
             Preferences = prefs
         };
     }
 
-    private TakeoverStatus GetTakeoverStatusFast(OperatingMode startupMode, bool forceRefresh = false)
+    private PerformanceSettings ReadLivePerformanceState(
+        PerformanceSettings? fallback,
+        bool allowEcRead,
+        HardwareCapabilities caps,
+        (int DefaultTgpWatts, int MaxTgpWatts) gpuBounds)
+    {
+        var basePerf = fallback ?? PerformanceEngine.CreatePreset(OperatingMode.Balanced);
+        basePerf = basePerf with { AppBindings = new List<AppProfileBindingRule>() };
+
+        int gpuBase = gpuBounds.DefaultTgpWatts is >= 35 and <= 200
+            ? gpuBounds.DefaultTgpWatts
+            : (basePerf.GpuBaseTgpWatts is >= 35 and <= 200 ? basePerf.GpuBaseTgpWatts : 100);
+        int gpuMax = gpuBounds.MaxTgpWatts is >= 35 and <= 250
+            ? Math.Max(gpuBase, gpuBounds.MaxTgpWatts)
+            : Math.Max(gpuBase, basePerf.GpuMaxTgpWatts is >= 35 and <= 250 ? basePerf.GpuMaxTgpWatts : 140);
+
+        if (!allowEcRead || !_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
+        {
+            var curveFallback = basePerf.FanCurve.CpuPoints.Count >= 16
+                ? basePerf.FanCurve
+                : PerformanceEngine.CreateDefaultCurve(basePerf.Mode);
+            return basePerf with
+            {
+                ReadStatus = allowEcRead ? HardwareItemStatus.UnavailableRetryable : HardwareItemStatus.Available,
+                GpuBaseTgpWatts = gpuBase,
+                GpuMaxTgpWatts = gpuMax,
+                FanCurve = curveFallback
+            };
+        }
+
+        var meta = _perf.ReadFactoryPowerMetadata();
+        var modePreset = _perf.CreatePresetForHardware(hwMode);
+
+        int pl1 = modePreset.CpuPl1Watts;
+        int pl2 = modePreset.CpuPl2Watts;
+        int pl4 = modePreset.CpuPl4Watts;
+        if (_perf.TryReadActivePowerLimits(out int activePl1, out int activePl2, out int activePl4))
+        {
+            (pl1, pl2, pl4) = (activePl1, activePl2, activePl4);
+        }
+        else if (hwMode == OperatingMode.Custom && fallback is not null && fallback.Mode == OperatingMode.Custom)
+        {
+            (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(
+                fallback.CpuPl1Watts,
+                fallback.CpuPl2Watts,
+                fallback.CpuPl4Watts,
+                meta.MaxPl1,
+                meta.MaxPl2);
+        }
+
+        int tcc = _perf.TryReadCpuTccOffset(out int hwTcc) ? hwTcc : modePreset.CpuTccOffsetC;
+        int ctgp = basePerf.GpuConfigurableTgpWatts;
+        int db = basePerf.GpuDynamicBoostWatts;
+        if (_perf.TryReadGpuEcPowerSettings(gpuBase, gpuMax, out int hwCtgp, out int hwDb))
+        {
+            ctgp = hwCtgp;
+            db = hwDb;
+        }
+
+        int voltageMv = 0;
+        if (caps.SupportsCpuVoltageOffset && _uefi.TryReadStruct(out var nvram, out _))
+        {
+            voltageMv = nvram.ICpuCoreVoltageOffsetNegativeValue > 0
+                ? -nvram.ICpuCoreVoltageOffsetNegativeValue
+                : nvram.ICpuCoreVoltageOffsetValue;
+        }
+
+        FanCurveTable liveCurve = _perf.TryReadValidRamFan1p5Table(out var hwCurve, basePerf.FanCurve.SafetyFloorEnabled)
+            ? hwCurve
+            : (basePerf.FanCurve.CpuPoints.Count >= 16 ? basePerf.FanCurve : PerformanceEngine.CreateDefaultCurve(hwMode));
+
+        return basePerf with
+        {
+            ReadStatus = HardwareItemStatus.Available,
+            Mode = hwMode,
+            FanBoostEnabled = hwBoost,
+            CpuPl1Watts = pl1,
+            CpuPl2Watts = pl2,
+            CpuPl4Watts = pl4,
+            OfficeDefaultPl1Watts = meta.OfficePl1,
+            BalancedDefaultPl1Watts = meta.BalancedPl1,
+            TurboDefaultPl1Watts = meta.TurboPl1,
+            CpuPl1MaxWatts = meta.MaxPl1,
+            CpuPl2MaxWatts = meta.MaxPl2,
+            CpuTccOffsetC = tcc,
+            CpuVoltageOffsetMv = caps.SupportsCpuVoltageOffset ? voltageMv : 0,
+            GpuConfigurableTgpWatts = ctgp,
+            GpuBaseTgpWatts = gpuBase,
+            GpuMaxTgpWatts = gpuMax,
+            GpuDynamicBoostWatts = db,
+            FanCurve = liveCurve
+        };
+    }
+
+    private GeneralSettings ReadLiveGeneralState(
+        GeneralSettings current,
+        bool allowEcRead,
+        bool hasBright,
+        int hwBright,
+        HardwareItemStatus brightStatus,
+        bool? hwCam,
+        HardwareItemStatus camStatus,
+        MuxStateReadResult muxRead)
+    {
+        var general = current;
+        if (allowEcRead && _general.TryReadEcFlags(out bool winLock, out bool usbCharge, out bool fnLock, out bool acRec))
+        {
+            bool tpEnabled = _general.TryReadTouchpadEcEnabled(out bool hwTp) ? hwTp : general.TouchpadEnabled;
+            general = general with
+            {
+                WinKeyLocked = winLock,
+                UsbSleepChargeEnabled = usbCharge,
+                FnKeyLocked = fnLock,
+                AcRecoveryEnabled = acRec,
+                TouchpadEnabled = tpEnabled,
+                EcFlagsStatus = HardwareItemStatus.Available
+            };
+        }
+        else if (allowEcRead)
+        {
+            general = general with { EcFlagsStatus = HardwareItemStatus.UnavailableRetryable };
+        }
+
+        return general with
+        {
+            ScreenBrightnessPercent = hasBright ? hwBright : general.ScreenBrightnessPercent,
+            BrightnessStatus = brightStatus,
+            CurrentMuxMode = muxRead.Mode,
+            MuxStatus = muxRead.Status,
+            MuxStatusReason = muxRead.Reason,
+            WebcamEnabled = hwCam ?? general.WebcamEnabled,
+            WebcamStatus = camStatus
+        };
+    }
+
+    private BatterySettings ReadLiveBatteryState(BatterySettings current, bool allowEcRead)
+    {
+        if (!allowEcRead) return current;
+        if (_battery.TryReadHardwareSettings(out var hwBat)) return hwBat;
+        return current with { ReadStatus = HardwareItemStatus.UnavailableRetryable };
+    }
+
+    private KeyboardLightingSettings ReadLiveLightingState(KeyboardLightingSettings current, bool allowEcRead, bool onBattery)
+    {
+        if (!allowEcRead) return current;
+        if (_rgb.TryReadFullHardwareState(current, onBattery, out var hwLight)) return hwLight;
+        return current with { ReadStatus = HardwareItemStatus.UnavailableRetryable };
+    }
+
+    private static DisplaySettings BuildLiveDisplayState(
+        DisplaySettings current,
+        List<string> iccList,
+        (string ActiveIccProfile, bool FactoryCalibrationActive, bool? IsLinearNeutralGamma) liveColor)
+    {
+        string activeIcc = !string.IsNullOrWhiteSpace(liveColor.ActiveIccProfile)
+            ? liveColor.ActiveIccProfile
+            : (string.IsNullOrEmpty(current.ActiveIccProfile) ? (iccList.FirstOrDefault() ?? "") : current.ActiveIccProfile);
+
+        var next = current with
+        {
+            AvailableIccProfiles = iccList,
+            ActiveIccProfile = activeIcc,
+            FactoryCalibrationActive = liveColor.FactoryCalibrationActive
+        };
+
+        if (liveColor.IsLinearNeutralGamma == true && next.Preset != DisplayPresetMode.Standard)
+        {
+            next = DisplayColorEngine.CreatePreset(DisplayPresetMode.Standard, next);
+        }
+        return next;
+    }
+
+    private TakeoverStatus GetTakeoverStatusFast(bool applyOnBoot, OperatingMode startupMode, bool forceRefresh = false)
     {
         var cached = _cachedTakeover;
         long now = Environment.TickCount64;
         if (!forceRefresh && cached is not null && now - Interlocked.Read(ref _lastTakeoverProbeTickMs) < 4000)
         {
-            return cached.ConfiguredStartupMode == startupMode
+            return cached.ConfiguredStartupMode == startupMode && cached.ApplyStartupModeOnBoot == applyOnBoot
                 ? cached
-                : cached with { ConfiguredStartupMode = startupMode };
+                : cached with { ApplyStartupModeOnBoot = applyOnBoot, ConfiguredStartupMode = startupMode };
         }
 
-        var probed = ProbeTakeoverStatus(startupMode);
+        var probed = ProbeTakeoverStatus(applyOnBoot, startupMode);
         _cachedTakeover = probed;
         Interlocked.Exchange(ref _lastTakeoverProbeTickMs, now);
         return probed;
@@ -756,59 +1025,58 @@ public sealed class HardwareOrchestrator : IDisposable
     public ConsoleFullState SyncFromHardware()
     {
         string expFp;
+        bool applyOnBoot;
         OperatingMode startupMode;
         lock (_gate)
         {
+            ReconcileExternalDiskConsentLocked();
             expFp = _state.Preferences.ExperimentalCompatibilityFingerprint;
+            applyOnBoot = _state.Takeover.ApplyStartupModeOnBoot;
             startupMode = _state.Takeover.ConfiguredStartupMode;
         }
 
         // Run potentially slow telemetry/WMI/ServiceController probes OUTSIDE _gate
         var tel = _telemetry.Sample();
         var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: expFp);
-        int brightness = _general.GetScreenBrightness();
-        var muxMode = _general.ReadMuxMode();
-        bool? hwCam = _general.ReadWebcamEnabled();
-        var takeover = GetTakeoverStatusFast(startupMode, forceRefresh: true);
+        var topology = GeneralDevicesEngine.ProbeOsDisplayGpuTopology();
+        caps = caps with
+        {
+            ActiveDisplayTopology = topology.Summary,
+            DGpuName = string.IsNullOrEmpty(caps.DGpuName) ? topology.DGpuName : caps.DGpuName,
+            IGpuName = string.IsNullOrEmpty(caps.IGpuName) ? topology.IGpuName : caps.IGpuName
+        };
+        bool hasBright = _general.TryGetScreenBrightness(out int hwBright, out var brightStatus);
+        var muxRead = _general.ReadMuxState(caps.IsAmdPlatform, caps.IsElevatedBackend, topology);
+        var (hwCam, camStatus) = _general.ReadWebcamState();
+        var gpuBounds = _telemetry.GetGpuPowerBounds();
+        var iccList = _display.DiscoverIccProfiles(caps.PanelHardwareId);
+        var liveColor = _display.QueryLiveColorState(iccList);
+        var takeover = GetTakeoverStatusFast(applyOnBoot, startupMode, forceRefresh: true);
 
         lock (_gate)
         {
-            var perf = _state.Performance;
-            if (_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
-                perf = perf with { Mode = hwMode, FanBoostEnabled = hwBoost };
-
-            var general = _state.General;
-            if (_general.TryReadEcFlags(out bool winLock, out bool usbCharge, out bool fnLock, out bool acRec))
+            ReconcileExternalDiskConsentLocked();
+            if (!string.Equals(expFp, _state.Preferences.ExperimentalCompatibilityFingerprint, StringComparison.OrdinalIgnoreCase))
             {
-                general = general with
+                caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: _state.Preferences.ExperimentalCompatibilityFingerprint) with
                 {
-                    WinKeyLocked = winLock,
-                    UsbSleepChargeEnabled = usbCharge,
-                    FnKeyLocked = fnLock,
-                    AcRecoveryEnabled = acRec
+                    ActiveDisplayTopology = topology.Summary,
+                    DGpuName = string.IsNullOrEmpty(caps.DGpuName) ? topology.DGpuName : caps.DGpuName,
+                    IGpuName = string.IsNullOrEmpty(caps.IGpuName) ? topology.IGpuName : caps.IGpuName
                 };
             }
-            general = general with
-            {
-                ScreenBrightnessPercent = brightness,
-                CurrentMuxMode = muxMode,
-                WebcamEnabled = hwCam ?? general.WebcamEnabled
-            };
 
-            var battery = _state.Battery;
-            if (_battery.TryReadHardwareSettings(out var hwBat))
-                battery = hwBat;
+            bool allowEcRead = caps.IsHardwareCompatible || caps.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
+            var perf = ReadLivePerformanceState(_state.Performance, allowEcRead, caps, gpuBounds);
+            var general = ReadLiveGeneralState(_state.General, allowEcRead, hasBright, hwBright, brightStatus, hwCam, camStatus, muxRead);
+            var battery = ReadLiveBatteryState(_state.Battery, allowEcRead);
+            var lighting = ReadLiveLightingState(_state.Lighting, allowEcRead, !tel.AcOnline);
+            var display = BuildLiveDisplayState(_state.Display, iccList, liveColor);
 
-            var lighting = _state.Lighting;
-            if (_rgb.TryReadHardwareState(out bool kbOn, out int kbBright))
-            {
-                lighting = lighting with
-                {
-                    PowerOn = kbOn,
-                    AcBrightnessLevel = tel.AcOnline ? kbBright : lighting.AcBrightnessLevel,
-                    DcBrightnessLevel = !tel.AcOnline ? kbBright : lighting.DcBrightnessLevel
-                };
-            }
+            var nextPrefs = muxRead.RawCode.HasValue && !caps.IsAmdPlatform
+                ? CaptureObservedHybridMux(_state.Preferences, muxRead.RawCode.Value, caps.CompatibilityFingerprint)
+                : _state.Preferences;
+            bool observedMuxUpdated = nextPrefs != _state.Preferences;
 
             _state = _state with
             {
@@ -818,9 +1086,13 @@ public sealed class HardwareOrchestrator : IDisposable
                 General = general,
                 Battery = battery,
                 Lighting = lighting,
+                Display = display,
+                Preferences = nextPrefs,
                 Safety = _state.Safety with { OnBatteryPower = !tel.AcOnline },
                 Takeover = takeover
             };
+            if (observedMuxUpdated && !IsHardwareWriteBlocked)
+                SaveState();
             return _state;
         }
     }
@@ -834,7 +1106,7 @@ public sealed class HardwareOrchestrator : IDisposable
         if (bsod || biosRecovery)
         {
             _lastBsodRestoredUtc = DateTime.UtcNow;
-            var safePerf = PerformanceEngine.CreatePreset(OperatingMode.Balanced);
+            var safePerf = _perf.CreatePresetForHardware(OperatingMode.Balanced);
             _lastSelfModeWriteUtc = DateTime.UtcNow;
             _perf.ApplyModeAndSettings(safePerf, !_state.Telemetry.AcOnline);
             if (biosRecovery)
@@ -873,16 +1145,41 @@ public sealed class HardwareOrchestrator : IDisposable
         return HardwareDiagnosticCollector.Collect(_ec, _uefi, cpuName, collectedByElevatedService, nvReady);
     }
 
+    public void EnsureApExistIfActive()
+    {
+        lock (_gate)
+        {
+            if (IsHardwareWriteBlocked || !_ec.IsAvailable) return;
+            _perf.EnsureApExistEnabled();
+        }
+    }
+
+    public void ClearApExistForShutdown()
+    {
+        lock (_gate)
+        {
+            if (IsHardwareWriteBlocked || !_ec.IsAvailable) return;
+            _perf.ClearApExistOnShutdown();
+        }
+    }
+
     public ConsoleFullState GetFullState()
     {
         // Never hold _gate while querying telemetry or ServiceController (ADR-0010)!
         var tel = _telemetry.GetLatestSnapshotFast();
+        bool applyOnBoot;
         OperatingMode startupMode;
-        lock (_gate) { startupMode = _state.Takeover.ConfiguredStartupMode; }
-        var takeover = GetTakeoverStatusFast(startupMode);
+        lock (_gate)
+        {
+            applyOnBoot = _state.Takeover.ApplyStartupModeOnBoot;
+            startupMode = _state.Takeover.ConfiguredStartupMode;
+        }
+        var takeover = GetTakeoverStatusFast(applyOnBoot, startupMode);
 
         lock (_gate)
         {
+            ReconcileExternalDiskConsentLocked();
+
             // Keep FanBoost / Mode synced with real EC if changed externally
             var perf = _state.Performance;
             if (_perf.TryReadCurrentModeAndBoost(out var hwMode, out bool hwBoost))
@@ -923,7 +1220,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 ? SafetyGuardrails.EvaluateBatteryModeGuard(mode, onBattery)
                 : (true, mode, string.Empty);
 
-            var nextPerf = PerformanceEngine.CreatePreset(effectiveMode) with
+            var nextPerf = _perf.CreatePresetForHardware(effectiveMode) with
             {
                 FanBoostEnabled = _state.Performance.FanBoostEnabled,
                 CustomProfileIndex = _state.Performance.CustomProfileIndex
@@ -931,7 +1228,7 @@ public sealed class HardwareOrchestrator : IDisposable
 
             _lastSelfModeWriteUtc = DateTime.UtcNow;
             _lastSelfFanBoostWriteUtc = DateTime.UtcNow;
-            _perf.ApplyModeAndSettings(nextPerf, onBattery && guardEnabled);
+            _perf.ApplyModeAndSettings(nextPerf, onBattery && guardEnabled, _state.Capabilities.SupportsCpuVoltageOffset);
             _state = _state with
             {
                 Performance = nextPerf,
@@ -983,23 +1280,48 @@ public sealed class HardwareOrchestrator : IDisposable
         }
     }
 
-    public ConsoleFullState UpdatePerformance(PerformanceSettings updated)
+    public ConsoleFullState UpdatePerformance(PerformanceSettings updated) =>
+        UpdatePerformanceDetailed(updated).State;
+
+    public (bool Success, string Message, ConsoleFullState State) UpdatePerformanceDetailed(PerformanceSettings updated)
     {
         lock (_gate)
         {
-            if (IsHardwareWriteBlocked) return _state;
+            if (IsHardwareWriteBlocked) return (false, "当前电脑暂未适配，性能参数控制已停用", _state);
             var prev = _state.Performance;
             bool onBattery = !_state.Telemetry.AcOnline && _state.Preferences.BatteryAutoSaveEnabled;
-            var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(updated.CpuPl1Watts, updated.CpuPl2Watts, updated.CpuPl4Watts);
+            int maxPl1 = Math.Max(140, Math.Max(prev.CpuPl1MaxWatts, updated.CpuPl1MaxWatts));
+            int maxPl2 = Math.Max(165, Math.Max(prev.CpuPl2MaxWatts, updated.CpuPl2MaxWatts));
+            var (pl1, pl2, pl4) = SafetyGuardrails.SanitizePowerLimits(
+                updated.CpuPl1Watts,
+                updated.CpuPl2Watts,
+                updated.CpuPl4Watts,
+                maxPl1,
+                maxPl2);
             var safeCurve = updated.FanCurve with
             {
                 CpuPoints = SafetyGuardrails.SanitizeFanCurve(updated.FanCurve.CpuPoints, updated.FanCurve.SafetyFloorEnabled),
                 GpuPoints = SafetyGuardrails.SanitizeFanCurve(updated.FanCurve.GpuPoints, updated.FanCurve.SafetyFloorEnabled)
             };
-            var clean = updated with { CpuPl1Watts = pl1, CpuPl2Watts = pl2, CpuPl4Watts = pl4, FanCurve = safeCurve };
+            var clean = updated with
+            {
+                ReadStatus = HardwareItemStatus.Available,
+                CpuPl1Watts = pl1,
+                CpuPl2Watts = pl2,
+                CpuPl4Watts = pl4,
+                OfficeDefaultPl1Watts = updated.OfficeDefaultPl1Watts > 0 ? updated.OfficeDefaultPl1Watts : prev.OfficeDefaultPl1Watts,
+                BalancedDefaultPl1Watts = updated.BalancedDefaultPl1Watts > 0 ? updated.BalancedDefaultPl1Watts : prev.BalancedDefaultPl1Watts,
+                TurboDefaultPl1Watts = updated.TurboDefaultPl1Watts > 0 ? updated.TurboDefaultPl1Watts : prev.TurboDefaultPl1Watts,
+                CpuPl1MaxWatts = maxPl1,
+                CpuPl2MaxWatts = maxPl2,
+                GpuBaseTgpWatts = updated.GpuBaseTgpWatts > 0 ? updated.GpuBaseTgpWatts : prev.GpuBaseTgpWatts,
+                GpuMaxTgpWatts = updated.GpuMaxTgpWatts > 0 ? updated.GpuMaxTgpWatts : prev.GpuMaxTgpWatts,
+                CpuVoltageOffsetMv = _state.Capabilities.SupportsCpuVoltageOffset ? updated.CpuVoltageOffsetMv : 0,
+                FanCurve = safeCurve
+            };
 
             bool modeOrBoostChanged = prev.Mode != clean.Mode || prev.FanBoostEnabled != clean.FanBoostEnabled;
-            bool voltageChanged = prev.CpuVoltageOffsetMv != clean.CpuVoltageOffsetMv;
+            bool voltageChanged = _state.Capabilities.SupportsCpuVoltageOffset && prev.CpuVoltageOffsetMv != clean.CpuVoltageOffsetMv;
             bool powerOrGpuChanged =
                 prev.CpuPl1Watts != clean.CpuPl1Watts ||
                 prev.CpuPl2Watts != clean.CpuPl2Watts ||
@@ -1016,13 +1338,16 @@ public sealed class HardwareOrchestrator : IDisposable
                 prev.WhisperTargetFps != clean.WhisperTargetFps;
             bool fanCurveChanged = !AreFanCurvesEqual(prev.FanCurve, clean.FanCurve);
 
+            bool fanVerified = true;
+            string fanWarning = "";
+
             // ADR-0006 safety boundary: ANY mode/boost transition runs full OEM ApplyModeAndSettings;
             // only strictly isolated same-mode sub-operations skip unrelated hardware domains.
             if (modeOrBoostChanged || (powerOrGpuChanged && fanCurveChanged))
             {
                 _lastSelfModeWriteUtc = DateTime.UtcNow;
                 _lastSelfFanBoostWriteUtc = DateTime.UtcNow;
-                _perf.ApplyModeAndSettings(clean, onBattery);
+                (fanVerified, fanWarning) = _perf.ApplyModeAndSettings(clean, onBattery, _state.Capabilities.SupportsCpuVoltageOffset);
             }
             else if (whisperChanged && !powerOrGpuChanged && !fanCurveChanged)
             {
@@ -1030,11 +1355,11 @@ public sealed class HardwareOrchestrator : IDisposable
             }
             else if (fanCurveChanged && !powerOrGpuChanged && !whisperChanged)
             {
-                _perf.ApplyFanCurveOnly(clean.FanCurve);
+                (fanVerified, fanWarning) = _perf.ApplyFanCurveOnly(clean.FanCurve);
             }
             else if ((powerOrGpuChanged || whisperChanged) && !fanCurveChanged)
             {
-                _perf.ApplyPowerAndGpuTuningOnly(clean, onBattery, voltageChanged);
+                _perf.ApplyPowerAndGpuTuningOnly(clean, onBattery, voltageChanged, _state.Capabilities.SupportsCpuVoltageOffset);
             }
 
             _state = _state with
@@ -1043,7 +1368,7 @@ public sealed class HardwareOrchestrator : IDisposable
                 Safety = _state.Safety with { FanSafetyFloorActive = clean.FanCurve.SafetyFloorEnabled }
             };
             SaveState(isExplicitUserWrite: true);
-            return _state;
+            return (fanVerified, fanVerified ? "性能设置已生效" : fanWarning, _state);
         }
     }
 
@@ -1104,9 +1429,9 @@ public sealed class HardwareOrchestrator : IDisposable
             }
             if (updated.AcRecoveryEnabled != effective.AcRecoveryEnabled)
             {
-                if (_general.SetAcRecovery(updated.AcRecoveryEnabled))
-                    effective = effective with { AcRecoveryEnabled = updated.AcRecoveryEnabled };
-                else { allOk = false; errors.Add("接通电源自启写入失败（需要后台硬件服务权限）"); }
+                var (acOk, _, acMsg) = _general.SetAcRecoveryDetailed(updated.AcRecoveryEnabled, _state.Capabilities.IsElevatedBackend);
+                if (acOk) effective = effective with { AcRecoveryEnabled = updated.AcRecoveryEnabled };
+                else { allOk = false; errors.Add(string.IsNullOrWhiteSpace(acMsg) ? "接通电源自启写入失败" : acMsg); }
             }
             if (updated.ScreenBrightnessPercent != effective.ScreenBrightnessPercent)
             {
@@ -1116,7 +1441,7 @@ public sealed class HardwareOrchestrator : IDisposable
             }
             if (updated.WebcamEnabled != effective.WebcamEnabled)
             {
-                var (camOk, camMsg) = _general.SetWebcamEnabled(updated.WebcamEnabled);
+                var (camOk, _, camMsg) = _general.SetWebcamEnabledDetailed(updated.WebcamEnabled, _state.Capabilities.IsElevatedBackend);
                 if (camOk) effective = effective with { WebcamEnabled = updated.WebcamEnabled };
                 else { allOk = false; errors.Add(camMsg); }
             }
@@ -1138,18 +1463,51 @@ public sealed class HardwareOrchestrator : IDisposable
 
     public (bool Success, string Message, ConsoleFullState State) SetMuxMode(MuxDisplayMode target)
     {
+        var res = SetMuxModeDetailed(target);
+        return (res.Success, res.Message, res.State ?? _state);
+    }
+
+    public MuxSwitchResponse SetMuxModeDetailed(MuxDisplayMode target)
+    {
         lock (_gate)
         {
             if (IsHardwareWriteBlocked)
-                return (false, "当前电脑暂未适配，显卡切换已停用", _state);
+                return new MuxSwitchResponse(false, MuxFailureKind.WriteRejected, "当前电脑暂未适配，显卡切换已停用", _state);
 
-            var (ok, msg) = _general.SetMuxMode(target);
-            if (ok)
+            var nextPrefs = _state.Preferences;
+            if (!_state.Capabilities.IsAmdPlatform && _general.TryReadRawMuxMode(out byte rawMux))
+                nextPrefs = CaptureObservedHybridMux(nextPrefs, rawMux, _state.Capabilities.CompatibilityFingerprint);
+
+            byte preferredHybridCode =
+                string.Equals(
+                    nextPrefs.ObservedHybridMuxFingerprint,
+                    _state.Capabilities.CompatibilityFingerprint,
+                    StringComparison.OrdinalIgnoreCase)
+                    ? nextPrefs.ObservedHybridMuxCode
+                    : (byte)0;
+            bool allowFallback = _state.Capabilities.CompatibilityTier == HardwareCompatibilityTier.Verified;
+
+            var res = _general.SetMuxModeDetailed(
+                target,
+                _state.Capabilities.IsAmdPlatform,
+                _state.Capabilities.IsElevatedBackend,
+                preferredHybridCode,
+                allowFallback);
+            if (res.Success)
             {
-                _state = _state with { General = _state.General with { PendingMuxMode = target } };
+                _state = _state with
+                {
+                    General = _state.General with
+                    {
+                        PendingMuxMode = target,
+                        MuxStatus = HardwareItemStatus.Available,
+                        MuxStatusReason = ""
+                    },
+                    Preferences = nextPrefs
+                };
                 SaveState(isExplicitUserWrite: true);
             }
-            return (ok, msg, _state);
+            return new MuxSwitchResponse(res.Success, res.FailureKind, res.Message, _state);
         }
     }
 
@@ -1233,11 +1591,20 @@ public sealed class HardwareOrchestrator : IDisposable
         }
     }
 
-    public ConsoleFullState SetStartupMode(OperatingMode startupMode)
+    public ConsoleFullState SetStartupMode(OperatingMode startupMode) => SetStartupMode(true, startupMode);
+
+    public ConsoleFullState SetStartupMode(bool applyOnBoot, OperatingMode startupMode)
     {
         lock (_gate)
         {
-            _state = _state with { Takeover = _state.Takeover with { ConfiguredStartupMode = startupMode } };
+            _state = _state with
+            {
+                Takeover = _state.Takeover with
+                {
+                    ApplyStartupModeOnBoot = applyOnBoot,
+                    ConfiguredStartupMode = startupMode
+                }
+            };
             SaveState(isExplicitUserWrite: true);
             return _state;
         }
@@ -1247,21 +1614,19 @@ public sealed class HardwareOrchestrator : IDisposable
     {
         lock (_gate)
         {
-            bool fpChanged = !string.Equals(
-                prefs.ExperimentalCompatibilityFingerprint,
-                _state.Preferences.ExperimentalCompatibilityFingerprint,
-                StringComparison.OrdinalIgnoreCase);
+            ReconcileExternalDiskConsentLocked();
 
-            _state = _state with { Preferences = prefs };
-
-            if (fpChanged)
+            // Single-authority guardrail (ADR-0013 / ADR-0014): ordinary preference updates NEVER alter
+            // or revoke experimental compatibility consent, consent revision, or observed hybrid MUX code.
+            var sanitizedPrefs = prefs with
             {
-                var caps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: prefs.ExperimentalCompatibilityFingerprint);
-                bool wasBlocked = IsHardwareWriteBlocked;
-                _state = _state with { Capabilities = caps };
-                HandleCompatibilityTransitionLocked(wasBlocked);
-            }
+                ExperimentalCompatibilityFingerprint = _state.Preferences.ExperimentalCompatibilityFingerprint,
+                ExperimentalConsentRevision = _state.Preferences.ExperimentalConsentRevision,
+                ObservedHybridMuxCode = _state.Preferences.ObservedHybridMuxCode,
+                ObservedHybridMuxFingerprint = _state.Preferences.ObservedHybridMuxFingerprint
+            };
 
+            _state = _state with { Preferences = sanitizedPrefs };
             SaveState(isExplicitUserWrite: true);
             return _state;
         }
@@ -1269,8 +1634,12 @@ public sealed class HardwareOrchestrator : IDisposable
 
     public (bool Success, string Message, ConsoleFullState State) SetExperimentalCompatibility(bool enable)
     {
+        bool shouldSync;
+        ConsoleFullState snapshot;
         lock (_gate)
         {
+            ReconcileExternalDiskConsentLocked();
+
             var currentTier = _state.Capabilities.CompatibilityTier;
             if (enable && currentTier == HardwareCompatibilityTier.Blocked)
                 return (false, "当前电脑不支持开启试验性兼容模式", _state);
@@ -1278,9 +1647,15 @@ public sealed class HardwareOrchestrator : IDisposable
             if (enable && currentTier == HardwareCompatibilityTier.Verified)
                 return (true, "当前电脑已通过官方机型验证", _state);
 
+            var prevState = _state;
             bool wasBlocked = IsHardwareWriteBlocked;
             string nextFingerprint = enable ? _state.Capabilities.CompatibilityFingerprint : "";
-            var nextPrefs = _state.Preferences with { ExperimentalCompatibilityFingerprint = nextFingerprint };
+            long nextRevision = _state.Preferences.ExperimentalConsentRevision + 1;
+            var nextPrefs = _state.Preferences with
+            {
+                ExperimentalCompatibilityFingerprint = nextFingerprint,
+                ExperimentalConsentRevision = nextRevision
+            };
             var nextCaps = _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: nextFingerprint);
 
             _state = _state with
@@ -1288,14 +1663,135 @@ public sealed class HardwareOrchestrator : IDisposable
                 Capabilities = nextCaps,
                 Preferences = nextPrefs
             };
+
+            if (!SaveState(
+                out string saveError,
+                isExplicitUserWrite: true,
+                allowClearExperimentalConsent: !enable))
+            {
+                _state = prevState;
+                string errMsg = string.IsNullOrWhiteSpace(saveError)
+                    ? "无法保存试验性兼容模式配置，请检查 %ProgramData%\\MechrevoConsole\\config 目录写入权限。"
+                    : saveError;
+                return (false, errMsg, _state);
+            }
+
             HandleCompatibilityTransitionLocked(wasBlocked);
-            SaveState(isExplicitUserWrite: true);
-
-            if (enable && nextCaps.IsHardwareCompatible)
-                return (true, "已开启试验性兼容模式", SyncFromHardware());
-
-            return (true, "已关闭试验性兼容模式并恢复锁定保护", _state);
+            shouldSync = enable && nextCaps.IsHardwareCompatible;
+            snapshot = _state;
         }
+
+        if (shouldSync)
+            return (true, "已开启试验性兼容模式", SyncFromHardware());
+
+        return (true, "已关闭试验性兼容模式并恢复锁定保护", snapshot);
+    }
+
+    private void ReconcileExternalDiskConsentLocked()
+    {
+        var (diskWriteUtc, diskLength) = TryGetStateFileMetadata();
+        if (diskWriteUtc == DateTime.MinValue)
+            return;
+        if (diskWriteUtc == _lastStateFileWriteUtc && diskLength == _lastStateFileLength)
+            return;
+
+        _lastStateFileWriteUtc = diskWriteUtc;
+        _lastStateFileLength = diskLength;
+
+        // ADR-0014: Cross-process reconciliation MUST acquire the cross-process lock and read ONLY primary console-state.json.
+        // Never fall back to .bak here, which can contain a pre-unlock empty fingerprint immediately after first unlock.
+        var diskState = ConsoleStateStore.TryReadPrimarySnapshotLocked(_stateFilePath);
+        if (diskState is null)
+            return;
+
+        string diskFp = diskState.Preferences.ExperimentalCompatibilityFingerprint ?? "";
+        long diskRev = diskState.Preferences.ExperimentalConsentRevision;
+        string memFp = _state.Preferences.ExperimentalCompatibilityFingerprint ?? "";
+        long memRev = _state.Preferences.ExperimentalConsentRevision;
+
+        bool fpChanged = !string.Equals(diskFp, memFp, StringComparison.OrdinalIgnoreCase);
+        bool attemptingRevoke = !string.IsNullOrWhiteSpace(memFp) && string.IsNullOrWhiteSpace(diskFp);
+
+        // An unlocked in-memory consent can ONLY be revoked externally when the primary file explicitly carries a strictly newer revision.
+        if (attemptingRevoke && diskRev <= memRev)
+        {
+            fpChanged = false;
+        }
+
+        var nextPrefs = _state.Preferences;
+        if (fpChanged)
+        {
+            nextPrefs = nextPrefs with
+            {
+                ExperimentalCompatibilityFingerprint = diskFp,
+                ExperimentalConsentRevision = Math.Max(memRev, diskRev)
+            };
+        }
+        else if (diskRev > memRev && !attemptingRevoke)
+        {
+            nextPrefs = nextPrefs with { ExperimentalConsentRevision = diskRev };
+        }
+
+        if (nextPrefs.ObservedHybridMuxCode == 0 &&
+            GeneralDevicesEngine.IsKnownHybridMuxCode(diskState.Preferences.ObservedHybridMuxCode) &&
+            !string.IsNullOrWhiteSpace(diskState.Preferences.ObservedHybridMuxFingerprint))
+        {
+            nextPrefs = nextPrefs with
+            {
+                ObservedHybridMuxCode = diskState.Preferences.ObservedHybridMuxCode,
+                ObservedHybridMuxFingerprint = diskState.Preferences.ObservedHybridMuxFingerprint
+            };
+        }
+
+        if (nextPrefs == _state.Preferences)
+            return;
+
+        bool wasBlocked = IsHardwareWriteBlocked;
+        var nextCaps = fpChanged
+            ? _telemetry.ProbeCapabilities(_uefi, acceptedExperimentalFingerprint: nextPrefs.ExperimentalCompatibilityFingerprint)
+            : _state.Capabilities;
+        _state = _state with
+        {
+            Capabilities = nextCaps,
+            Preferences = nextPrefs
+        };
+        if (fpChanged)
+            HandleCompatibilityTransitionLocked(wasBlocked);
+    }
+
+    private (DateTime WriteUtc, long Length) TryGetStateFileMetadata()
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_stateFilePath) || !File.Exists(_stateFilePath))
+                return (DateTime.MinValue, -1);
+            var fi = new FileInfo(_stateFilePath);
+            return (fi.LastWriteTimeUtc, fi.Length);
+        }
+        catch
+        {
+            return (DateTime.MinValue, -1);
+        }
+    }
+
+    private static AppPreferences CaptureObservedHybridMux(
+        AppPreferences prefs,
+        byte rawMuxMode,
+        string hardwareFingerprint)
+    {
+        if (!GeneralDevicesEngine.IsKnownHybridMuxCode(rawMuxMode) ||
+            string.IsNullOrWhiteSpace(hardwareFingerprint))
+            return prefs;
+
+        if (prefs.ObservedHybridMuxCode == rawMuxMode &&
+            string.Equals(prefs.ObservedHybridMuxFingerprint, hardwareFingerprint, StringComparison.OrdinalIgnoreCase))
+            return prefs;
+
+        return prefs with
+        {
+            ObservedHybridMuxCode = rawMuxMode,
+            ObservedHybridMuxFingerprint = hardwareFingerprint
+        };
     }
 
     private void HandleCompatibilityTransitionLocked(bool wasBlocked)
@@ -1348,7 +1844,7 @@ public sealed class HardwareOrchestrator : IDisposable
         OperatingMode.Office => "办公静音", OperatingMode.Turbo => "狂暴性能", OperatingMode.Custom => "自定义模式", _ => "智能均衡"
     };
 
-    private static TakeoverStatus ProbeTakeoverStatus(OperatingMode startupMode)
+    private static TakeoverStatus ProbeTakeoverStatus(bool applyOnBoot, OperatingMode startupMode)
     {
         bool origInst = false, origRun = false, newInst = false, newRun = false;
         foreach (var oemSvc in OemEnvironmentDiscovery.KnownOemServiceNames)
@@ -1379,6 +1875,7 @@ public sealed class HardwareOrchestrator : IDisposable
             NewServiceRunning = newRun,
             LegacyStartupBalancedTaskExists = !string.IsNullOrEmpty(ConsolePaths.GetLegacyStartupBalancedScriptPath())
                 && File.Exists(ConsolePaths.GetLegacyStartupBalancedScriptPath()),
+            ApplyStartupModeOnBoot = applyOnBoot,
             ConfiguredStartupMode = startupMode
         };
     }
@@ -1536,16 +2033,35 @@ public sealed class HardwareOrchestrator : IDisposable
         }
     }
 
-    private void SaveState(bool isExplicitUserWrite = false, bool allowEmptyAppBindingsOverwrite = false)
+    private bool SaveState(
+        out string errorDetail,
+        bool isExplicitUserWrite = false,
+        bool allowEmptyAppBindingsOverwrite = false,
+        bool allowClearExperimentalConsent = false)
     {
+        errorDetail = "";
         if (_suppressAutoSaveDueToCorruptLoad && !isExplicitUserWrite)
-            return;
+            return false;
 
         if (isExplicitUserWrite)
             _suppressAutoSaveDueToCorruptLoad = false;
 
-        ConsoleStateStore.SaveAtomic(_stateFilePath, _state, allowEmptyAppBindingsOverwrite: allowEmptyAppBindingsOverwrite);
+        bool ok = ConsoleStateStore.TrySaveAtomic(
+            _stateFilePath,
+            _state,
+            out errorDetail,
+            allowEmptyAppBindingsOverwrite: allowEmptyAppBindingsOverwrite,
+            allowClearExperimentalConsent: allowClearExperimentalConsent);
+        if (ok)
+            (_lastStateFileWriteUtc, _lastStateFileLength) = TryGetStateFileMetadata();
+        return ok;
     }
+
+    private bool SaveState(
+        bool isExplicitUserWrite = false,
+        bool allowEmptyAppBindingsOverwrite = false,
+        bool allowClearExperimentalConsent = false) =>
+        SaveState(out _, isExplicitUserWrite, allowEmptyAppBindingsOverwrite, allowClearExperimentalConsent);
 
     public void Dispose()
     {

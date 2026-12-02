@@ -150,11 +150,15 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
             BlueGainText.Text = $"{(int)Math.Round(d.BlueGain / 1.28)}%";
         }
 
+        bool brightUnsupported = st.General.BrightnessStatus == HardwareItemStatus.Unsupported;
+        bool brightRetryable = st.General.BrightnessStatus == HardwareItemStatus.UnavailableRetryable;
+        DispBrightnessSlider.IsEnabled = !brightUnsupported;
+        DispBrightnessSlider.Opacity = brightUnsupported ? 0.45 : 1.0;
         if (!_brightnessCommitter.IsEditingOrSyncing)
         {
             int bri = Math.Clamp(st.General.ScreenBrightnessPercent, 10, 100);
             DispBrightnessSlider.Value = bri;
-            DispBrightnessText.Text = $"{bri}%";
+            DispBrightnessText.Text = brightUnsupported ? "当前机型不支持" : (brightRetryable ? "暂未获取" : $"{bri}%");
         }
 
         RebuildIccList(d.AvailableIccProfiles, d.FactoryCalibrationActive ? d.ActiveIccProfile : "", light);
@@ -199,10 +203,15 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
         string panelId = st.Capabilities.PanelHardwareId;
         PanelSpecText.Text = string.IsNullOrWhiteSpace(panelId) ? resPart : $"{panelId} · {resPart}";
 
-        bool isDiscrete = st.General.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
-        string gpuTag = isDiscrete
-            ? (string.IsNullOrWhiteSpace(st.Capabilities.DGpuName) ? "独显直连" : $"独显直连 · {CompactGpuName(st.Capabilities.DGpuName)}")
-            : "混合输出 · iGPU + dGPU";
+        bool viewOnly = st.General.MuxStatus == HardwareItemStatus.ViewOnly;
+        string gpuTag = st.General.CurrentMuxMode switch
+        {
+            MuxDisplayMode.DiscreteOnly => string.IsNullOrWhiteSpace(st.Capabilities.DGpuName)
+                ? (viewOnly ? "独显直连 · 仅可查看" : "独显直连")
+                : (viewOnly ? $"独显直连 · {CompactGpuName(st.Capabilities.DGpuName)}（仅可查看）" : $"独显直连 · {CompactGpuName(st.Capabilities.DGpuName)}"),
+            MuxDisplayMode.HybridDynamic => viewOnly ? "混合输出 · iGPU + dGPU（仅可查看）" : "混合输出 · iGPU + dGPU",
+            _ => st.General.MuxStatus == HardwareItemStatus.Unsupported ? "当前机型不支持" : "暂未获取"
+        };
         DisplayGpuRouteText.Text = gpuTag;
 
         RefreshRatesPanel.Children.Clear();

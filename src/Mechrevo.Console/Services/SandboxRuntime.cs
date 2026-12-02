@@ -284,7 +284,9 @@ public sealed class SandboxHardwareBackend
         }
     }
 
-    public ConsoleFullState UpdatePerformance(PerformanceSettings perf)
+    public ConsoleFullState UpdatePerformance(PerformanceSettings perf) => UpdatePerformanceDetailed(perf).State;
+
+    public (bool Success, string Message, ConsoleFullState State) UpdatePerformanceDetailed(PerformanceSettings perf)
     {
         lock (_lock)
         {
@@ -293,7 +295,7 @@ public sealed class SandboxHardwareBackend
                 Performance = perf,
                 Telemetry = BuildSimulatedTelemetryLocked()
             };
-            return _state;
+            return (true, "测试模式已模拟生效", _state);
         }
     }
 
@@ -308,6 +310,12 @@ public sealed class SandboxHardwareBackend
 
     public (bool Success, string Message, ConsoleFullState State) SetMuxMode(MuxDisplayMode target)
     {
+        var res = SetMuxModeDetailed(target);
+        return (res.Success, res.Message, res.State ?? _state);
+    }
+
+    public MuxSwitchResponse SetMuxModeDetailed(MuxDisplayMode target)
+    {
         lock (_lock)
         {
             _state = _state with
@@ -315,10 +323,11 @@ public sealed class SandboxHardwareBackend
                 General = _state.General with
                 {
                     CurrentMuxMode = target,
-                    PendingMuxMode = target
+                    PendingMuxMode = target,
+                    MuxStatus = HardwareItemStatus.Available
                 }
             };
-            return (true, "测试模式已模拟保存显卡输出模式（未写入主板 UEFI）", _state);
+            return new MuxSwitchResponse(true, MuxFailureKind.None, "测试模式已模拟保存显卡输出模式（未写入主板 UEFI）", _state);
         }
     }
 
@@ -391,13 +400,19 @@ public sealed class SandboxHardwareBackend
         }
     }
 
-    public ConsoleFullState SetStartupMode(OperatingMode startupMode)
+    public ConsoleFullState SetStartupMode(OperatingMode startupMode) => SetStartupMode(true, startupMode);
+
+    public ConsoleFullState SetStartupMode(bool applyOnBoot, OperatingMode startupMode)
     {
         lock (_lock)
         {
             _state = _state with
             {
-                Takeover = _state.Takeover with { ConfiguredStartupMode = startupMode }
+                Takeover = _state.Takeover with
+                {
+                    ApplyStartupModeOnBoot = applyOnBoot,
+                    ConfiguredStartupMode = startupMode
+                }
             };
             return _state;
         }

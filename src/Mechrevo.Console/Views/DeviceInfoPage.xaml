@@ -104,15 +104,18 @@
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
               <ctrl:LucideIcon Glyph="Shield" IconSize="16" Foreground="{ThemeResource AccentGreenBrush}" />
               <TextBlock Text="开机自启与智能保护" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
             </StackPanel>
+            <TextBlock x:Name="PrefsLockedHintText" Text="解锁后可修改" Visibility="Collapsed" FontSize="11.5"
+                       Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
           </Grid>
 
-          <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+          <Grid x:Name="PrefRowStartup" Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <TextBlock Text="开机默认性能模式" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ComboBox x:Name="StartupModeCombo" Style="{StaticResource FlatSelectStyle}" SelectionChanged="StartupModeCombo_SelectionChanged" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <ComboBoxItem Content="保持本机当前状态" Tag="KeepCurrent" />
               <ComboBoxItem Content="办公静音" Tag="Office" />
               <ComboBoxItem Content="智能均衡" Tag="Balanced" />
               <ComboBoxItem Content="狂暴性能" Tag="Turbo" />
@@ -120,12 +123,12 @@
             </ComboBox>
           </Grid>
 
-          <Grid Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+          <Grid x:Name="PrefRowAutoStart" Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <TextBlock Text="开机自动启动控制台" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="TrayAutoStartSwitch" Toggled="AutoStartSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 
-          <Grid Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+          <Grid x:Name="PrefRowCloseBehavior" Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <TextBlock Text="关闭主窗口行为" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ComboBox x:Name="CloseBehaviorCombo" Style="{StaticResource FlatSelectStyle}" SelectionChanged="CloseBehaviorCombo_SelectionChanged" HorizontalAlignment="Right" VerticalAlignment="Center">
               <ComboBoxItem Content="每次询问" Tag="AskEveryTime" />
@@ -134,12 +137,12 @@
             </ComboBox>
           </Grid>
 
-          <Grid Grid.Row="4" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+          <Grid x:Name="PrefRowBatAutoSave" Grid.Row="4" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <TextBlock Text="离电自动节能保护" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="BatAutoSaveSwitch" Toggled="BatAutoSaveSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 
-          <Grid Grid.Row="5" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+          <Grid x:Name="PrefRowAutoRestore" Grid.Row="5" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <TextBlock Text="异常重启自动恢复默认" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
             <ctrl:FluidPillSwitch x:Name="AutoRestoreSwitch" Toggled="AutoRestoreSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
@@ -159,7 +162,7 @@
             </StackPanel>
           </Grid>
 
-          <!-- Conditional Row 7: Visible ONLY when running in Experimental Compatibility Mode -->
+          <!-- Bidirectional Row 7: Visible for both ExperimentalCandidate (enable) and ExperimentalUnlocked (disable) -->
           <Grid x:Name="ExperimentalModeRow" Grid.Row="7" Visibility="Collapsed" Height="56" Padding="24,0" ColumnSpacing="12"
                 BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0" Background="{ThemeResource AccentTealWashBrush}">
             <Grid.ColumnDefinitions>
@@ -167,11 +170,11 @@
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" VerticalAlignment="Center">
-              <TextBlock Text="试验性兼容模式运行中" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource AccentTealBrush}" TextTrimming="CharacterEllipsis" />
-              <TextBlock Text="当前机型正处于兼容试用状态，如遇异常可随时关闭并恢复锁定保护" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="ExperimentalModeTitle" Text="试验性兼容模式运行中" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource AccentTealBrush}" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="ExperimentalModeSub" Text="当前机型正处于试验性兼容状态，如遇异常可随时关闭并恢复锁定保护" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <Button x:Name="RevokeExperimentalBtn" Grid.Column="1" Click="RevokeExperimental_Click" Style="{StaticResource FlatActionButtonStyle}"
-                    Content="关闭试用模式" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            <Button x:Name="ExperimentalActionBtn" Grid.Column="1" Click="ExperimentalAction_Click" Style="{StaticResource FlatActionButtonStyle}"
+                    Content="关闭试验性兼容模式" VerticalAlignment="Center" HorizontalAlignment="Right" />
           </Grid>
         </Grid>
       </Grid>

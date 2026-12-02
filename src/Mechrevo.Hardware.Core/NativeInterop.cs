@@ -144,6 +144,12 @@ internal static class NativeBridge
     public static extern int McUefiReadUniwillVar([Out] byte[] buffer, int bufferSize, out int bytesRead);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern int McUefiReadUniwillVarEx([Out] byte[] buffer, int bufferSize, out int bytesRead, out uint lastError);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    public static extern int McUefiReadVariableByGuid(string name, string guid, [Out] byte[] buffer, int bufferSize, out int bytesRead, out uint lastError);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int McUefiWriteUniwillVar([In] byte[] buffer, int bufferSize);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]

@@ -27,6 +27,7 @@ public sealed class HardwarePipeServerWorker : BackgroundService
     private readonly ILogger<HardwarePipeServerWorker> _logger;
     private readonly List<StreamWriter> _osdSubscribers = new();
     private readonly object _osdLock = new();
+    private readonly SystemPowerSuspendWatcher _suspendWatcher = new();
 
     public HardwarePipeServerWorker(
         HardwareOrchestrator orchestrator,
@@ -37,6 +38,13 @@ public sealed class HardwarePipeServerWorker : BackgroundService
         _lifetime = lifetime;
         _logger = logger;
         _orchestrator.OsdEventRaised += BroadcastOsdEvent;
+        _suspendWatcher.SuspendStateChanged += suspending =>
+        {
+            if (!suspending)
+            {
+                _orchestrator.EnsureApExistIfActive();
+            }
+        };
     }
 
     private void BroadcastOsdEvent(HardwareOsdEvent evt)
@@ -84,12 +92,19 @@ public sealed class HardwarePipeServerWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _ = RunOsdBroadcastServerAsync(stoppingToken);
-        // On boot, automatically apply the user's configured startup operating mode without rewriting console-state.json
+        // ADR-0014: Keep the laptop's live hardware mode/fan curve untouched on boot unless user explicitly opted into a fixed startup mode.
         try
         {
             var initial = _orchestrator.GetFullState();
-            _orchestrator.SetOperatingMode(initial.Takeover.ConfiguredStartupMode, raiseOsd: false, persistState: false);
-            _logger.LogInformation("MechrevoConsoleService started. Startup mode applied: {Mode}", initial.Takeover.ConfiguredStartupMode);
+            if (initial.Takeover.ApplyStartupModeOnBoot)
+            {
+                _orchestrator.SetOperatingMode(initial.Takeover.ConfiguredStartupMode, raiseOsd: false, persistState: false);
+                _logger.LogInformation("MechrevoConsoleService started. Startup mode applied: {Mode}", initial.Takeover.ConfiguredStartupMode);
+            }
+            else
+            {
+                _logger.LogInformation("MechrevoConsoleService started. Preserved live hardware mode: {Mode}", initial.Performance.Mode);
+            }
         }
         catch (Exception ex)
         {
@@ -175,7 +190,8 @@ public sealed class HardwarePipeServerWorker : BackgroundService
                 case IpcConstants.CmdUpdatePerformance:
                 {
                     var p = JsonSerializer.Deserialize<PerformanceSettings>(req.PayloadJson!)!;
-                    return Ok(req.RequestId, _orchestrator.UpdatePerformance(p));
+                    var (ok, msg, st) = _orchestrator.UpdatePerformanceDetailed(p);
+                    return new IpcResponse { RequestId = req.RequestId, Success = ok, Error = ok ? null : msg, PayloadJson = JsonSerializer.Serialize(st) };
                 }
                 case IpcConstants.CmdUpdateGeneral:
                 {
@@ -186,8 +202,14 @@ public sealed class HardwarePipeServerWorker : BackgroundService
                 case IpcConstants.CmdSetMuxMode:
                 {
                     var m = JsonSerializer.Deserialize<MuxDisplayMode>(req.PayloadJson ?? "4");
-                    var (ok, msg, st) = _orchestrator.SetMuxMode(m);
-                    return new IpcResponse { RequestId = req.RequestId, Success = ok, Error = ok ? null : msg, PayloadJson = JsonSerializer.Serialize(st) };
+                    var res = _orchestrator.SetMuxModeDetailed(m);
+                    return new IpcResponse
+                    {
+                        RequestId = req.RequestId,
+                        Success = res.Success,
+                        Error = res.Success ? null : res.Message,
+                        PayloadJson = JsonSerializer.Serialize(res)
+                    };
                 }
                 case IpcConstants.CmdTriggerDisplayOff:
                     _orchestrator.TriggerDisplayOff();
@@ -224,8 +246,15 @@ public sealed class HardwarePipeServerWorker : BackgroundService
                     return Ok(req.RequestId, _orchestrator.ResetDisplayColor());
                 case IpcConstants.CmdSetStartupMode:
                 {
-                    var sm = JsonSerializer.Deserialize<OperatingMode>(req.PayloadJson ?? "1");
-                    return Ok(req.RequestId, _orchestrator.SetStartupMode(sm));
+                    string raw = (req.PayloadJson ?? "1").Trim();
+                    if (raw.StartsWith('{'))
+                    {
+                        var cfg = JsonSerializer.Deserialize<StartupModeConfig>(raw);
+                        if (cfg is not null)
+                            return Ok(req.RequestId, _orchestrator.SetStartupMode(cfg.ApplyOnBoot, cfg.Mode));
+                    }
+                    var sm = JsonSerializer.Deserialize<OperatingMode>(raw);
+                    return Ok(req.RequestId, _orchestrator.SetStartupMode(true, sm));
                 }
                 case IpcConstants.CmdUpdatePreferences:
                 {
@@ -248,7 +277,8 @@ public sealed class HardwarePipeServerWorker : BackgroundService
                 case IpcConstants.CmdGetDeepDiagnostics:
                     return Ok(req.RequestId, _orchestrator.CollectDeepDiagnostics(collectedByElevatedService: true));
                 case IpcConstants.CmdShutdownService:
-                    _logger.LogInformation("Received controlled CmdShutdownService from user session; stopping cleanly with exit code 0.");
+                    _logger.LogInformation("Received controlled CmdShutdownService from user session; clearing ApExist and stopping cleanly with exit code 0.");
+                    _orchestrator.ClearApExistForShutdown();
                     _ = Task.Run(async () =>
                     {
                         await Task.Delay(80);
@@ -263,6 +293,13 @@ public sealed class HardwarePipeServerWorker : BackgroundService
         {
             return new IpcResponse { RequestId = req.RequestId, Success = false, Error = ex.Message };
         }
+    }
+
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        _suspendWatcher.Dispose();
+        _orchestrator.ClearApExistForShutdown();
+        return base.StopAsync(cancellationToken);
     }
 
     private static IpcResponse Ok(string id, object payload) =>

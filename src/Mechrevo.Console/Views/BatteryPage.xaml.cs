@@ -56,11 +56,13 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
         _suppress = true;
         bool light = _vm.IsLightTheme;
         var b = st.Battery;
+        bool unknown = b.ReadStatus == HardwareItemStatus.UnavailableRetryable;
+        BatReadRetryPanel.Visibility = unknown ? Visibility.Visible : Visibility.Collapsed;
 
-        FlushStripHelper.StyleFlushSegment(BatMode_100, BatT_100, BatD_100, b.HealthMode == BatteryHealthMode.Performance100, light);
-        FlushStripHelper.StyleFlushSegment(BatMode_80, BatT_80, BatD_80, b.HealthMode == BatteryHealthMode.Balanced80, light);
-        FlushStripHelper.StyleFlushSegment(BatMode_60, BatT_60, BatD_60, b.HealthMode == BatteryHealthMode.Healthy60, light);
-        FlushStripHelper.StyleFlushSegment(BatMode_Custom, BatT_Custom, BatD_Custom, b.HealthMode == BatteryHealthMode.Custom, light);
+        FlushStripHelper.StyleFlushSegment(BatMode_100, BatT_100, BatD_100, !unknown && b.HealthMode == BatteryHealthMode.Performance100, light);
+        FlushStripHelper.StyleFlushSegment(BatMode_80, BatT_80, BatD_80, !unknown && b.HealthMode == BatteryHealthMode.Balanced80, light);
+        FlushStripHelper.StyleFlushSegment(BatMode_60, BatT_60, BatD_60, !unknown && b.HealthMode == BatteryHealthMode.Healthy60, light);
+        FlushStripHelper.StyleFlushSegment(BatMode_Custom, BatT_Custom, BatD_Custom, !unknown && b.HealthMode == BatteryHealthMode.Custom, light);
         UpdateBatModeRail(animate: _hasShown);
 
         if (!_sliderCommitter.IsEditingOrSyncing)
@@ -110,14 +112,21 @@ public sealed partial class BatteryPage : UserControl, IConsoleModuleView
 
     private void UpdateBatModeRail(bool animate)
     {
-        int idx = _vm.State.Battery.HealthMode switch
-        {
-            BatteryHealthMode.Performance100 => 0,
-            BatteryHealthMode.Balanced80 => 1,
-            BatteryHealthMode.Healthy60 => 2,
-            _ => 3
-        };
+        int idx = _vm.State.Battery.ReadStatus == HardwareItemStatus.UnavailableRetryable
+            ? -1
+            : _vm.State.Battery.HealthMode switch
+            {
+                BatteryHealthMode.Performance100 => 0,
+                BatteryHealthMode.Balanced80 => 1,
+                BatteryHealthMode.Healthy60 => 2,
+                _ => 3
+            };
         FlushStripHelper.UpdateSlidingIndicator(BatModeStrip, BatModeRail, idx, 4, animate);
+    }
+
+    private async void BatRetryRead_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.RetrySyncHardwareAsync();
     }
 
     private void Back_Click(object sender, RoutedEventArgs e) => _navigate("overview");

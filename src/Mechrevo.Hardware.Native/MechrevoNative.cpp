@@ -185,21 +185,40 @@ MAPI int32_t __stdcall McUefiEnablePrivilege() {
     return ok ? 1 : 0;
 }
 
-MAPI int32_t __stdcall McUefiReadUniwillVar(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead) {
-    if (!buffer || bufferSize <= 0 || !outBytesRead) return 0;
+MAPI int32_t __stdcall McUefiReadVariableByGuid(const wchar_t* name, const wchar_t* guid, uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError) {
+    if (outBytesRead) *outBytesRead = 0;
+    if (outLastError) *outLastError = ERROR_SUCCESS;
+    if (!name || !name[0] || !guid || !guid[0] || !buffer || bufferSize <= 0 || !outBytesRead) {
+        if (outLastError) *outLastError = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(g_uefiMutex);
     McUefiEnablePrivilege();
-    DWORD n = GetFirmwareEnvironmentVariableW(kUniwillVarName, kUniwillVarGuid, buffer, static_cast<DWORD>(bufferSize));
+    SetLastError(ERROR_SUCCESS);
+    DWORD n = GetFirmwareEnvironmentVariableW(name, guid, buffer, static_cast<DWORD>(bufferSize));
+    DWORD err = GetLastError();
     *outBytesRead = static_cast<int32_t>(n);
+    if (outLastError) {
+        *outLastError = n > 0 ? ERROR_SUCCESS : err;
+    }
     return n > 0 ? 1 : 0;
 }
 
+MAPI int32_t __stdcall McUefiReadUniwillVarEx(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError) {
+    return McUefiReadVariableByGuid(kUniwillVarName, kUniwillVarGuid, buffer, bufferSize, outBytesRead, outLastError);
+}
+
+MAPI int32_t __stdcall McUefiReadUniwillVar(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead) {
+    uint32_t ignoredErr = 0;
+    return McUefiReadUniwillVarEx(buffer, bufferSize, outBytesRead, &ignoredErr);
+}
+
 MAPI int32_t __stdcall McUefiWriteUniwillVar(const uint8_t* buffer, int32_t bufferSize) {
-    if (!buffer || bufferSize <= 0 || bufferSize > 1024) return 0;
+    if (!buffer || bufferSize <= 0 || bufferSize > 4096) return 0;
     std::lock_guard<std::mutex> lock(g_uefiMutex);
     if (!McUefiEnablePrivilege()) return 0;
     // Guardrail: verify existing variable size matches before writing
-    std::vector<uint8_t> existing(1024);
+    std::vector<uint8_t> existing(4096);
     DWORD existingLen = GetFirmwareEnvironmentVariableW(kUniwillVarName, kUniwillVarGuid, existing.data(), static_cast<DWORD>(existing.size()));
     if (existingLen == 0 || static_cast<int32_t>(existingLen) != bufferSize) {
         return 0;

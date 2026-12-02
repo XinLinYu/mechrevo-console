@@ -58,15 +58,30 @@ public static partial class HardwareDiagnosticCollector
 
         int expectedUefiSize = Marshal.SizeOf<UniwillNvramStruct>();
         int rawUefiSize = 0;
+        uint uefiWin32Err = 0;
+        string uefiProbeDetail = "";
         UefiCapabilityDiagnostic? uefiDiag = null;
         if (uefi is not null)
         {
             try
             {
-                if (uefi.TryReadRawBytes(out var rawBytes, out rawUefiSize) && rawBytes.Length > 0 && rawUefiSize > 0)
+                var uefiRes = uefi.TryReadRawBytesDetailed(out var rawBytes);
+                rawUefiSize = uefiRes.RawSize;
+                uefiWin32Err = uefiRes.Win32Error;
+                if (uefiRes.Success && rawBytes.Length > 0 && rawUefiSize > 0)
+                {
                     uefiDiag = ParseUefiCapabilities(rawBytes, rawUefiSize);
+                    uefiProbeDetail = $"OK | Buf={uefiRes.BufferSizeUsed}B";
+                }
+                else
+                {
+                    uefiProbeDetail = ProbeFallbackUefiVariables(uefi, uefiRes);
+                }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                uefiProbeDetail = $"Exception={ex.GetType().Name}";
+            }
         }
 
         bool nativeIoctl = ec?.NativeIoctlAvailable ?? false;
@@ -80,6 +95,9 @@ public static partial class HardwareDiagnosticCollector
 
         string platformVendor = DetectPlatformVendor(cpuName, oemItems);
         var gpuBounds = ProbeGpuPowerBounds(nvControlDllReady);
+        var oemNativeModules = ProbeOemNativeModuleExports();
+        var acpiWmiClasses = ProbeRootWmiOemClasses();
+        var displayTopologyLines = GeneralDevicesEngine.ProbeOsDisplayGpuTopology().DiagnosticLines;
         var hidDevices = ProbeHidLightingDevices();
         var iccFiles = ProbeDiscoveredIccFileNames();
         var startupEntries = OemEnvironmentDiscovery.ProbeOemStartupInventory()
@@ -98,6 +116,8 @@ public static partial class HardwareDiagnosticCollector
             UefiStructAvailable = uefiDiag is not null,
             UefiRawSize = rawUefiSize,
             UefiExpectedSize = expectedUefiSize,
+            UefiWin32Error = uefiWin32Err,
+            UefiProbeDetail = uefiProbeDetail,
             OemGpuDllFound = !string.IsNullOrEmpty(OemEnvironmentDiscovery.FindOemGpuInfoDllPath()),
             NvControlDllReady = nvControlDllReady,
             OemRegistryPresent = oemRegPresent,
@@ -106,6 +126,9 @@ public static partial class HardwareDiagnosticCollector
             UefiCapabilities = uefiDiag,
             EcRegisters = ecDiag,
             GpuBounds = gpuBounds,
+            OemNativeModules = oemNativeModules,
+            AcpiWmiClasses = acpiWmiClasses,
+            DisplayTopologyLines = displayTopologyLines,
             HidLightingDevices = hidDevices,
             DiscoveredIccFiles = iccFiles,
             OemStartupEntries = startupEntries,
@@ -136,11 +159,18 @@ public static partial class HardwareDiagnosticCollector
             mergedIcc.Add(file);
 
         var btDiag = backend.Bluetooth ?? ProbeSession1BluetoothDiagnostics();
+        var mergedTopology = new List<string>(backend.DisplayTopologyLines);
+        var topoSeen = new HashSet<string>(mergedTopology, StringComparer.OrdinalIgnoreCase);
+        foreach (var line in GeneralDevicesEngine.ProbeOsDisplayGpuTopology().DiagnosticLines)
+        {
+            if (topoSeen.Add(line)) mergedTopology.Add(line);
+        }
 
         return backend with
         {
             OemStartupEntries = mergedEntries,
             DiscoveredIccFiles = mergedIcc.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList(),
+            DisplayTopologyLines = mergedTopology,
             Bluetooth = btDiag
         };
     }
@@ -159,6 +189,220 @@ public static partial class HardwareDiagnosticCollector
         {
             return null;
         }
+    }
+
+    private static string ProbeFallbackUefiVariables(IUefiTransport uefi, UefiReadResult primary)
+    {
+        var notes = new List<string> { $"Primary={primary.FailureKind}(Win32={primary.Win32Error},Buf={primary.BufferSizeUsed}B)" };
+        (string Name, string Guid)[] candidates =
+        {
+            ("UniWillVariable", "{9f33f85c-13ca-4fd1-9c4a-96217722c593}"),
+            ("OemVariable", "{9f33f85c-13ca-4fd1-9c4a-96217722c593}"),
+            ("UniwillSetup", "{9f33f85c-13ca-4fd1-9c4a-96217722c593}"),
+            ("Setup", "{ec87d643-eba4-4bb5-a1e5-3f3e36b20da9}")
+        };
+
+        foreach (var (name, guid) in candidates.Skip(1))
+        {
+            var probe = uefi.TryReadVariableByGuid(name, guid, out _);
+            if (probe.Success)
+            {
+                notes.Add($"{name}=Found({probe.RawSize}B)");
+            }
+            if (!probe.Success && probe.Win32Error != 203 && probe.Win32Error != 0)
+            {
+                notes.Add($"{name}=Err({probe.Win32Error})");
+            }
+        }
+        return string.Join(" | ", notes);
+    }
+
+    /// <summary>
+    /// Pure read-only managed PE Export Directory reader for discovered OEM hardware bridge DLLs.
+    /// NEVER calls LoadLibrary or executes any native code from third-party/OEM binaries.
+    /// </summary>
+    public static List<string> ProbeOemNativeModuleExports()
+    {
+        var results = new List<string>();
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static bool IsInterestingDll(string fileName)
+        {
+            if (fileName.StartsWith("api-ms-", StringComparison.OrdinalIgnoreCase) ||
+                fileName.StartsWith("vcruntime", StringComparison.OrdinalIgnoreCase) ||
+                fileName.StartsWith("msvcp", StringComparison.OrdinalIgnoreCase) ||
+                fileName.StartsWith("ucrt", StringComparison.OrdinalIgnoreCase) ||
+                fileName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
+                fileName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
+                fileName.StartsWith("Newtonsoft.", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            string[] tokens = { "UEFI", "WMI", "ACPI", "GPU", "EC", "BIOS", "NVRAM", "MUX", "Uniwill", "Fan", "RGB", "KB", "Light", "Control", "Driver", "Bridge", "System" };
+            return tokens.Any(t => fileName.Contains(t, StringComparison.OrdinalIgnoreCase));
+        }
+
+        foreach (var dir in OemEnvironmentDiscovery.FindOemInstallDirectories())
+        {
+            try
+            {
+                var dllPaths = new List<string>(Directory.EnumerateFiles(dir, "*.dll", SearchOption.TopDirectoryOnly));
+                foreach (var sub in Directory.EnumerateDirectories(dir))
+                {
+                    try { dllPaths.AddRange(Directory.EnumerateFiles(sub, "*.dll", SearchOption.TopDirectoryOnly)); }
+                    catch { }
+                }
+
+                foreach (var dllPath in dllPaths.OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (results.Count >= 20) break;
+                    string name = Path.GetFileName(dllPath);
+                    if (!IsInterestingDll(name) || !seenFiles.Add(name)) continue;
+
+                    var exports = ReadPeExportNames(dllPath);
+                    if (exports.Count == 0) continue;
+
+                    string preview = string.Join(", ", exports.Take(24));
+                    string suffix = exports.Count > 24 ? $" ... (+{exports.Count - 24})" : "";
+                    results.Add($"{name} ({exports.Count} exports): {preview}{suffix}");
+                }
+            }
+            catch { }
+        }
+
+        return results;
+    }
+
+    public static List<string> ReadPeExportNames(string filePath)
+    {
+        var names = new List<string>();
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var br = new BinaryReader(fs, Encoding.ASCII, leaveOpen: true);
+            if (fs.Length < 0x100 || br.ReadUInt16() != 0x5A4D) return names; // MZ
+
+            fs.Position = 0x3C;
+            int peOffset = br.ReadInt32();
+            if (peOffset <= 0 || peOffset + 0x88 > fs.Length) return names;
+
+            fs.Position = peOffset;
+            if (br.ReadUInt32() != 0x00004550) return names; // PE\0\0
+
+            _ = br.ReadUInt16(); // Machine
+            ushort numSections = br.ReadUInt16();
+            fs.Position += 12;   // TimeDateStamp + PointerToSymbolTable + NumberOfSymbols
+            ushort sizeOfOptionalHeader = br.ReadUInt16();
+            _ = br.ReadUInt16(); // Characteristics
+
+            long optStart = fs.Position;
+            ushort magic = br.ReadUInt16();
+            int exportDirRelOffset = magic == 0x20B ? 112 : (magic == 0x10B ? 96 : -1);
+            if (exportDirRelOffset < 0 || optStart + exportDirRelOffset + 8 > fs.Length) return names;
+
+            fs.Position = optStart + exportDirRelOffset;
+            uint exportRva = br.ReadUInt32();
+            uint exportSize = br.ReadUInt32();
+            if (exportRva == 0 || exportSize == 0) return names;
+
+            var sections = new List<(uint VirtualAddress, uint VirtualSize, uint RawSize, uint RawPtr)>(numSections);
+            fs.Position = optStart + sizeOfOptionalHeader;
+            for (int i = 0; i < numSections && fs.Position + 40 <= fs.Length; i++)
+            {
+                fs.Position += 8; // Name
+                uint vSize = br.ReadUInt32();
+                uint vAddr = br.ReadUInt32();
+                uint rSize = br.ReadUInt32();
+                uint rPtr = br.ReadUInt32();
+                fs.Position += 16; // Relocs/Linenumbers/Characteristics
+                sections.Add((vAddr, vSize, rSize, rPtr));
+            }
+
+            long RvaToOffset(uint rva)
+            {
+                foreach (var s in sections)
+                {
+                    uint span = Math.Max(s.VirtualSize, s.RawSize);
+                    if (rva >= s.VirtualAddress && rva < s.VirtualAddress + span)
+                    {
+                        return s.RawPtr + (rva - s.VirtualAddress);
+                    }
+                }
+                return -1;
+            }
+
+            long expOff = RvaToOffset(exportRva);
+            if (expOff < 0 || expOff + 40 > fs.Length) return names;
+
+            fs.Position = expOff + 24;
+            uint numberOfNames = Math.Min(br.ReadUInt32(), 512u);
+            _ = br.ReadUInt32(); // AddressOfFunctions
+            uint addressOfNamesRva = br.ReadUInt32();
+            long namesTableOff = RvaToOffset(addressOfNamesRva);
+            if (namesTableOff < 0 || namesTableOff + numberOfNames * 4 > fs.Length) return names;
+
+            var nameRvas = new uint[numberOfNames];
+            fs.Position = namesTableOff;
+            for (int i = 0; i < numberOfNames; i++) nameRvas[i] = br.ReadUInt32();
+
+            var sb = new StringBuilder(64);
+            foreach (uint nRva in nameRvas)
+            {
+                long strOff = RvaToOffset(nRva);
+                if (strOff < 0 || strOff >= fs.Length) continue;
+                fs.Position = strOff;
+                sb.Clear();
+                while (fs.Position < fs.Length && sb.Length < 128)
+                {
+                    int b = fs.ReadByte();
+                    if (b <= 0) break;
+                    if (b >= 0x20 && b < 0x7F) sb.Append((char)b);
+                }
+                if (sb.Length > 0) names.Add(sb.ToString());
+            }
+        }
+        catch { }
+        return names;
+    }
+
+    public static List<string> ProbeRootWmiOemClasses()
+    {
+        var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var opts = new System.Management.EnumerationOptions { Timeout = TimeSpan.FromMilliseconds(2000), ReturnImmediately = true };
+            using var searcher = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\WMI"), new ObjectQuery("SELECT * FROM meta_class"), opts);
+            foreach (ManagementBaseObject cls in searcher.Get())
+            {
+                string name = cls.ClassPath?.ClassName ?? "";
+                if (string.IsNullOrWhiteSpace(name) ||
+                    name.StartsWith("__", StringComparison.Ordinal) ||
+                    name.StartsWith("CIM_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("MS", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("Win32_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("WmiMonitor", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("EventTrace", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (name.Contains("Acpi", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Uniwill", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("TongFang", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Oem", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Gaming", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Bios", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Mux", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Nvram", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("WmiMethod", StringComparison.OrdinalIgnoreCase))
+                {
+                    classes.Add(name);
+                    if (classes.Count >= 32) break;
+                }
+            }
+        }
+        catch { }
+        return classes.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public static string DetectPlatformVendor(string? cpuName, IReadOnlyDictionary<string, string>? oemItemSupport)
@@ -572,13 +816,24 @@ public static partial class HardwareDiagnosticCollector
         sb.AppendLine("#### 底层通道细分");
         sb.AppendLine($"- `AcpiDriverIoctl` (`\\\\.\\ACPIDriver`)：`{deep.NativeAcpiIoctlReady}`");
         sb.AppendLine($"- `BiosWmiEc` (`AcpiTest_MULong`)：`{deep.BiosWmiEcReady}`");
-        sb.AppendLine($"- `UefiUniWillVariable`：`{deep.UefiStructAvailable}` (RawSize=`{deep.UefiRawSize}`, Expected=`{deep.UefiExpectedSize}`)");
+        string uefiErrPart = deep.UefiWin32Error != 0 ? $", LastError=`{deep.UefiWin32Error}`" : "";
+        string uefiDetailPart = string.IsNullOrWhiteSpace(deep.UefiProbeDetail) ? "" : $", Probe=`{deep.UefiProbeDetail}`";
+        sb.AppendLine($"- `UefiUniWillVariable`：`{deep.UefiStructAvailable}` (RawSize=`{deep.UefiRawSize}`, Expected=`{deep.UefiExpectedSize}`{uefiErrPart}{uefiDetailPart})");
         sb.AppendLine($"- `OemGpuInfoDllFound` / `NvControlDllReady`：`{deep.OemGpuDllFound}` / `{deep.NvControlDllReady}`");
         if (!deep.CollectedByElevatedService && !deep.CollectorIsAdmin && (!deep.UefiStructAvailable || !deep.NativeAcpiIoctlReady))
         {
             sb.AppendLine("- > 提示：当前为普通用户权限采集，若 `UefiUniWillVariable` 或 `EC` 显示不可用，建议以管理员运行或启用独立接管后再次复制以获取完整寄存器快照。");
         }
         sb.AppendLine();
+
+        // Active GPU & Display Topology
+        if (deep.DisplayTopologyLines.Count > 0)
+        {
+            sb.AppendLine("#### 活跃显卡与显示拓扑（只读）");
+            foreach (var line in deep.DisplayTopologyLines)
+                sb.AppendLine($"- `{OemEnvironmentDiscovery.SanitizeUserPaths(line)}`");
+            sb.AppendLine();
+        }
 
         // GPU Power & Thermal Bounds
         if (deep.GpuBounds is { } g)
@@ -677,6 +932,23 @@ public static partial class HardwareDiagnosticCollector
             sb.AppendLine($"- **电池与单区背光**：`BatUp[1977]={Hex(r.BatteryChargeLimitUp)}`, `BatDn[2000]={Hex(r.BatteryChargeLimitDn)}`, `KbBright[1932]={Hex(r.KbPowerAndBright)}`, `Rgb[1897..1899]={Dec(r.RgbLevelR)}/{Dec(r.RgbLevelG)}/{Dec(r.RgbLevelB)}`");
         }
         sb.AppendLine();
+
+        // OEM Native Bridge DLL Exports (pure read-only PE header inspection, zero LoadLibrary)
+        if (deep.OemNativeModules.Count > 0)
+        {
+            sb.AppendLine("#### 原厂硬件桥接 DLL 导出符号（纯只读 PE 解析）");
+            foreach (var mod in deep.OemNativeModules)
+                sb.AppendLine($"- `{OemEnvironmentDiscovery.SanitizeUserPaths(mod)}`");
+            sb.AppendLine();
+        }
+
+        // root\WMI OEM ACPI Classes
+        if (deep.AcpiWmiClasses.Count > 0)
+        {
+            sb.AppendLine("#### root\\WMI 原厂 ACPI / OEM 类清单（只读）");
+            sb.AppendLine($"- `{string.Join("`, `", deep.AcpiWmiClasses)}`");
+            sb.AppendLine();
+        }
 
         // USB HID Lighting / Keyboard Controllers
         sb.AppendLine("#### USB HID 键盘 / 灯光控制器（仅 VID/PID）");

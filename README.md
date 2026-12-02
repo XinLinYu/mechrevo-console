@@ -6,7 +6,7 @@
 
 **A fast, lightweight, open-source Windows 11 control center for Mechrevo (TongFang) gaming laptops — built with WinUI 3, .NET 8, and C++20.**
 
-Zero UAC prompts on launch, custom fan curves, automatic game profile switching, MUX switch, battery health limits, display color calibration, and a native Windows taskbar Bluetooth battery widget — **without uninstalling the stock OEM Control Center.**
+Zero UAC prompts on launch, hardware-truth state initialization, custom fan curves, automatic game profile switching, MUX switch, battery health limits, display color calibration, and a unified Wireless Peripherals (Bluetooth + 2.4GHz USB) taskbar battery widget — **without uninstalling the stock OEM Control Center.**
 
 <p>
   <a href="https://github.com/XinLinYu/mechrevo-console/releases/latest">
@@ -52,11 +52,11 @@ Stock OEM laptop utilities are often heavy, slow to open, trigger UAC prompts on
 | Capability | Mechrevo Console (Open Source) | Stock OEM Control Center |
 | :--- | :--- | :--- |
 | **Launch & Background Footprint** | Opens instantly with **no UAC prompt**; closing frees UI memory and keeps only a tiny tray helper | Heavy background daemons and frequent UAC / duplicate popups |
-| **Performance & Fan Curves** | 4 performance modes, CPU/GPU power & offset tuning, draggable dual fan curves with **85°C safety floor** | Basic presets, rigid UI |
+| **Performance & Fan Curves** | 4 performance modes with per-model EC watt ceilings, CPU/GPU power & offset tuning, draggable dual fan curves with **`ApExist` handshake, read-back verification & 85°C safety floor** | Basic presets, rigid UI |
 | **Game Auto-Switching** | One-click import from **Steam, Epic, Ubisoft & EA** with real `.exe` icons; respects manual switches in-game and always restores pre-game mode on exit | Manual setup or missing |
-| **Bluetooth & Taskbar Battery** | Dedicated Bluetooth device viewer (10 vector SVGs + liquid wave charging orb) + **Windows taskbar battery widget** (6 styles, auto-avoids existing icons, centered quick flyout) | Not available |
-| **Design & Experience** | Native WinUI 3 flat design, Dark / Light / System themes, 240Hz Bezier motion, `Ctrl + K` command palette | Legacy UI |
-| **Safety & Reversibility** | **3-tier compatibility gate** (Verified / Experimental Mode / Blocked); **100% snapshot-based lossless takeover** blocks all stock OEM autostart entries with 1-click restore anytime | Requires manual uninstall / repair |
+| **Wireless Peripherals & Taskbar** | Unified **Wireless Peripherals** view (Bluetooth Classic/BLE + 2.4GHz USB L1/L2 receivers, 10 vector SVGs + liquid wave orb) + **Windows taskbar battery widget** (6 styles, auto-avoidance, animated flyout) | Not available |
+| **Design & Experience** | Native WinUI 3 flat design, aluminum light-mode keyboard, reactive display canvas, theme-adaptive DPI-aware Lucide OSD, 240Hz Bezier motion with idle auto-pause, `Ctrl + K` search | Legacy UI |
+| **Safety & Reversibility** | **Hardware-truth initialization** (preserves live machine state on boot), honest three-state status (`Unavailable` / `Unsupported` / `View-Only`), unified privilege confirmation modal, **3-tier compatibility gate** & **100% lossless takeover** | Requires manual uninstall / repair |
 
 ---
 
@@ -75,23 +75,24 @@ Stock OEM laptop utilities are often heavy, slow to open, trigger UAC prompts on
 ## Key Features
 
 - **Unified Overview Dashboard**: Real-time monitoring of performance mode, CPU/GPU temperatures, clocks & wattage, dual fan RPMs, battery health, keyboard backlight, and quick hardware toggles on a single glanceable screen.
-- **Performance & Thermal Control**: Switch between Office, Balanced, Turbo, and Custom modes plus One-Click Fan Boost. Fine-tune CPU PL1/PL2/PL4 power limits, TCC offset, voltage offset, GPU clock/memory offsets, Dynamic Boost, and independent or linked dual fan curves.
+- **Performance & Thermal Control**: Switch between Office, Balanced, Turbo, and Custom modes plus One-Click Fan Boost, displaying real per-model EC watt targets and dynamic PL1/PL2/GPU TGP ceilings. Fine-tune CPU power limits, TCC offset, voltage offset (auto-gated on unsupported/AMD platforms), GPU clock/memory offsets, Dynamic Boost, and independent or linked dual fan curves — with **`EC[1857]` `ApExist` handshake, auto-switch to Custom mode on curve edits, and read-back verification**.
 - **App & Game Profile Binding**:
   - One-click **Import Platform Games** scans locally installed **Steam, Epic Games, Ubisoft Connect, and EA App** titles with real `.exe` icons, platform filters, and multi-executable selection.
   - Also supports drag-and-drop `.exe`/`.lnk` files and running app selection.
   - Automatically switches to your chosen performance profile when a game launches, respects manual mode changes while playing, and **reliably restores your pre-game baseline mode** once all bound games exit — with native Windows toast notifications.
-- **Bluetooth Device Info & Windows Taskbar Battery Widget**:
-  - Full Bluetooth device dashboard displaying connected and paired Classic & BLE peripherals (category, manufacturer, model, firmware, signal, TWS multi-cell Left/Right/Case battery), tailored minimalist SVGs across **10 device categories**, and a GPU **dual-layer interleaved liquid wave** charging orb.
-  - **Windows Taskbar Battery Strip**: Pins cleanly to the left of the Windows taskbar overflow chevron (`^`), automatically cascading left past any existing third-party taskbar icons/widgets with zero overlap. Shows only the **device type SVG + battery**, with **6 user-selectable styles** (Battery + %, Pure %, Hollow Battery with inside digits, Solid Battery with inside digits, Circular Ring with inside digits, Number + Thin Bar).
-  - Left-clicking any taskbar icon opens a flat quick flyout **horizontally centered directly above the clicked icon**; right-clicking switches styles live. Automatically hides in fullscreen games/videos and syncs instantly with Windows Dark/Light taskbar themes.
-- **Keyboard Backlight**: Interactive full-size keyboard preview with Static, Breathing, Rainbow, and Timed Cycle effects, **separate AC & Battery brightness memory**, plus lid-close and idle auto-off power saving.
+- **Wireless Peripherals & Windows Taskbar Battery Widget**:
+  - Unified **Wireless Peripherals** dashboard supporting **Bluetooth Classic / BLE** and **2.4GHz USB wireless receivers** (L1 presence + L2 cross-process HID protocol battery probing with named mutex isolation), strictly aligned with authoritative Windows link channels to eliminate ghost BLE connections, plus event-driven discovery and short-sleep grace tracking.
+  - Displays category, manufacturer, model, firmware, signal, and TWS multi-cell Left/Right/Case battery with tailored minimalist SVGs across **10 device categories** and a GPU **dual-layer interleaved liquid wave** charging orb.
+  - **Windows Taskbar Battery Strip**: Pins cleanly to the left of the Windows taskbar overflow chevron (`^`), automatically cascading left past existing third-party icons with zero overlap. Offers **6 selectable styles**, an animated flat quick flyout with vector arrow centered above the clicked icon, fullscreen auto-hide, and theme-adaptive DPI-aware Lucide OSD overlays.
+- **Keyboard Backlight**: Interactive full-size keyboard preview (with machined aluminum aesthetic in Light mode) supporting Static, Breathing, Rainbow, and Timed Cycle effects, **separate AC & Battery brightness memory**, plus lid-close and idle auto-off power saving.
 - **Battery Health Protection**: Choose `100% Full`, `80% Balanced`, `60% Longevity`, or custom charge start/stop thresholds to preserve battery lifespan during long plugged-in sessions.
-- **Display & Color Management**: 7 real-time visual presets (Standard, Vibrant, Reading, Video, Low Blue Light, Cinema, Photo), live color temperature/vibrance/contrast/gamma/RGB tuning, and one-click factory ICC color calibration loading.
-- **General & MUX Switch**: Toggle Hybrid vs Discrete-Only GPU output (with reboot confirmation), Win-key lock, Precision TouchPad, USB sleep charging, Fn-lock, webcam, hardware OSD overlay, and instant display off.
-- **Multi-Layer Hardware Safety & Deep Diagnostics**:
-  - **Three-Tier Hardware Compatibility Gate**: Dynamically reads the real PC model & panel; verified models unlock immediately, other Mechrevo / TongFang laptops default to locked with an opt-in **Experimental Compatibility Mode**, and unrelated PCs remain strictly locked to prevent unsafe hardware writes.
-  - **One-Click Privacy-Sanitized Deep Diagnostics**: Guides users to capture a complete read-only hardware report (OEM capability matrix, UEFI/EC baselines, GPU TGP bounds, HID VID/PID, plus an 8-item verification checklist) with zero personal identifiers so new models can be adapted remotely.
-  - **Thermal Floor & Battery Guardrail**: Enforces a minimum fan curve floor above 85°C, restricts high-power OC profiles on battery, and rolls back automatically after unexpected power loss or crash.
+- **Display & Color Management**: Reactive display calibration canvas with 7 real-time visual presets (Standard, Vibrant, Reading, Video, Low Blue Light, Cinema, Photo), live color temperature/vibrance/contrast/gamma/RGB tuning, and one-click factory ICC color calibration loading synchronized with live Windows WCS/GDI32 state.
+- **General & MUX Switch**: Supports both **Intel and AMD MUX** codecs with OS GPU/display topology fallback (`View-Only` when firmware does not expose software MUX switching, showing the real active mode and BIOS guidance). Actions that genuinely require elevated hardware service privileges trigger a **unified secondary-confirmation modal** (Enable Takeover / Relaunch as Administrator / Cancel) instead of forcing manual restarts. Also manages Win-key lock, Precision TouchPad, USB sleep charging, Fn-lock, AC recovery, webcam, hardware OSD overlay, and instant display off.
+- **Hardware-Truth Initialization, Safety & Deep Diagnostics**:
+  - **True Hardware State Initialization**: Cold launch synchronizes live EC, UEFI, WCS ICC, GDI32 Gamma, and OS settings directly; the elevated service defaults to **Keep Current Machine State** on boot rather than overwriting EC modes, and every hardware card honestly distinguishes `Unavailable (Retryable)`, `Unsupported`, and `View-Only`.
+  - **Three-Tier Hardware Compatibility Gate**: Dynamically reads the real PC model & panel; verified models unlock immediately, other Mechrevo / TongFang laptops offer a monotonic, cross-process locked **Experimental Compatibility Mode** that will not unexpectedly drop mid-session, and unrelated PCs remain strictly locked.
+  - **One-Click Privacy-Sanitized Deep Diagnostics**: Read-only, zero-write diagnostics capture OEM capability matrices, UEFI `Win32Error` + candidate variables, pure-managed PE export lists of OEM native modules (no DLL execution), `root\WMI` OEM ACPI classes, EC baselines, GPU TGP bounds, active GPU/display topology, and HID VID/PIDs with zero personal identifiers.
+  - **Thermal Floor & Battery Guardrail**: Enforces a minimum fan curve floor above 85°C, restricts high-power OC profiles on battery, clears `ApExist` cleanly on graceful exit, and rolls back automatically after unexpected power loss or crash.
 
 ---
 
@@ -116,7 +117,7 @@ Stock OEM laptop utilities are often heavy, slow to open, trigger UAC prompts on
 
 - **Eligible Models**: Other **TongFang / Uniwill** Mechrevo laptops (e.g., Aurora X / 极光 X, JiaoLong / 蛟龙, YaoShi / 耀世, YiLong / 翼龙, WuJie / 无界) with the stock OEM ACPI driver or Control Center environment intact.
 - **How to Try**: On first launch, the app detects the real model name and offers **Enable Experimental Compatibility Mode**. All safety guardrails (85°C thermal floor, battery power lock, crash rollback) stay active, and you can revoke or restore the stock OEM console in one click inside **My Device**.
-- **Expectations**: Intel dual-fan models sharing the same TongFang EC protocol (such as Aurora X) typically work well out of the box; models with AMD CPUs, USB HID 4-zone/per-key RGB keyboards, tri-fan/liquid cooling, or no hardware MUX may need targeted model profiles.
+- **Expectations**: Intel dual-fan models sharing the same TongFang EC protocol (such as Aurora X) typically work well out of the box. As of `v1.3.1`, AMD platforms (such as JiaoLong / 蛟龙) also benefit from AMD MUX encoding, OS display topology fallback (`View-Only` when BIOS does not expose `UniWillVariable`), RAM Fan 1.5 `ApExist` custom curve activation, dynamic EC power ceilings, and automatic voltage-offset gating; models with USB HID 4-zone/per-key RGB keyboards or tri-fan/liquid cooling may still need targeted model profiles.
 - **Unrelated PCs**: Launching on non-Mechrevo / non-TongFang PCs automatically locks all controls and background services.
 
 ### 3. Reporting Issues or Requesting New Model Adaptation (Diagnostic Report First!)
@@ -165,7 +166,7 @@ User settings, game bindings, logs, and update caches are stored in `C:\ProgramD
 
 - Windows 10 (19041+) or Windows 11 (`x64`)
 - [.NET 8 SDK (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)
-- `clang++` from LLVM-MinGW or MSYS2 UCRT64 (in `PATH`, or via `$env:MECHREVO_CLANGXX`)
+- `clang++` from LLVM-MinGW or MSYS2 UCRT64 (in `PATH`, or via `$env:MECHREVO_CLANGXX`), or Visual Studio C++ Desktop Build Tools (`cl.exe`)
 
 ```powershell
 # 1. Build C++20 native hardware bridge DLL
@@ -186,6 +187,7 @@ dotnet publish .\src\Mechrevo.Console\Mechrevo.Console.csproj -c Release -p:Plat
 
 - [Domain Glossary (`GLOSSARY.md`)](GLOSSARY.md)
 - [GM6PQ7X Hardware Protocol & Register Reference](docs/architecture/hardware-protocol-reference.md)
+- [Wireless Peripheral Protocol Reference](docs/architecture/wireless-peripheral-protocol-reference.md)
 - Architecture Decision Records (ADRs):
   - [ADR-0001: Independent Hardware Control Engine](docs/adr/0001-independent-hardware-engine.md)
   - [ADR-0002: Hybrid WinUI 3 + C++20 Stack & 3-Process Topology](docs/adr/0002-hybrid-winui3-and-split-service-topology.md)
@@ -196,6 +198,11 @@ dotnet publish .\src\Mechrevo.Console\Mechrevo.Console.csproj -c Release -p:Plat
   - [ADR-0007: Compatibility Gate, Non-Blocking Bluetooth Observer & Unified Exit Restore](docs/adr/0007-compatibility-gate-bluetooth-observer-and-binding-restore.md)
   - [ADR-0008: Zero-Injection Taskbar Bluetooth Battery Widget & Bidirectional Sync](docs/adr/0008-taskbar-bluetooth-battery-widget.md)
   - [ADR-0009: Three-Tier Compatibility Gate, Experimental Mode & Snapshot Lossless Takeover](docs/adr/0009-tiered-compatibility-and-snapshot-takeover.md)
+  - [ADR-0010: Three-Channel Native Bluetooth Observation, Atomic State & Complete Shutdown](docs/adr/0010-resilient-bluetooth-observation-atomic-state-and-complete-shutdown.md)
+  - [ADR-0011: Unified Wireless Peripheral Observer & L1/L2 USB Receiver Tiers](docs/adr/0011-unified-wireless-peripheral-observer-and-usb-receiver-tiers.md)
+  - [ADR-0012: Event-Driven Wireless Discovery, Short-Sleep Grace & Taskbar Resilience](docs/adr/0012-wireless-event-discovery-grace-and-taskbar-resilience.md)
+  - [ADR-0013: Experimental Consent Authority, Locked Read-Only Device Info & Variable UEFI MUX](docs/adr/0013-experimental-consent-authority-and-variable-uefi-mux.md)
+  - [ADR-0014: Hardware-Truth Init, Authoritative BLE Link, Fan `ApExist` Handshake & Dual-Track Elevation](docs/adr/0014-hardware-truth-init-ble-authority-and-apexist-fan.md)
 
 ```text
 src/

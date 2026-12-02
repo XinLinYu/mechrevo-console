@@ -351,9 +351,12 @@ public static partial class HardwareCompatibilityEvaluator
         return clean.Length > 22 ? clean[..22].TrimEnd() : clean;
     }
 
-    public static SmbiosIdentity ProbeCurrentSmbiosIdentity()
+    public static SmbiosIdentity ProbeCurrentSmbiosIdentity() => ProbeCurrentSmbiosIdentityDetailed().Identity;
+
+    public static (SmbiosIdentity Identity, bool AllQueriesSucceeded) ProbeCurrentSmbiosIdentityDetailed()
     {
         string sysMfg = "", sysModel = "", prodName = "", boardMfg = "", boardProd = "", biosVer = "";
+        bool csOk = false, cspOk = false, bbOk = false, biosOk = false;
 
         try
         {
@@ -364,6 +367,7 @@ public static partial class HardwareCompatibilityEvaluator
                 sysModel = o["Model"]?.ToString()?.Trim() ?? "";
                 break;
             }
+            csOk = true;
         }
         catch { }
 
@@ -375,6 +379,7 @@ public static partial class HardwareCompatibilityEvaluator
                 prodName = o["Name"]?.ToString()?.Trim() ?? "";
                 break;
             }
+            cspOk = true;
         }
         catch { }
 
@@ -387,6 +392,7 @@ public static partial class HardwareCompatibilityEvaluator
                 boardProd = o["Product"]?.ToString()?.Trim() ?? "";
                 break;
             }
+            bbOk = true;
         }
         catch { }
 
@@ -398,10 +404,11 @@ public static partial class HardwareCompatibilityEvaluator
                 biosVer = o["SMBIOSBIOSVersion"]?.ToString()?.Trim() ?? "";
                 break;
             }
+            biosOk = true;
         }
         catch { }
 
-        return new SmbiosIdentity(sysMfg, sysModel, prodName, boardMfg, boardProd, biosVer);
+        return (new SmbiosIdentity(sysMfg, sysModel, prodName, boardMfg, boardProd, biosVer), csOk && cspOk && bbOk && biosOk);
     }
 
     public static string ProbeEcFirmwareVersion()

@@ -31,6 +31,7 @@ internal sealed class TaskbarBluetoothController : IDisposable
     private CancellationTokenSource? _refreshCts;
 
     private ConsoleFullState _latestState = new();
+    private bool _hasSyncedState;
     private TaskbarBluetoothSettings _settings = new();
     private WirelessUsbOverrideSettings _usbOverrides = new();
     private BluetoothSnapshot _snapshot = new();
@@ -138,6 +139,7 @@ internal sealed class TaskbarBluetoothController : IDisposable
     {
         if (_disposed) return;
         _latestState = state;
+        _hasSyncedState = true;
         var next = (state.Preferences.TaskbarBluetooth ?? new TaskbarBluetoothSettings()).Normalized();
         var nextOverrides = (state.Preferences.WirelessUsbOverrides ?? new WirelessUsbOverrideSettings()).Normalized();
         bool overridesChanged =
@@ -202,6 +204,17 @@ internal sealed class TaskbarBluetoothController : IDisposable
     {
         var normalized = updated.Normalized();
         _settings = normalized;
+
+        if (!_hasSyncedState)
+        {
+            var disk = ConsoleStateStore.TryReadSnapshot(ConsolePaths.StateFilePath);
+            if (disk is not null)
+            {
+                _latestState = disk;
+                _hasSyncedState = true;
+            }
+        }
+
         var nextPrefs = (_latestState.Preferences ?? new AppPreferences()) with { TaskbarBluetooth = normalized };
         _latestState = _latestState with { Preferences = nextPrefs };
 
@@ -212,8 +225,8 @@ internal sealed class TaskbarBluetoothController : IDisposable
             UpdateLayoutAndVisibility();
         });
 
-        // Persist through elevated service IPC first (skipped in wireless-only sandbox); fall back to atomic read-modify-write
-        if (!_sandboxWirelessOnly)
+        // Persist through elevated service IPC only after a valid state sync; otherwise use narrow atomic update
+        if (!_sandboxWirelessOnly && _hasSyncedState)
         {
             try
             {
