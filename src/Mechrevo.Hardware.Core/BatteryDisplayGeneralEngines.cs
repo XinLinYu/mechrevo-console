@@ -193,9 +193,57 @@ public sealed class BatteryEngine
     }
 }
 
+public sealed record PrimaryDisplayModeInfo(
+    int Width,
+    int Height,
+    int CurrentRefreshHz,
+    IReadOnlyList<int> SupportedRefreshRatesHz);
+
 public sealed class DisplayColorEngine
 {
     private const string WindowsColorFolder = @"C:\Windows\System32\spool\drivers\color";
+    private const int ENUM_CURRENT_SETTINGS = -1;
+    private const uint CDS_UPDATEREGISTRY = 0x00000001;
+    private const uint CDS_TEST = 0x00000002;
+    private const int DISP_CHANGE_SUCCESSFUL = 0;
+    private const uint DM_DISPLAYFREQUENCY = 0x00400000;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODEW
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RAMP
@@ -228,6 +276,8 @@ public sealed class DisplayColorEngine
     [DllImport("Magnification.dll")] private static extern bool MagInitialize();
     [DllImport("Magnification.dll")] private static extern bool MagSetFullscreenColorEffect(ref MAGCOLOREFFECT pEffect);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint EnumDisplayDevices(string? s, uint iDevNum, ref DISPLAY_DEVICE displayDevice, uint dwFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DEVMODEW lpDevMode);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int ChangeDisplaySettingsExW(string? lpszDeviceName, ref DEVMODEW lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
     [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool InstallColorProfile(IntPtr hdc, string path);
     [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool WcsSetUsePerUserProfiles(string deviceName, uint deviceClass, uint usePerUser);
     [DllImport("Mscms.dll", CharSet = CharSet.Unicode)] private static extern bool WcsSetDefaultColorProfile(uint scope, string deviceName, uint type, uint subType, uint profileId, string profileName);
@@ -443,6 +493,112 @@ public sealed class DisplayColorEngine
             return WcsSetDefaultColorProfile(0u, monitorKey, 0u, 5u, 0u, Path.GetFileName(fullPath));
         }
         catch { return false; }
+    }
+
+    public static PrimaryDisplayModeInfo QueryPrimaryDisplayMode()
+    {
+        try
+        {
+            var cur = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+            if (!EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref cur) || cur.dmPelsWidth == 0 || cur.dmPelsHeight == 0)
+                return new PrimaryDisplayModeInfo(0, 0, 0, Array.Empty<int>());
+
+            var rates = new HashSet<int>();
+            if (cur.dmDisplayFrequency >= 30)
+                rates.Add((int)cur.dmDisplayFrequency);
+
+            var probe = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+            for (int i = 0; EnumDisplaySettingsW(null, i, ref probe); i++)
+            {
+                if (probe.dmPelsWidth == cur.dmPelsWidth &&
+                    probe.dmPelsHeight == cur.dmPelsHeight &&
+                    probe.dmBitsPerPel == cur.dmBitsPerPel &&
+                    probe.dmDisplayOrientation == cur.dmDisplayOrientation &&
+                    probe.dmDisplayFrequency >= 30)
+                {
+                    rates.Add((int)probe.dmDisplayFrequency);
+                }
+            }
+
+            var ordered = rates.OrderByDescending(r => r).ToList();
+            return new PrimaryDisplayModeInfo(
+                (int)cur.dmPelsWidth,
+                (int)cur.dmPelsHeight,
+                (int)cur.dmDisplayFrequency,
+                ordered);
+        }
+        catch
+        {
+            return new PrimaryDisplayModeInfo(0, 0, 0, Array.Empty<int>());
+        }
+    }
+
+    public static bool TrySetPrimaryRefreshRate(int targetHz, out string errorMessage)
+    {
+        errorMessage = "";
+        if (targetHz < 30 || targetHz > 1000)
+        {
+            errorMessage = "无效的刷新率档位";
+            return false;
+        }
+
+        try
+        {
+            var cur = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+            if (!EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref cur) || cur.dmPelsWidth == 0)
+            {
+                errorMessage = "无法读取主显示器当前模式";
+                return false;
+            }
+
+            if (cur.dmDisplayFrequency == (uint)targetHz)
+                return true;
+
+            DEVMODEW? matched = null;
+            var probe = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+            for (int i = 0; EnumDisplaySettingsW(null, i, ref probe); i++)
+            {
+                if (probe.dmPelsWidth == cur.dmPelsWidth &&
+                    probe.dmPelsHeight == cur.dmPelsHeight &&
+                    probe.dmBitsPerPel == cur.dmBitsPerPel &&
+                    probe.dmDisplayOrientation == cur.dmDisplayOrientation &&
+                    probe.dmDisplayFrequency == (uint)targetHz)
+                {
+                    matched = probe;
+                    break;
+                }
+            }
+
+            if (!matched.HasValue)
+            {
+                errorMessage = $"当前分辨率不支持 {targetHz}Hz";
+                return false;
+            }
+
+            var targetDm = matched.Value;
+            targetDm.dmFields |= DM_DISPLAYFREQUENCY;
+
+            int testRes = ChangeDisplaySettingsExW(null, ref targetDm, IntPtr.Zero, CDS_TEST, IntPtr.Zero);
+            if (testRes != DISP_CHANGE_SUCCESSFUL)
+            {
+                errorMessage = $"驱动预校验未通过（错误码 {testRes}）";
+                return false;
+            }
+
+            int applyRes = ChangeDisplaySettingsExW(null, ref targetDm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+            if (applyRes != DISP_CHANGE_SUCCESSFUL)
+            {
+                errorMessage = $"系统拒绝切换至 {targetHz}Hz（错误码 {applyRes}）";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            return false;
+        }
     }
 }
 

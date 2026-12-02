@@ -161,8 +161,8 @@ public sealed class LucideIcon : UserControl
                 AddPath("M7.5 15 L7.5 9 L12 12.8 L16.5 9 L16.5 15");
                 break;
             case LucideGlyph.Search:
-                AddCircle(11, 11, 7.5);
-                AddLine(20.5, 20.5, 16.5, 16.5);
+                AddCircle(11, 11.5, 7.5);
+                AddLine(20.5, 21, 16.5, 17);
                 break;
             case LucideGlyph.Plug:
                 AddLine(12, 22, 12, 17);
@@ -202,8 +202,8 @@ public sealed class LucideIcon : UserControl
                 AddLine(21, 19, 16, 19); AddLine(12, 19, 3, 19); AddLine(16, 17, 16, 21);
                 break;
             case LucideGlyph.Gauge:
-                AddLine(12, 14, 16, 10);
-                AddPath("M3.34 19 A10 10 0 1 1 20.66 19");
+                AddLine(12, 15.25, 16, 11.25);
+                AddPath("M3.34 20.25 A10 10 0 1 1 20.66 20.25");
                 break;
             case LucideGlyph.Keyboard:
                 AddRect(2, 4, 20, 16, 2);
@@ -219,9 +219,9 @@ public sealed class LucideIcon : UserControl
                 AddLine(14, 10.5, 14, 13.5);
                 break;
             case LucideGlyph.Monitor:
-                AddRect(2, 3, 20, 14, 2);
-                AddLine(8, 21, 16, 21);
-                AddLine(12, 17, 12, 21);
+                AddRect(2, 3.5, 20, 14, 2);
+                AddLine(8, 21.5, 16, 21.5);
+                AddLine(12, 17.5, 12, 21.5);
                 break;
             case LucideGlyph.Cpu:
                 AddRect(4, 4, 16, 16, 2);
@@ -241,8 +241,8 @@ public sealed class LucideIcon : UserControl
                 AddPath("M12.6 19.4 A2 2 0 1 0 14 16 L2 16");
                 break;
             case LucideGlyph.ArrowUpRight:
-                AddPath("M7 7 L17 7 L17 17");
-                AddLine(7, 17, 17, 7);
+                AddPath("M6 6 L18 6 L18 18");
+                AddLine(6, 18, 18, 6);
                 break;
             case LucideGlyph.ArrowLeft:
                 AddPath("M12 19 L5 12 L12 5");
@@ -266,18 +266,18 @@ public sealed class LucideIcon : UserControl
                 AddPath("M10 14 L15 16 L18.5 12.5");
                 break;
             case LucideGlyph.Bell:
-                AddPath("M6 8 A6 6 0 0 1 18 8 C18 15 21 17 21 17 L3 17 C3 17 6 15 6 8");
-                AddPath("M10.3 21 A1.94 1.94 0 0 0 13.7 21");
+                AddPath("M6 8.25 A6 6 0 0 1 18 8.25 C18 15.25 21 17.25 21 17.25 L3 17.25 C3 17.25 6 15.25 6 8.25");
+                AddPath("M10.3 21.25 A1.94 1.94 0 0 0 13.7 21.25");
                 break;
             case LucideGlyph.Camera:
                 AddPath("M14.5 4 L9.5 4 L7 7 L4 7 A2 2 0 0 0 2 9 L2 18 A2 2 0 0 0 4 20 L20 20 A2 2 0 0 0 22 18 L22 9 A2 2 0 0 0 20 7 L17 7 Z");
                 AddCircle(12, 13, 3);
                 break;
             case LucideGlyph.Wifi:
-                AddLine(12, 20, 12.2, 20);
-                AddPath("M2 8.82 A15 15 0 0 1 22 8.82");
-                AddPath("M5 12.86 A10 10 0 0 1 19 12.86");
-                AddPath("M8.5 16.43 A5 5 0 0 1 15.5 16.43");
+                AddLine(12, 19.5, 12.2, 19.5);
+                AddPath("M2 8.32 A15 15 0 0 1 22 8.32");
+                AddPath("M5 12.36 A10 10 0 0 1 19 12.36");
+                AddPath("M8.5 15.93 A5 5 0 0 1 15.5 15.93");
                 break;
             case LucideGlyph.Bluetooth:
                 AddPath("M7 7 L17 17 L12 22 L12 2 L17 7 L7 17");
@@ -290,8 +290,8 @@ public sealed class LucideIcon : UserControl
                 AddPath("M9 12 L11 14 L15 10");
                 break;
             case LucideGlyph.Copy:
-                AddRect(8, 8, 13, 13, 2);
-                AddPath("M4 16 C2.9 16 2 15.1 2 14 L2 4 C2 2.9 2.9 2 4 2 L14 2 C15.1 2 16 2.9 16 4");
+                AddRect(8, 8.5, 13, 13, 2);
+                AddPath("M4 16.5 C2.9 16.5 2 15.6 2 14.5 L2 4.5 C2 3.4 2.9 2.5 4 2.5 L14 2.5 C15.1 2.5 16 3.4 16 4.5");
                 break;
             case LucideGlyph.RotateCcw:
                 AddPath("M3 12 A9 9 0 1 0 12 3 A9.75 9.75 0 0 0 5.26 5.74 L3 8");
@@ -305,14 +305,14 @@ public sealed class LucideIcon : UserControl
                 AddPath("M12 3 L14.1 9.9 L21 12 L14.1 14.1 L12 21 L9.9 14.1 L3 12 L9.9 9.9 Z");
                 break;
             case LucideGlyph.Laptop:
-                AddPath("M20 16 L20 7 A2 2 0 0 0 18 5 L6 5 A2 2 0 0 0 4 7 L4 16");
-                AddPath("M2 16 L22 16 L20.7 19.2 A1 1 0 0 1 19.8 19.8 L4.2 19.8 A1 1 0 0 1 3.3 19.2 Z");
+                AddPath("M20 15.6 L20 6.6 A2 2 0 0 0 18 4.6 L6 4.6 A2 2 0 0 0 4 6.6 L4 15.6");
+                AddPath("M2 15.6 L22 15.6 L20.7 18.8 A1 1 0 0 1 19.8 19.4 L4.2 19.4 A1 1 0 0 1 3.3 18.8 Z");
                 break;
             case LucideGlyph.Zap:
                 AddPath("M13 2 L4 14 L11 14 L10 22 L20 10 L13 10 Z");
                 break;
             case LucideGlyph.Check:
-                AddPath("M20 6 L9 17 L4 12");
+                AddPath("M20 6.5 L9 17.5 L4 12.5");
                 break;
             case LucideGlyph.Close:
                 AddLine(18, 6, 6, 18);
@@ -345,12 +345,12 @@ public sealed class LucideIcon : UserControl
                 AddLine(14, 11, 14, 17);
                 break;
             case LucideGlyph.FolderOpen:
-                AddPath("M4 20 L19.2 20 A1.8 1.8 0 0 0 21 18.5 L22 10.5 A1.5 1.5 0 0 0 20.5 9 L11 9 L9 6 L3.5 6 A1.5 1.5 0 0 0 2 7.5 L2 18 A2 2 0 0 0 4 20 Z");
+                AddPath("M4 19 L19.2 19 A1.8 1.8 0 0 0 21 17.5 L22 9.5 A1.5 1.5 0 0 0 20.5 8 L11 8 L9 5 L3.5 5 A1.5 1.5 0 0 0 2 6.5 L2 17 A2 2 0 0 0 4 19 Z");
                 break;
             case LucideGlyph.AlertTriangle:
-                AddPath("M10.3 3.8 L2.2 18 A2 2 0 0 0 3.9 21 L20.1 21 A2 2 0 0 0 21.8 18 L13.7 3.8 A2 2 0 0 0 10.3 3.8 Z");
-                AddLine(12, 9.5, 12, 13.5);
-                AddLine(12, 17, 12.05, 17);
+                AddPath("M10.3 3.2 L2.2 17.4 A2 2 0 0 0 3.9 20.4 L20.1 20.4 A2 2 0 0 0 21.8 17.4 L13.7 3.2 A2 2 0 0 0 10.3 3.2 Z");
+                AddLine(12, 8.9, 12, 12.9);
+                AddLine(12, 16.4, 12.05, 16.4);
                 break;
             case LucideGlyph.AutoTheme:
                 AddCircle(12, 12, 8.5);
@@ -384,9 +384,9 @@ public sealed class LucideIcon : UserControl
                 AddPath("M16 16 L21 16 L21 21");
                 break;
             case LucideGlyph.ExternalLink:
-                AddPath("M15 3 L21 3 L21 9");
-                AddLine(10, 14, 21, 3);
-                AddPath("M18 13 L18 19 A2 2 0 0 1 16 21 L5 21 A2 2 0 0 1 3 19 L3 8 A2 2 0 0 1 5 6 L11 6");
+                AddPath("M15 2.5 L21 2.5 L21 8.5");
+                AddLine(10, 13.5, 21, 2.5);
+                AddPath("M18 12.5 L18 18.5 A2 2 0 0 1 16 20.5 L5 20.5 A2 2 0 0 1 3 18.5 L3 7.5 A2 2 0 0 1 5 5.5 L11 5.5");
                 break;
             case LucideGlyph.Loader:
                 AddPath("M21 12 A9 9 0 1 1 12 3");

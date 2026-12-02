@@ -6,9 +6,9 @@
 
 ## 一、通用安全与访问约束（全协议强制遵守）
 
-1. **只读优先与共享访问**：打开 Win32 HID 设备句柄统一使用 `FILE_SHARE_READ | FILE_SHARE_WRITE`，不请求独占访问；纯被动心跳协议（雷柏 `0x24AE`、Glorious `0x06 0xFB`、DualSense/DS4 输入报）仅执行非阻塞读取，**不写入任何输出/特征帧**。
-2. **白名单准入与严格帧校验**：所有主动查询型 L2 协议必须同时匹配已验证 `VID`（及对应受支持 `PID` / `UsagePage`），且回包必须通过 Report ID、命令回显、校验和（XOR / `0x55` 模和）与范围边界（`0 <= pct <= 100`）校验，任意校验失败一律丢弃，绝不展示脏值。
-3. **超时、节流与自动熔断**：单设备单次查询硬超时 `<= 800 ms`，总并发受控；常规轮询间隔 `60 s`（仅页面前台可见或任务栏开启且非全屏时触发），USB 插拔事件经 `450 ms` 防抖后触发即时刷新；若某设备连续 3 次返回 `ERROR_SHARING_VIOLATION` / 超时 / 异常帧，则自动熔断降级回 **L1 接收器已接入** 状态，避免与官方驱动（G HUB / Synapse / Armoury Crate 等）竞争。
+1. **只读优先、共享访问与跨进程互斥**：打开 Win32 HID 设备句柄统一使用 `FILE_SHARE_READ | FILE_SHARE_WRITE`，不请求独占访问；纯被动心跳协议（雷柏 `0x24AE`、Glorious `0x06 0xFB`、DualSense/DS4 输入报）仅执行非阻塞读取，**不写入任何输出/特征帧**；所有主动写入型 L2 协议在发包前后按物理接收器粒度（`Local\MechrevoConsole.UsbHidL2.<VID>_<PID>`）通过跨进程命名互斥锁串行化（带短超时，争用超时直接保留既有 L2 状态且不计入硬件熔断），避免 `Mechrevo.Console` 与 `Mechrevo.TrayOsd` 在 Windows HID 广播模型下发生同句柄并发串包。
+2. **白名单准入与严格帧校验**：所有主动查询型 L2 协议必须同时匹配已验证 `VID`（及对应受支持 `PID` / `UsagePage`），且回包必须通过 Report ID、命令回显、校验和（XOR / `0x55` 模和）、状态枚举/位掩码边界与范围边界（`0 <= pct <= 100`）校验，任意校验失败一律丢弃，绝不展示脏值。
+3. **超时、增量事件过滤与自动熔断**：单设备单次查询硬超时 `<= 800 ms`，总并发受控；常规轮询沿用前台 15s / 后台任务栏 30s 深度节拍（离页或主屏全屏暂停），USB 插拔事件防抖与到达后稳态重试（`+1.6s`、`+4.2s`）仅增量探测新增、离线或缺失电量的接收器，近期已健康在线的 L2 接收器直接沿用快照不重复发包；若某设备连续 3 次返回 `ERROR_SHARING_VIOLATION` / 超时 / 异常帧，则自动熔断降级回 **L1 接收器已接入** 状态，避免与官方驱动（G HUB / Synapse / Armoury Crate 等）竞争。
 
 ---
 
@@ -31,7 +31,7 @@
   - Logi Bolt（`Bolt 无线接收器`，支持 1 拖 6）：`0xC548`
   - Unifying（`2.4G 接收器`，支持 1 拖 6）：`0xC52B`、`0xC52F`、`0xC532`
   - LIGHTSPEED 耳机接收器：`0x0A66`（G533）、`0x0A89`（G935）、`0x0AB5`（G733）、`0x0ABA`（G Pro X Wireless）、`0x0AC4`（G535）、`0x0AF7`（G Pro X 2）等
-- **帧结构**：Short Report `0x10`（7 字节） / Long Report `0x11`（20 字节）；Byte 1 为 `deviceIndex`（一拖多接收器枚举 `0x01..0x06`，单直连/耳机尝试 `0xFF` 与 `0x01`）；Byte 2 为动态 `featureIndex`；Byte 3 高 4 位为 `functionId`、低 4 位为 `swId`（使用固定非零标识如 `0x0A` 以区分己方回包与 G HUB 回包！）。
+- **帧结构与防串包校验**：Short Report `0x10`（7 字节） / Long Report `0x11`（20 字节）；Byte 1 为 `deviceIndex`（一拖多接收器枚举 `0x01..0x06`，单直连/耳机尝试 `0xFF` 与 `0x01`）；Byte 2 为动态 `featureIndex`；Byte 3 高 4 位为 `functionId`、低 4 位为 `swId`（按进程隔离分配，如 `Mechrevo.Console` 使用 `0x0A/0x0C`、`Mechrevo.TrayOsd` 使用 `0x0B/0x0D`，避开 G HUB 常用的 `0x01..0x07` 与跨进程碰撞）。查询 `IRoot (0x0000)` 解析 `0x0005`/`0x0003`/`0x1004` 等索引时强制校验索引唯一性；解析 `0x1004`（`UnifiedBattery`）严格校验 `coarseLevel` 高 4 位为 0、`chargingStatus <= 4` 及扩展位 `<= 1`，彻底杜绝 `0x0003`（`DeviceFwVersion`）Bootloader 帧（如 `01-42-4C-...`）被误解析为 `1%`。
 - **核心 Feature ID（均通过 `0x0000` IRoot 动态查询索引）**：
   - `0x0005`（`DeviceNameType`）：获取真实外设名称（如 `PRO X SUPERLIGHT 2`）与设备类型（鼠标/键盘/耳机等）。
   - `0x0003`（`DeviceFwVersion`）：获取固件版本号与硬件版本。
@@ -129,8 +129,9 @@
 ---
 
 ### 协议族 12 — 2.4G 无线游戏手柄原生协议
-- **Xbox 无线适配器（Microsoft 2.4G 专有无线）**：直接调用 Windows 官方 `XInputGetBatteryInformation`（`xinput1_4.dll`），零风险获取 4 档电量（空/低/中/满，映射为诚实档位展示）与电池类型。
+- **Xbox 无线适配器（Microsoft 2.4G 专有无线，`VID 0x045E`）**：优先调用 Windows 官方现代 **`Windows.Gaming.Input.RawGameController`**（启动预热约 100ms 异步枚举），直接获取 `IsWireless`、精确子手柄 `PID`（映射如 `0x0B00` Elite Series 2 / `0x0B12` Series X|S 等真实型号）与 `TryGetBatteryReport()` 精确百分比及充放电状态；通过 PnP 父节点隔离 `PID_02E6 / 0x02FE / 0x02F9` 适配器下派生的全部子 HID 节点（含 `0x0B00` 手柄与 `0x0B02` 辅助键盘接口），并按物理父总线与蓝牙专属 PID 严格区分 2.4G 与蓝牙（蓝牙连入手柄绝不重复生成 2.4G 条目，可借用 WGI 补齐蓝牙电量）。仅在 WGI 无返回时回退至 `xinput1_4.dll`（`XInputGetState` + `XInputGetBatteryInformation` 4 档映射，且排除有线 `0x01` 并兼容 Win11 24H2 `xinputhid` 下在线却报 `0x00` 的异常场景）。
 - **Sony DualShock 4 / DualSense（`VID 0x054C`）**：纯被动解析标准 Input Report `0x01`（DS4 位于 Payload Byte 30，低 4 位为 0–10 档电量、Bit 4 为 USB 供电标志；DualSense 位于 Payload Byte 53–54 电量档位与充电标志）。
+- **第三方 2.4G X360 伪装接收器边界（如飞智 `VID_045E&PID_028E` 纯 XInput 模式）**：部分第三方 2.4G 手柄在 PC XInput 模式下将全部 USB 接口声明为微软有线 Xbox 360 专有类（`Class 0xFF`、`xusb22.sys` 独占，无任何 `Class 0x03` 厂商 HID 端点或标准 HID 电源页），且 `XInputGetBatteryInformation` 恒返回 `BATTERY_TYPE_WIRED (0x01)` 与满电假值。此类设备在无驱动替换前提下无法无侵入读取真实电量与远端开关机态，因此严格保持诚实 L1「接收器已接入 / 暂不支持电量」，并依据 `BusReportedDeviceDesc` / 序列号元数据还原真实第三方品牌（如 `Flydigi`）而非按 `VID_045E` 误归属 `Microsoft`。
 
 ---
 

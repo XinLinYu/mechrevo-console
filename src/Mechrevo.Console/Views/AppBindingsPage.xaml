@@ -19,21 +19,21 @@
       <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
         <Button x:Name="ImportGamesBtn" Click="OpenPlatformImport_Click" Style="{StaticResource FlatActionButtonStyle}"
                 Background="{ThemeResource AccentTealWashBrush}" BorderBrush="{ThemeResource AccentTealBrush}">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <ctrl:LucideIcon x:Name="ImportGamesIco" Glyph="Gamepad" IconSize="14" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="导入平台游戏" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="导入平台游戏" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
         <Button x:Name="PickRunningBtn" Click="OpenRunningPicker_Click" Style="{StaticResource FlatActionButtonStyle}">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Activity" IconSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="运行中程序" FontSize="12" />
+            <TextBlock Text="运行中程序" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
         <Button x:Name="BrowseExeBtn" Click="BrowseExe_Click" Style="{StaticResource FlatActionButtonStyle}">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="FolderOpen" IconSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="添加程序" FontSize="12" />
+            <TextBlock Text="添加程序" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
       </StackPanel>
@@ -110,7 +110,7 @@
           <Grid Grid.Row="0" Padding="20,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Activity" IconSize="15" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="选择当前正在运行的程序" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+              <TextBlock Text="选择当前正在运行的程序" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
             <Button Click="CloseRunningPicker_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
@@ -158,9 +158,9 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
               <Button x:Name="RescanGamesBtn" Click="RescanPlatformGames_Click" Style="{StaticResource FlatActionButtonStyle}" Height="26" Padding="9,0">
-                <StackPanel Orientation="Horizontal" Spacing="5">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                   <ctrl:LucideIcon x:Name="RescanGamesIco" Glyph="RefreshCw" IconSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
-                  <TextBlock Text="重新扫描" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock Text="重新扫描" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
               <Button Click="ClosePlatformImport_Click" Style="{StaticResource FlatLinkButtonStyle}" VerticalAlignment="Center">
@@ -191,7 +191,7 @@
                   Background="{ThemeResource AccentTealWashBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="13.5" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock x:Name="ImportNoticeText" Text="" FontSize="12" Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap" />
+              <TextBlock x:Name="ImportNoticeText" Text="" FontSize="12" Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
             </StackPanel>
           </Border>
 
@@ -261,7 +261,7 @@
                     Background="{ThemeResource AccentTealWashStrongBrush}" IsEnabled="False">
               <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <ctrl:LucideIcon x:Name="ConfirmImportIco" Glyph="Check" IconSize="13.5" Foreground="{ThemeResource AccentTealBrush}" />
-                <TextBlock x:Name="ConfirmImportText" Text="导入所选 (0)" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+                <TextBlock x:Name="ConfirmImportText" Text="导入所选 (0)" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
           </Grid>

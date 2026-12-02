@@ -25,30 +25,30 @@
         <Rectangle Width="1" Height="14" Fill="{ThemeResource HairlineStrongBrush}" VerticalAlignment="Center" />
 
         <Button x:Name="ManageUsbBtn" Click="OpenUsbManage_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center" ToolTipService.ToolTip="手动纳管未自动识别的外部 USB 接收器或忽略有线键鼠">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <ctrl:LucideIcon x:Name="ManageUsbIco" Glyph="Usb" IconSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="USB 接收器" FontSize="12" />
+            <TextBlock Text="USB 接收器" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
 
         <Button x:Name="TaskbarSettingsBtn" Click="OpenTaskbarSettings_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <Ellipse x:Name="TaskbarStatusDot" Width="6" Height="6" Fill="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
             <ctrl:LucideIcon x:Name="TaskbarSettingsIco" Glyph="Monitor" IconSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="任务栏显示" FontSize="12" />
+            <TextBlock Text="任务栏显示" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
 
         <Button x:Name="RefreshBtBtn" Click="RefreshBt_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <ctrl:LucideIcon x:Name="RefreshBtIco" Glyph="RefreshCw" IconSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-            <TextBlock Text="刷新" FontSize="12" />
+            <TextBlock Text="刷新" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
 
         <Button x:Name="OpenSysBtBtn" Click="OpenSystemBluetooth_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" Spacing="6">
-            <TextBlock Text="系统蓝牙设置" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <TextBlock Text="系统蓝牙设置" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
             <ctrl:LucideIcon x:Name="OpenSysBtIco" Glyph="ExternalLink" IconSize="12.5" Foreground="{ThemeResource TextSecondaryBrush}" />
           </StackPanel>
         </Button>
@@ -186,15 +186,15 @@
             <TextBlock Text="设备详细信息" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
               <Button x:Name="CopyUsbDiagBtn" Click="CopyUsbDiag_Click" Visibility="Collapsed" Style="{StaticResource FlatActionButtonStyle}" Height="24" Padding="10,0" ToolTipService.ToolTip="复制去敏后的 VID/PID 与 HID UsagePage 特征，方便补充新协议">
-                <StackPanel Orientation="Horizontal" Spacing="5">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                   <ctrl:LucideIcon x:Name="CopyUsbDiagIco" Glyph="Usb" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
-                  <TextBlock Text="复制诊断特征" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+                  <TextBlock Text="复制诊断特征" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
               <Button x:Name="CopyBtInfoBtn" Click="CopyBtInfo_Click" Style="{StaticResource FlatActionButtonStyle}" Height="24" Padding="10,0">
-                <StackPanel Orientation="Horizontal" Spacing="5">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                   <ctrl:LucideIcon x:Name="CopyBtInfoIco" Glyph="Copy" IconSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
-                  <TextBlock Text="复制信息" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                  <TextBlock Text="复制信息" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
             </StackPanel>
@@ -380,7 +380,7 @@
                       <ctrl:LucideIcon Glyph="Minus" IconSize="11" Foreground="{ThemeResource TextPrimaryBrush}" />
                     </Button>
                     <TextBlock x:Name="TaskbarOffsetText" Text="0 px" Width="46" TextAlignment="Center"
-                               FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold"
+                               FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="SemiBold" Padding="0"
                                Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
                     <Button Click="TaskbarOffsetLeft_Click" Style="{StaticResource FlatActionButtonStyle}" Height="26" Width="26" Padding="0" ToolTipService.ToolTip="向左移 8 像素">
                       <ctrl:LucideIcon Glyph="Plus" IconSize="11" Foreground="{ThemeResource TextPrimaryBrush}" />
@@ -422,7 +422,7 @@
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Left">
               <ctrl:LucideIcon Glyph="Usb" IconSize="15" Foreground="{ThemeResource AccentTealBrush}" />
               <TextBlock Text="USB 接收器管理" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-              <TextBlock x:Name="UsbManageCountText" Text="0 个设备" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="UsbManageCountText" Text="0 个设备" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
             </StackPanel>
             <Button Click="CloseUsbManage_Click" Style="{StaticResource FlatLinkButtonStyle}" Width="30" Height="30" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Close" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />

@@ -26,6 +26,28 @@ internal static class TaskbarProbeHelper
     private const int DWMWA_CLOAKED = 14;
     private const uint MONITOR_DEFAULTTOPRIMARY = 1;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_EX_TRANSPARENT = 0x00000020;
+    private const long WS_EX_LAYERED = 0x00080000;
+    private const uint GW_HWNDPREV = 3;
+
+    private static readonly HashSet<string> IgnoredFullscreenClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow",
+        "XamlExplorerHostIslandWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "NotifyIconOverflowWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+        "ApplicationManager_DesktopShellWindow",
+        "TaskListThumbnailWnd",
+        "Shell_InputSwitchTopLevelWindow",
+        "Xaml_WindowedPopupClass"
+    };
 
     private static readonly HashSet<string> IgnoredShellChildClasses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -110,6 +132,18 @@ internal static class TaskbarProbeHelper
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    private static long GetWindowExStyle(IntPtr hWnd) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64() : GetWindowLong32(hWnd, GWL_EXSTYLE);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -218,26 +252,55 @@ internal static class TaskbarProbeHelper
         return new ScreenRect(b.Left, b.Top, b.Right, b.Bottom);
     }
 
+    public static bool IsTaskbarForeground(IntPtr shellTrayHwnd) =>
+        shellTrayHwnd != IntPtr.Zero && GetForegroundWindow() == shellTrayHwnd;
+
+    public static bool IsWindowCoveredByTaskbar(IntPtr widgetHwnd, IntPtr shellTrayHwnd)
+    {
+        if (widgetHwnd == IntPtr.Zero || shellTrayHwnd == IntPtr.Zero)
+            return false;
+
+        // Walk upward in Z-order from widgetHwnd; if shellTrayHwnd appears above us, the taskbar is covering our strip.
+        IntPtr cur = GetWindow(widgetHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard++ < 256)
+        {
+            if (cur == shellTrayHwnd)
+                return true;
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+        return false;
+    }
+
     private static bool IsFullscreenForegroundActive(IntPtr shellTrayHwnd, ScreenRect primaryMonitor)
     {
         try
         {
             if (SHQueryUserNotificationState(out int state) == 0)
             {
-                // 2 = QUNS_BUSY (fullscreen), 3 = QUNS_RUNNING_D3D_FULL_SCREEN, 4 = QUNS_PRESENTATION_MODE
-                if (state is 2 or 3 or 4)
+                // Only treat exclusive D3D fullscreen (3) and presentation mode (4) as hard fullscreen.
+                // Do NOT blindly treat QUNS_BUSY (2) as fullscreen because Windows 11 reports QUNS_BUSY for
+                // secondary-monitor fullscreen apps, shell overlays, Game Bar, and transient transitions.
+                if (state is 3 or 4)
                     return true;
             }
 
             IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == shellTrayHwnd)
+            if (fg == IntPtr.Zero || fg == shellTrayHwnd || !IsWindowVisible(fg) || IsIconic(fg) || IsWindowCloaked(fg))
+                return false;
+
+            // Ignore fullscreen apps running on a DIFFERENT monitor than the primary taskbar
+            IntPtr trayMon = MonitorFromWindow(shellTrayHwnd, MONITOR_DEFAULTTONEAREST);
+            IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if (trayMon != IntPtr.Zero && fgMon != IntPtr.Zero && trayMon != fgMon)
                 return false;
 
             string cls = GetWindowClassName(fg);
-            if (cls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
-                cls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) ||
-                cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
-                cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
+            if (IgnoredFullscreenClasses.Contains(cls))
+                return false;
+
+            long exStyle = GetWindowExStyle(fg);
+            if ((exStyle & WS_EX_LAYERED) != 0 && (exStyle & WS_EX_TRANSPARENT) != 0)
                 return false;
 
             if (GetWindowRect(fg, out var r))

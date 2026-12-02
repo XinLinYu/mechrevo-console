@@ -14,34 +14,68 @@
     <!-- Flush 48px Single-Line Page Header -->
     <Grid x:Name="BandHeader" Grid.Row="0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
       <TextBlock Text="常规与显卡" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
-      <TextBlock x:Name="GenMuxStatus" Text="混合输出" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+      <TextBlock x:Name="GenMuxStatus" Text="混合输出" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" VerticalAlignment="Center" HorizontalAlignment="Right" />
     </Grid>
 
-    <!-- Full-Bleed 2-Column Graphics Switch Strip with Sliding Top 2px Rail (Case 1) -->
-    <Grid x:Name="MuxStrip" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+    <!-- Full-Bleed Enlarged 2-Column Graphics Switch Strip with Sliding Top 2px Rail (Q5-A) -->
+    <Grid x:Name="MuxStrip" Grid.Row="1" Height="100" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
 
       <Button x:Name="MuxHybridBtn" Grid.Column="0" Click="SelectHybridMux_Click" Style="{StaticResource FlushCellButtonStyle}"
-              BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="24,16">
-        <Grid>
-          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-            <ctrl:LucideIcon x:Name="MuxHybridIco" Glyph="Battery" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock x:Name="MuxHybridTitle" Text="混合输出" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+              BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="26,0">
+        <Grid ColumnSpacing="16">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+
+          <Border x:Name="MuxHybridIconBox" Grid.Column="0" Width="46" Height="46"
+                  Background="{ThemeResource AccentTealWashStrongBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1"
+                  VerticalAlignment="Center">
+            <ctrl:LucideIcon x:Name="MuxHybridIco" Glyph="Battery" IconSize="24" Foreground="{ThemeResource AccentTealBrush}" />
+          </Border>
+
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+            <TextBlock x:Name="MuxHybridTitle" Text="混合输出" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            <TextBlock Text="iGPU + dGPU" FontFamily="{StaticResource MonoFont}" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-          <TextBlock Text="iGPU + dGPU" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+          <Border x:Name="MuxHybridActiveBadge" Grid.Column="2" CornerRadius="3" Padding="9,3"
+                  Background="{ThemeResource AccentTealWashStrongBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1"
+                  VerticalAlignment="Center">
+            <TextBlock Text="当前生效" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+          </Border>
         </Grid>
       </Button>
 
-      <Button x:Name="MuxDiscreteBtn" Grid.Column="1" Click="SelectDiscreteMux_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="24,16">
-        <Grid>
-          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-            <ctrl:LucideIcon x:Name="MuxDiscreteIco" Glyph="Zap" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
-            <TextBlock x:Name="MuxDiscreteTitle" Text="独显直连" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <Button x:Name="MuxDiscreteBtn" Grid.Column="1" Click="SelectDiscreteMux_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="26,0">
+        <Grid ColumnSpacing="16">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+
+          <Border x:Name="MuxDiscreteIconBox" Grid.Column="0" Width="46" Height="46"
+                  Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineStrongBrush}" BorderThickness="1"
+                  VerticalAlignment="Center">
+            <ctrl:LucideIcon x:Name="MuxDiscreteIco" Glyph="Zap" IconSize="24" Foreground="{ThemeResource TextSecondaryBrush}" />
+          </Border>
+
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+            <TextBlock x:Name="MuxDiscreteTitle" Text="独显直连" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock Text="dGPU → 内屏 · 重启生效" FontFamily="{StaticResource MonoFont}" FontSize="12.5" Foreground="{ThemeResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-          <TextBlock Text="dGPU → 内屏 · 重启生效" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+          <Border x:Name="MuxDiscreteActiveBadge" Grid.Column="2" Visibility="Collapsed" CornerRadius="3" Padding="9,3"
+                  Background="{ThemeResource AccentTealWashStrongBrush}" BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1"
+                  VerticalAlignment="Center">
+            <TextBlock Text="当前生效" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
+          </Border>
         </Grid>
       </Button>
 
@@ -71,7 +105,7 @@
         <Grid Grid.Row="0" Padding="24,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Sliders" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="机身快捷键" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock Text="机身快捷键" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
           </StackPanel>
           <StackPanel x:Name="GenLeftSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
             <ctrl:LucideIcon x:Name="GenLeftSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -143,7 +177,7 @@
         <Grid Grid.Row="0" Padding="24,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Laptop" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
-            <TextBlock Text="设备与电源" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock Text="设备与电源" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
           </StackPanel>
           <StackPanel x:Name="GenRightSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
             <ctrl:LucideIcon x:Name="GenRightSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -178,8 +212,8 @@
         <Grid Grid.Row="4" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel VerticalAlignment="Center" Spacing="4">
             <Grid>
-              <TextBlock Text="屏幕亮度" FontSize="12.5" Foreground="{ThemeResource TextPrimaryBrush}" />
-              <TextBlock x:Name="BrightnessValText" Text="80%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" />
+              <TextBlock Text="屏幕亮度" FontSize="12.5" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="BrightnessValText" Text="80%" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" />
             </Grid>
             <Slider x:Name="BrightnessSlider" Minimum="10" Maximum="100" Value="80" ValueChanged="BrightnessSlider_ValueChanged" />
           </StackPanel>
@@ -204,13 +238,13 @@
           <Button x:Name="DisplayOffBtn" Grid.Column="0" Click="DisplayOffBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
             <StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Moon" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-              <TextBlock Text="立即熄屏" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+              <TextBlock Text="立即熄屏" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
           <Button x:Name="PowerSettingsBtn" Grid.Column="1" Click="OpenPowerSettings_Click" Style="{StaticResource FlushCellButtonStyle}">
             <StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Power" IconSize="14" Foreground="{ThemeResource TextSecondaryBrush}" />
-              <TextBlock Text="系统电源选项" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+              <TextBlock Text="系统电源选项" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
         </Grid>

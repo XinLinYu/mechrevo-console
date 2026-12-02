@@ -159,7 +159,7 @@ public sealed class LiquidBatteryOrbControl : UserControl
     {
         var ds = args.DrawingSession;
         bool light = _isLightTheme;
-        ds.Clear(light ? Colors.White : Color.FromArgb(255, 17, 19, 24));
+        ds.Clear(Colors.Transparent);
         ds.Antialiasing = CanvasAntialiasing.Antialiased;
 
         float size = MathF.Min((float)sender.Size.Width, (float)sender.Size.Height);
@@ -202,7 +202,7 @@ public sealed class LiquidBatteryOrbControl : UserControl
             using (ds.CreateLayer(1f, clipGeom))
             {
                 // Back liquid wave (interleaved opposite drift & phase)
-                byte backAlpha = !_isConnected ? (byte)42 : (light ? (byte)74 : (byte)88);
+                byte backAlpha = !_isConnected ? (byte)38 : (light ? (byte)56 : (byte)76);
                 var backCol = Color.FromArgb(backAlpha, accent.R, accent.G, accent.B);
                 using (var backWave = BuildWaveGeometry(sender, cx - innerR - 4f, cx + innerR + 4f, bottomY + 4f,
                            baseWaterY - (_isCharging ? 1.2f : 0f), activeAmp * 0.92f, frequency: 0.068f, phase: _phaseBack + 1.4f))
@@ -211,7 +211,7 @@ public sealed class LiquidBatteryOrbControl : UserControl
                 }
 
                 // Front liquid wave (interleaved main crest)
-                byte frontAlpha = !_isConnected ? (byte)64 : (light ? (byte)132 : (byte)154);
+                byte frontAlpha = !_isConnected ? (byte)58 : (light ? (byte)102 : (byte)134);
                 var frontCol = Color.FromArgb(frontAlpha, accent.R, accent.G, accent.B);
                 using (var frontWave = BuildWaveGeometry(sender, cx - innerR - 4f, cx + innerR + 4f, bottomY + 4f,
                            baseWaterY + (_isCharging ? 1.0f : 0f), activeAmp, frequency: 0.082f, phase: _phaseFront))
@@ -260,15 +260,6 @@ public sealed class LiquidBatteryOrbControl : UserControl
                     ? "充电中"
                     : (_targetPercent.Value <= 20 ? "电量偏低" : "剩余电量");
 
-        // Subtle readability pill behind text when liquid crosses center so numbers stay crisp in both Light & Dark themes
-        if (_targetPercent.HasValue && _displayPercent is > 28f and < 85f)
-        {
-            Color scrim = light
-                ? Color.FromArgb(148, 255, 255, 255)
-                : Color.FromArgb(135, 17, 19, 24);
-            ds.FillRoundedRectangle(cx - 30f, cy - 17f, 60f, 34f, 10f, 10f, scrim);
-        }
-
         using var numFmt = new CanvasTextFormat
         {
             FontFamily = "Cascadia Mono",
@@ -302,7 +293,7 @@ public sealed class LiquidBatteryOrbControl : UserControl
             ? (light ? Color.FromArgb(255, 21, 128, 61) : Color.FromArgb(255, 134, 239, 172))
             : (_isConnected && _targetPercent.HasValue && _targetPercent.Value <= 20)
                 ? accent
-                : (light ? Color.FromArgb(220, 55, 65, 81) : Color.FromArgb(220, 209, 213, 219));
+                : (light ? Color.FromArgb(238, 31, 41, 55) : Color.FromArgb(235, 229, 231, 235));
         ds.DrawText(subText, cx, cy + 12.5f, subCol, subFmt);
     }
 

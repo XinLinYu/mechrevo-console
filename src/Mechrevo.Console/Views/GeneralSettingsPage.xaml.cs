@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Mechrevo.Console.Services;
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Contracts;
 using Mechrevo.Controls;
@@ -80,18 +81,27 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
 
         GenMuxStatus.Text = isDiscrete ? "独显直连" : "混合输出";
         var actBg = ThemeBrushHelper.Get("AccentTealWashBrush", light);
+        var actStrongBg = ThemeBrushHelper.Get("AccentTealWashStrongBrush", light);
         var actFg = ThemeBrushHelper.Get("AccentTealBrush", light);
         var normFg = ThemeBrushHelper.Get("TextPrimaryBrush", light);
         var normIco = ThemeBrushHelper.Get("TextSecondaryBrush", light);
+        var subtleBg = ThemeBrushHelper.Get("SurfaceSubtleBrush", light);
+        var hairlineStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
         var transparent = new SolidColorBrush(Colors.Transparent);
 
         MuxHybridBtn.Background = !isDiscrete ? actBg : transparent;
         MuxHybridTitle.Foreground = !isDiscrete ? actFg : normFg;
         MuxHybridIco.Foreground = !isDiscrete ? actFg : normIco;
+        MuxHybridIconBox.Background = !isDiscrete ? actStrongBg : subtleBg;
+        MuxHybridIconBox.BorderBrush = !isDiscrete ? actFg : hairlineStrong;
+        MuxHybridActiveBadge.Visibility = !isDiscrete ? Visibility.Visible : Visibility.Collapsed;
 
         MuxDiscreteBtn.Background = isDiscrete ? actBg : transparent;
         MuxDiscreteTitle.Foreground = isDiscrete ? actFg : normFg;
         MuxDiscreteIco.Foreground = isDiscrete ? actFg : normIco;
+        MuxDiscreteIconBox.Background = isDiscrete ? actStrongBg : subtleBg;
+        MuxDiscreteIconBox.BorderBrush = isDiscrete ? actFg : hairlineStrong;
+        MuxDiscreteActiveBadge.Visibility = isDiscrete ? Visibility.Visible : Visibility.Collapsed;
         UpdateMuxRail(animate: _hasShown);
 
         FluidPillSwitch[] allSw = { TglWinKey, TglTouchpad, TglUsbCharge, TglFnLock, TglAcRecovery, TglOsd, TglWifi, TglBluetooth, TglWebcam };
@@ -185,6 +195,11 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
 
     private async void DisplayOffBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (SandboxRuntime.IsSandbox)
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "测试模式已模拟熄屏", Subtitle = "沙箱保护已生效，未关闭本机真实显示器" });
+            return;
+        }
         _vm.TriggerOsd(new HardwareOsdEvent { Title = "准备关闭屏幕", Subtitle = "移动鼠标或轻按任意键即可唤醒" });
         await _vm.Backend.TriggerDisplayOffAsync();
     }

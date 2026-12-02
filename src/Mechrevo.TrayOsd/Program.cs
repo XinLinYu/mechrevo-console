@@ -12,6 +12,8 @@ namespace Mechrevo.TrayOsd;
 
 internal static class Program
 {
+    private const string SandboxWirelessMutexName = "Local\\Mechrevo.TrayOsd.SandboxWireless.v1";
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -25,8 +27,20 @@ internal static class Program
             }
         }
 
-        using var singleInstance = new Mutex(true, "Global\\Mechrevo.TrayOsd.SingleInstance", out bool created);
+        bool sandboxWireless = ResolveSandboxWirelessMode(args, out string sandboxDataDir);
+        if (sandboxWireless && !string.IsNullOrWhiteSpace(sandboxDataDir))
+            Environment.SetEnvironmentVariable(ConsolePaths.DataDirEnvVar, sandboxDataDir);
+
+        string mutexName = sandboxWireless ? SandboxWirelessMutexName : "Global\\Mechrevo.TrayOsd.SingleInstance";
+        using var singleInstance = new Mutex(true, mutexName, out bool created);
         if (!created) return;
+
+        if (sandboxWireless)
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new TrayOsdApplicationContext(sandboxWirelessOnly: true));
+            return;
+        }
 
         // Hardware Compatibility Gate (ADR-0007 / ADR-0009): never run background tray daemon or taskbar widget on unadapted PCs
         // Honors persisted SMBIOS-bound experimental compatibility consent from console-state.json.
@@ -57,7 +71,48 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new TrayOsdApplicationContext());
+        Application.Run(new TrayOsdApplicationContext(sandboxWirelessOnly: false));
+    }
+
+    private static bool ResolveSandboxWirelessMode(string[] args, out string dataDir)
+    {
+        dataDir = "";
+        bool enabled = false;
+
+        foreach (string arg in args)
+        {
+            if (string.Equals(arg, "--sandbox-wireless", StringComparison.OrdinalIgnoreCase))
+                enabled = true;
+            if (arg.StartsWith("--data-dir=", StringComparison.OrdinalIgnoreCase))
+                dataDir = arg["--data-dir=".Length..].Trim().Trim('"');
+        }
+
+        if (!enabled)
+        {
+            string markerPath = Path.Combine(AppContext.BaseDirectory, "sandbox.mode");
+            if (File.Exists(markerPath))
+            {
+                try
+                {
+                    if (string.Equals(File.ReadAllText(markerPath).Trim(), "wireless-live", StringComparison.OrdinalIgnoreCase))
+                        enabled = true;
+                }
+                catch { }
+            }
+        }
+
+        if (!enabled) return false;
+
+        if (string.IsNullOrWhiteSpace(dataDir))
+        {
+            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string leaf = Path.GetFileName(baseDir);
+            string root = string.Equals(leaf, "TrayOsd", StringComparison.OrdinalIgnoreCase)
+                ? (Directory.GetParent(baseDir)?.FullName ?? baseDir)
+                : baseDir;
+            dataDir = Path.Combine(root, "sandbox-data");
+        }
+        return true;
     }
 
     private static string ReadPersistedExperimentalFingerprint()
@@ -113,6 +168,10 @@ internal static class Program
 
 internal sealed class TrayOsdApplicationContext : ApplicationContext
 {
+    private const string SandboxWirelessExitEventName = "Local\\Mechrevo.TrayOsd.SandboxWireless.Exit.v1";
+    private const string SandboxWirelessNavigateMsgName = "Mechrevo.Console.NavigatePage.SandboxWireless";
+
+    private readonly bool _sandboxWirelessOnly;
     private readonly NotifyIcon _trayIcon;
     private readonly ConsoleIpcClient _ipc = new();
     private readonly BezierOsdOverlayForm _osdForm;
@@ -121,17 +180,20 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _statusItem;
     private readonly AppBindingEvaluator _bindingEvaluator = new();
     private readonly string _configPath = ConsolePaths.StateFilePath;
+    private readonly EventWaitHandle? _sandboxExitEvent;
 
     private ConsoleFullState _cachedState = new();
     private bool _kbIdleAsleep;
     private bool _osdEnabled = true;
 
-    public TrayOsdApplicationContext()
+    public TrayOsdApplicationContext(bool sandboxWirelessOnly = false)
     {
-        WindowsToastNotifier.EnsureRegistered();
+        _sandboxWirelessOnly = sandboxWirelessOnly;
+        if (!sandboxWirelessOnly)
+            WindowsToastNotifier.EnsureRegistered();
         _osdForm = new BezierOsdOverlayForm();
         _ = _osdForm.Handle;
-        _taskbarBtController = new TaskbarBluetoothController(_ipc, InvokeUi, LaunchMainConsole);
+        _taskbarBtController = new TaskbarBluetoothController(_ipc, InvokeUi, LaunchMainConsole, sandboxWirelessOnly);
 
         var initPal = TaskbarBluetoothRenderer.GetPalette(TaskbarProbeHelper.IsWindowsTaskbarLightTheme());
         var menu = new ContextMenuStrip
@@ -148,6 +210,29 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
             menu.ForeColor = pal.TextPrimary;
             menu.Renderer = new FlatMenuRenderer(pal);
         };
+
+        if (sandboxWirelessOnly)
+        {
+            _statusItem = new ToolStripMenuItem("无线外设实机测试 · 任务栏守护中") { Enabled = false };
+            menu.Items.Add(_statusItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("打开无线外设测试页", null, (_, _) => LaunchMainConsole("bluetooth"));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出无线外设测试", null, (_, _) => ExecuteCompleteExitFromTray());
+
+            _trayIcon = new NotifyIcon
+            {
+                Icon = LoadUnifiedMechrevoIcon(),
+                Text = "机械革命控制台 · 无线外设实机测试",
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            _trayIcon.DoubleClick += (_, _) => LaunchMainConsole("bluetooth");
+
+            _sandboxExitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, SandboxWirelessExitEventName);
+            _ = Task.Run(() => WaitForSandboxExitSignal(_sandboxExitEvent, _cts.Token));
+            return;
+        }
 
         _statusItem = new ToolStripMenuItem("机械革命控制台 · 后台守护中") { Enabled = false };
         menu.Items.Add(_statusItem);
@@ -178,6 +263,17 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
 
         _ = Task.Run(() => ListenOsdEventsAsync(_cts.Token));
         _ = Task.Run(() => GuardianLoopAsync(_cts.Token));
+    }
+
+    private void WaitForSandboxExitSignal(EventWaitHandle exitEvent, CancellationToken ct)
+    {
+        try
+        {
+            int idx = WaitHandle.WaitAny(new[] { exitEvent, ct.WaitHandle });
+            if (idx == 0)
+                InvokeUi(ExitThread);
+        }
+        catch { }
     }
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -381,19 +477,43 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         InvokeUi(() => _osdForm.ShowEvent(evt));
     }
 
-    private static void LaunchMainConsole(string? page)
+    private string ResolveSandboxSiblingConsoleExePath()
+    {
+        string[] candidates =
+        {
+            Path.Combine(AppContext.BaseDirectory, "..", "Console", "Mechrevo.Console.exe"),
+            Path.Combine(AppContext.BaseDirectory, "Mechrevo.Console.exe")
+        };
+        foreach (string c in candidates)
+        {
+            string full = Path.GetFullPath(c);
+            if (File.Exists(full)) return full;
+        }
+        return "";
+    }
+
+    private void LaunchMainConsole(string? page)
     {
         try
         {
+            string expectedExe = _sandboxWirelessOnly ? ResolveSandboxSiblingConsoleExePath() : "";
+            string msgName = _sandboxWirelessOnly ? SandboxWirelessNavigateMsgName : "Mechrevo.Console.NavigatePage";
+
             // If Mechrevo.Console is already running, restore & navigate it in-place instead of spawning a duplicate window
             var existing = Process.GetProcessesByName("Mechrevo.Console");
             try
             {
                 foreach (var p in existing)
                 {
+                    if (_sandboxWirelessOnly && !string.IsNullOrEmpty(expectedExe))
+                    {
+                        string? otherPath = null;
+                        try { otherPath = p.MainModule?.FileName; } catch { }
+                        if (!string.Equals(otherPath, expectedExe, StringComparison.OrdinalIgnoreCase)) continue;
+                    }
                     if (p.MainWindowHandle != IntPtr.Zero)
                     {
-                        uint msg = TaskbarProbeHelper.RegisterWindowMessageW("Mechrevo.Console.NavigatePage");
+                        uint msg = TaskbarProbeHelper.RegisterWindowMessageW(msgName);
                         int code = string.Equals(page, "bluetooth", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                         TaskbarProbeHelper.PostMessageW(p.MainWindowHandle, msg, new IntPtr(code), IntPtr.Zero);
                         return;
@@ -405,11 +525,18 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
                 foreach (var p in existing) p.Dispose();
             }
 
-            string target = OemTakeoverManager.ResolveConsoleExePath();
+            string target = _sandboxWirelessOnly ? expectedExe : OemTakeoverManager.ResolveConsoleExePath();
             if (!string.IsNullOrEmpty(target))
             {
-                string args = string.IsNullOrWhiteSpace(page) ? "" : $"--page={page}";
-                Process.Start(new ProcessStartInfo(target, args) { UseShellExecute = true });
+                string pageArg = string.IsNullOrWhiteSpace(page) ? "" : $"--page={page}";
+                string args = _sandboxWirelessOnly
+                    ? $"--sandbox-wireless {pageArg}".Trim()
+                    : pageArg;
+                Process.Start(new ProcessStartInfo(target, args)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(target) ?? "",
+                    UseShellExecute = true
+                });
             }
         }
         catch { }
@@ -436,12 +563,45 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         {
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             _cts.Cancel();
+            _sandboxExitEvent?.Dispose();
             _taskbarBtController.Dispose();
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             _osdForm.Dispose();
         }
         catch { }
+
+        if (_sandboxWirelessOnly)
+        {
+            string expectedConsole = ResolveSandboxSiblingConsoleExePath();
+            _ = Task.Run(() =>
+            {
+                if (!string.IsNullOrEmpty(expectedConsole))
+                {
+                    try
+                    {
+                        var procs = Process.GetProcessesByName("Mechrevo.Console");
+                        foreach (var p in procs)
+                        {
+                            try
+                            {
+                                string? path = p.MainModule?.FileName;
+                                if (string.Equals(path, expectedConsole, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    p.Kill(entireProcessTree: true);
+                                    p.WaitForExit(800);
+                                }
+                            }
+                            catch { }
+                            finally { p.Dispose(); }
+                        }
+                    }
+                    catch { }
+                }
+                Environment.Exit(0);
+            });
+            return;
+        }
 
         // Unified Complete Exit (ADR-0010): cleanly stop MechrevoConsoleService + kill all Console & sibling TrayOsd instances, then hard-exit self.
         _ = Task.Run(() =>
@@ -455,6 +615,7 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
     {
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _cts.Cancel();
+        _sandboxExitEvent?.Dispose();
         _taskbarBtController.Dispose();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();

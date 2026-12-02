@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Mechrevo.Contracts;
 using Microsoft.Win32.SafeHandles;
+using Windows.Gaming.Input;
 
 namespace Mechrevo.Hardware.Core;
 
@@ -21,11 +22,30 @@ namespace Mechrevo.Hardware.Core;
 /// </summary>
 public sealed partial class UsbWirelessReceiverService
 {
+    public sealed record XboxBluetoothBatteryHint(
+        ushort ProductId,
+        int? BatteryPercent,
+        bool IsCharging,
+        string SourceTag);
+
     public sealed record UsbDiscoveryResult(
         List<BluetoothDeviceSnapshot> Devices,
         List<ExternalUsbDeviceCandidate> ExternalCandidates,
         int PhysicalReceiverCount,
-        BluetoothChannelDiagnostic Diagnostic);
+        BluetoothChannelDiagnostic Diagnostic,
+        bool HasPhysicalXboxWirelessAdapter = false,
+        bool HasActiveXboxAdapterChildren = false,
+        List<XboxBluetoothBatteryHint>? XboxBluetoothBatteryHints = null);
+
+    private sealed record XboxAdapterTopology(
+        bool HasAdapter,
+        ushort AdapterPid,
+        string AdapterName,
+        HashSet<ushort> ActiveChildPids,
+        ushort PrimaryGamepadChildPid)
+    {
+        public bool HasActiveChildren => ActiveChildPids.Count > 0;
+    }
 
     private sealed record HidEndpointInfo(
         string DevicePath,
@@ -64,6 +84,124 @@ public sealed partial class UsbWirelessReceiverService
 
     private static readonly WirelessProtocolDecoders.ProtocolCircuitBreaker _circuitBreaker = new(failureThreshold: 3, cooldown: TimeSpan.FromMinutes(5));
     private static readonly Dictionary<string, string> _lastKnownSlotNames = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly byte _logitechSwId = ResolveProcessLogitechSoftwareId();
+
+    private static byte ResolveProcessLogitechSoftwareId()
+    {
+        string processName = "";
+        try { processName = Process.GetCurrentProcess().ProcessName; } catch { }
+        return WirelessProtocolDecoders.SelectLogitechSoftwareId(Environment.ProcessId, processName);
+    }
+
+    /// <summary>
+    /// Partitions Stage 1 USB receivers for event-driven incremental refreshes (ADR-0012+):
+    /// newly arrived, offline, or battery-missing receivers are probed immediately, while
+    /// already-healthy L2 receivers recently confirmed online are carried forward without
+    /// redundant HID probing until the regular periodic deep poll or manual refresh.
+    /// </summary>
+    public static (List<BluetoothDeviceSnapshot> ToProbe, List<BluetoothDeviceSnapshot> CarriedForward)
+        PartitionUsbReceiversForIncrementalProbe(
+            IReadOnlyList<BluetoothDeviceSnapshot> freshUsbDevices,
+            IReadOnlyList<BluetoothDeviceSnapshot>? priorDevices,
+            bool forceFullProbe,
+            DateTime? nowLocal = null,
+            TimeSpan? healthyCarryWindow = null)
+    {
+        if (forceFullProbe || priorDevices is null || priorDevices.Count == 0)
+            return (freshUsbDevices.ToList(), new List<BluetoothDeviceSnapshot>());
+
+        DateTime now = nowLocal ?? DateTime.Now;
+        TimeSpan window = healthyCarryWindow ?? TimeSpan.FromSeconds(35);
+        var priorUsb = priorDevices.Where(d => d.IsUsbWireless).ToList();
+        if (priorUsb.Count == 0)
+            return (freshUsbDevices.ToList(), new List<BluetoothDeviceSnapshot>());
+
+        var toProbe = new List<BluetoothDeviceSnapshot>(freshUsbDevices.Count);
+        var carriedForward = new List<BluetoothDeviceSnapshot>();
+
+        foreach (var fresh in freshUsbDevices)
+        {
+            if (BluetoothDeviceService.IsLiveXboxWirelessId(fresh.Id))
+            {
+                toProbe.Add(fresh);
+                continue;
+            }
+
+            var priorForReceiver = FindPriorEnrichedForReceiver(fresh.Id, priorUsb);
+            bool hasFreshHealthyL2 =
+                priorForReceiver.Count > 0 &&
+                !priorForReceiver.Any(p => p.EffectiveConnectionState == WirelessConnectionState.Offline) &&
+                priorForReceiver.Any(p =>
+                    p.EffectiveConnectionState == WirelessConnectionState.Connected &&
+                    p.BatteryPercent.HasValue &&
+                    p.LastConnectedLocal.HasValue &&
+                    (now - p.LastConnectedLocal.Value) <= window &&
+                    (now - p.LastConnectedLocal.Value) >= TimeSpan.FromSeconds(-5));
+
+            if (hasFreshHealthyL2)
+            {
+                carriedForward.AddRange(priorForReceiver);
+                continue;
+            }
+
+            toProbe.Add(fresh);
+        }
+
+        return (toProbe, carriedForward);
+    }
+
+    private static List<BluetoothDeviceSnapshot> FindPriorEnrichedForReceiver(
+        string receiverId,
+        IReadOnlyList<BluetoothDeviceSnapshot>? priorUsbDevices)
+    {
+        if (priorUsbDevices is null || priorUsbDevices.Count == 0)
+            return new List<BluetoothDeviceSnapshot>();
+
+        string slotPrefix = receiverId + ":slot";
+        return priorUsbDevices
+            .Where(p =>
+                p.IsUsbWireless &&
+                (p.Id.Equals(receiverId, StringComparison.OrdinalIgnoreCase) ||
+                 p.Id.StartsWith(slotPrefix, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+    }
+
+    private static bool RequiresCrossProcessHidLock(UsbWirelessProtocolKind protocol) =>
+        protocol is not (UsbWirelessProtocolKind.NoneL1Only or
+            UsbWirelessProtocolKind.XboxXInput or
+            UsbWirelessProtocolKind.RapooPassive07 or
+            UsbWirelessProtocolKind.GloriousPassive06 or
+            UsbWirelessProtocolKind.SonyDualShock4 or
+            UsbWirelessProtocolKind.SonyDualSense);
+
+    private static bool TryEnterCrossProcessReceiverMutex(string hardwareKey, int timeoutMs, out Mutex? mutex)
+    {
+        mutex = null;
+        string safeKey = hardwareKey.Replace('\\', '_').Replace('/', '_');
+        var m = new Mutex(false, $@"Local\MechrevoConsole.UsbHidL2.{safeKey}");
+        try
+        {
+            bool acquired = m.WaitOne(timeoutMs);
+            if (!acquired)
+            {
+                m.Dispose();
+                return false;
+            }
+            mutex = m;
+            return true;
+        }
+        catch (AbandonedMutexException)
+        {
+            // Previous owner terminated unexpectedly; current thread now owns the mutex safely.
+            mutex = m;
+            return true;
+        }
+        catch
+        {
+            m.Dispose();
+            return false;
+        }
+    }
 
     public UsbDiscoveryResult CaptureFastL1Snapshot(
         WirelessUsbOverrideSettings? overrides = null,
@@ -77,12 +215,17 @@ public sealed partial class UsbWirelessReceiverService
 
         var devices = new List<BluetoothDeviceSnapshot>();
         var candidates = new List<ExternalUsbDeviceCandidate>();
+        var xboxBtHints = new List<XboxBluetoothBatteryHint>();
         int receiverCount = 0;
+        var xboxTopology = new XboxAdapterTopology(false, 0, "Xbox Wireless Adapter", new HashSet<ushort>(), 0);
 
         try
         {
+            // Trigger WinRT WGI enumeration before HID/PnP traversal (~200ms) so cold-start initialization completes in parallel.
+            WarmUpWgiRawGameControllersSafe();
+
             var hidEndpoints = EnumerateHidEndpointsSafe(ct);
-            var buckets = DiscoverExternalUsbBuckets(hidEndpoints, ct);
+            var buckets = DiscoverExternalUsbBuckets(hidEndpoints, out xboxTopology, ct);
 
             foreach (var bucket in buckets)
             {
@@ -214,8 +357,8 @@ public sealed partial class UsbWirelessReceiverService
                 });
             }
 
-            // Also surface active Xbox Wireless Adapter controllers via official XInput API even if PnP container differs
-            EnrichOrAppendXInputControllers(devices, ref receiverCount);
+            // Surface active Xbox Wireless Adapter controllers via modern WGI primary + XInput fallback (ADR-0012)
+            EnrichOrAppendXboxWirelessControllers(devices, ref receiverCount, xboxTopology, xboxBtHints, ct);
 
             var sortedCandidates = candidates
                 .GroupBy(c => c.HardwareKey, StringComparer.OrdinalIgnoreCase)
@@ -228,7 +371,10 @@ public sealed partial class UsbWirelessReceiverService
                 devices,
                 sortedCandidates,
                 receiverCount,
-                new BluetoothChannelDiagnostic(channel, true, sw.ElapsedMilliseconds, devices.Count));
+                new BluetoothChannelDiagnostic(channel, true, sw.ElapsedMilliseconds, devices.Count),
+                xboxTopology.HasAdapter,
+                xboxTopology.HasActiveChildren,
+                xboxBtHints);
         }
         catch (Exception ex)
         {
@@ -236,29 +382,52 @@ public sealed partial class UsbWirelessReceiverService
                 devices,
                 candidates,
                 receiverCount,
-                new BluetoothChannelDiagnostic(channel, false, sw.ElapsedMilliseconds, devices.Count, $"{ex.GetType().Name}: {ex.Message}"));
+                new BluetoothChannelDiagnostic(channel, false, sw.ElapsedMilliseconds, devices.Count, $"{ex.GetType().Name}: {ex.Message}"),
+                xboxTopology.HasAdapter,
+                xboxTopology.HasActiveChildren,
+                xboxBtHints);
         }
     }
 
     /// <summary>
     /// Stage 2 (L2): Safe, shared-handle, bounded-timeout vendor protocol enrichment for detected USB wireless receivers.
-    /// May replace 1 multi-slot receiver snapshot with N independent logical peripheral snapshots (ADR-0011 Q8).
+    /// Serializes active-write HID probes across Mechrevo.Console and Mechrevo.TrayOsd via per-receiver Named Mutex,
+    /// supports event-driven incremental skipping of recently healthy receivers, and may replace 1 multi-slot receiver
+    /// snapshot with N independent logical peripheral snapshots (ADR-0011 Q8).
     /// </summary>
     public async Task<List<BluetoothDeviceSnapshot>> EnrichUsbWirelessDevicesAsync(
         IReadOnlyList<BluetoothDeviceSnapshot> l1UsbDevices,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<BluetoothDeviceSnapshot>? priorDevices = null,
+        bool forceFullProbe = true)
     {
         if (l1UsbDevices.Count == 0)
             return new List<BluetoothDeviceSnapshot>();
 
         return await Task.Run(() =>
         {
-            var hidEndpoints = EnumerateHidEndpointsSafe(ct);
-            var results = new List<BluetoothDeviceSnapshot>(l1UsbDevices.Count);
+            var (devicesToProbe, carriedForward) = PartitionUsbReceiversForIncrementalProbe(
+                l1UsbDevices,
+                priorDevices,
+                forceFullProbe);
 
-            foreach (var dev in l1UsbDevices)
+            var results = new List<BluetoothDeviceSnapshot>(l1UsbDevices.Count);
+            results.AddRange(carriedForward);
+
+            if (devicesToProbe.Count == 0)
+                return results;
+
+            var hidEndpoints = EnumerateHidEndpointsSafe(ct);
+
+            foreach (var dev in devicesToProbe)
             {
                 if (ct.IsCancellationRequested)
+                {
+                    results.Add(dev);
+                    continue;
+                }
+
+                if (BluetoothDeviceService.IsLiveXboxWirelessId(dev.Id))
                 {
                     results.Add(dev);
                     continue;
@@ -298,9 +467,23 @@ public sealed partial class UsbWirelessReceiverService
                     has64ByteVendor,
                     out byte protoHint);
 
-                if (protocol == UsbWirelessProtocolKind.NoneL1Only)
+                if (protocol == UsbWirelessProtocolKind.NoneL1Only || protocol == UsbWirelessProtocolKind.XboxXInput)
                 {
                     results.Add(dev);
+                    continue;
+                }
+
+                Mutex? crossProcLock = null;
+                if (RequiresCrossProcessHidLock(protocol) &&
+                    !TryEnterCrossProcessReceiverMutex(dev.UsbHardwareKey, timeoutMs: 900, out crossProcLock))
+                {
+                    // Another local Mechrevo process is actively probing this exact receiver:
+                    // preserve prior Stage-2 snapshot cleanly without tripping the hardware circuit breaker.
+                    var priorHeld = FindPriorEnrichedForReceiver(dev.Id, priorDevices);
+                    if (priorHeld.Count > 0)
+                        results.AddRange(priorHeld);
+                    if (priorHeld.Count == 0)
+                        results.Add(dev);
                     continue;
                 }
 
@@ -316,13 +499,8 @@ public sealed partial class UsbWirelessReceiverService
                             continue;
                         }
                     }
-                    else if (protocol == UsbWirelessProtocolKind.XboxXInput)
-                    {
-                        // Already handled via XInput API in L1/L2 unified path
-                        results.Add(dev);
-                        continue;
-                    }
-                    else
+
+                    if (protocol != UsbWirelessProtocolKind.LogitechHidpp20)
                     {
                         var enriched = ProbeSingleDeviceProtocol(dev, protocol, protoHint, matchingEndpoints, ct);
                         if (enriched is not null)
@@ -349,6 +527,14 @@ public sealed partial class UsbWirelessReceiverService
                 {
                     results.Add(dev);
                 }
+                finally
+                {
+                    if (crossProcLock is not null)
+                    {
+                        try { crossProcLock.ReleaseMutex(); } catch { }
+                        crossProcLock.Dispose();
+                    }
+                }
             }
 
             return results;
@@ -373,7 +559,7 @@ public sealed partial class UsbWirelessReceiverService
         if (dual is null)
             throw new IOException("Logitech HID++ endpoints busy or inaccessible");
 
-        const byte swId = 0x0A; // Distinct software ID so we never collide with Logitech G HUB replies!
+        byte swId = _logitechSwId; // Process-isolated software ID so Console / TrayOsd / G HUB never collide!
         bool useLong = dual.HasLong;
 
         // Step 1: Query receiver HID++ 1.0 pairing registers (0x83 0xB5) to discover paired slots, exact names & categories
@@ -470,12 +656,40 @@ public sealed partial class UsbWirelessReceiverService
                 continue;
             }
 
-            // Resolve HID++ 2.0 feature indices dynamically via IRoot (0x0000) Function 0x00
+            // Resolve HID++ 2.0 feature indices dynamically via IRoot (0x0000) Function 0x00,
+            // verifying uniqueness so cross-talked IRoot replies can never alias DeviceFwVersion (0x0003) as battery!
             byte idxName = HidppGetFeatureIndex(dual, useLong, devIdx, 0x0005, swId);
             byte idxFw = HidppGetFeatureIndex(dual, useLong, devIdx, 0x0003, swId);
+            if (idxFw != 0 && idxFw == idxName)
+            {
+                dual.FlushQueues();
+                idxFw = HidppGetFeatureIndex(dual, useLong, devIdx, 0x0003, swId);
+                if (idxFw == idxName) idxFw = 0;
+            }
+
             byte idxUnifiedBat = HidppGetFeatureIndex(dual, useLong, devIdx, 0x1004, swId);
+            if (idxUnifiedBat != 0 && (idxUnifiedBat == idxName || idxUnifiedBat == idxFw))
+            {
+                dual.FlushQueues();
+                idxUnifiedBat = HidppGetFeatureIndex(dual, useLong, devIdx, 0x1004, swId);
+                if (idxUnifiedBat == idxName || idxUnifiedBat == idxFw) idxUnifiedBat = 0;
+            }
+
             byte idxLegacyBat = idxUnifiedBat == 0 ? HidppGetFeatureIndex(dual, useLong, devIdx, 0x1000, swId) : (byte)0;
+            if (idxLegacyBat != 0 && (idxLegacyBat == idxName || idxLegacyBat == idxFw))
+            {
+                dual.FlushQueues();
+                idxLegacyBat = HidppGetFeatureIndex(dual, useLong, devIdx, 0x1000, swId);
+                if (idxLegacyBat == idxName || idxLegacyBat == idxFw) idxLegacyBat = 0;
+            }
+
             byte idxVoltBat = (idxUnifiedBat == 0 && idxLegacyBat == 0) ? HidppGetFeatureIndex(dual, useLong, devIdx, 0x1001, swId) : (byte)0;
+            if (idxVoltBat != 0 && (idxVoltBat == idxName || idxVoltBat == idxFw))
+            {
+                dual.FlushQueues();
+                idxVoltBat = HidppGetFeatureIndex(dual, useLong, devIdx, 0x1001, swId);
+                if (idxVoltBat == idxName || idxVoltBat == idxFw) idxVoltBat = 0;
+            }
 
             string realName = fallbackSlotName;
             var realCategory = fallbackSlotCat;
@@ -1263,59 +1477,213 @@ public sealed partial class UsbWirelessReceiverService
         return null;
     }
 
-    private static void EnrichOrAppendXInputControllers(List<BluetoothDeviceSnapshot> devices, ref int receiverCount)
+    private static void WarmUpWgiRawGameControllersSafe()
     {
+        try { _ = RawGameController.RawGameControllers.Count; } catch { }
+    }
+
+    private static void EnrichOrAppendXboxWirelessControllers(
+        List<BluetoothDeviceSnapshot> devices,
+        ref int receiverCount,
+        XboxAdapterTopology topology,
+        List<XboxBluetoothBatteryHint> xboxBtHints,
+        CancellationToken ct)
+    {
+        var existingXbox = devices.FirstOrDefault(d => d.VendorId == WirelessProtocolDecoders.VidMicrosoft && d.Category == BluetoothDeviceCategory.Gamepad);
+        int wgi24gCount = 0;
+
         try
         {
-            var existingXbox = devices.FirstOrDefault(d => d.VendorId == WirelessProtocolDecoders.VidMicrosoft && d.Category == BluetoothDeviceCategory.Gamepad);
-            for (uint userIdx = 0; userIdx < 4; userIdx++)
+            // If an Xbox Wireless Adapter child gamepad is physically present on a cold process before WGI finishes ~100ms init,
+            // wait briefly so the first snapshot already includes exact WGI battery telemetry.
+            if (topology.HasActiveChildren && RawGameController.RawGameControllers.Count == 0)
             {
-                if (XInputNative.XInputGetBatteryInformation(userIdx, 0x00, out var info) != 0)
-                    continue;
-                // Only include genuine wireless battery types (Alkaline=2 / NiMH=3), skip Disconnected(0) & Wired(1)
-                if (info.BatteryType is not (0x02 or 0x03))
+                for (int attempt = 0; attempt < 3 && !ct.IsCancellationRequested; attempt++)
+                {
+                    Thread.Sleep(55);
+                    if (RawGameController.RawGameControllers.Count > 0)
+                        break;
+                }
+            }
+
+            var controllers = RawGameController.RawGameControllers.ToList();
+            var modelTotals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var matched24g = new List<(RawGameController Controller, ushort Pid, string ModelName, DecodedBatteryTelemetry? Battery)>();
+
+            foreach (var rc in controllers)
+            {
+                if (!rc.IsWireless || rc.HardwareVendorId != WirelessProtocolDecoders.VidMicrosoft)
                     continue;
 
-                var mapped = WirelessProtocolDecoders.MapXInputBatteryInfo(info.BatteryType, info.BatteryLevel);
-                if (mapped is null) continue;
+                ushort pid = rc.HardwareProductId;
+                DecodedBatteryTelemetry? battery = null;
+                try
+                {
+                    var report = rc.TryGetBatteryReport();
+                    if (report is not null)
+                    {
+                        battery = WirelessProtocolDecoders.MapWgiBatteryReport(
+                            report.Status,
+                            report.RemainingCapacityInMilliwattHours,
+                            report.FullChargeCapacityInMilliwattHours);
+                    }
+                }
+                catch { }
 
-                string id = $"xinput:wireless:{userIdx}";
+                bool isBluetoothPid = WirelessProtocolDecoders.IsXboxBluetoothOnlyPid(pid);
+                bool belongsToXboxAdapter = !isBluetoothPid && topology.HasAdapter &&
+                    (!topology.HasActiveChildren || topology.ActiveChildPids.Contains(pid));
+
+                if (!belongsToXboxAdapter)
+                {
+                    if (battery is not null)
+                        xboxBtHints.Add(new XboxBluetoothBatteryHint(pid, battery.BatteryPercent, battery.IsCharging, battery.SourceTag));
+                    continue;
+                }
+
+                string modelName = WirelessProtocolDecoders.ResolveXboxControllerModelName(pid, rc.DisplayName);
+                modelTotals[modelName] = modelTotals.TryGetValue(modelName, out int prev) ? prev + 1 : 1;
+                matched24g.Add((rc, pid, modelName, battery));
+            }
+
+            var modelSeen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in matched24g)
+            {
+                int ordinal = modelSeen.TryGetValue(item.ModelName, out int cur) ? cur + 1 : 1;
+                modelSeen[item.ModelName] = ordinal;
+                string displayName = modelTotals[item.ModelName] > 1 ? $"{item.ModelName} #{ordinal}" : item.ModelName;
+                string receiverName = string.IsNullOrWhiteSpace(topology.AdapterName) ? "Xbox Wireless Adapter" : topology.AdapterName;
+                ushort adapterPid = topology.AdapterPid != 0 ? topology.AdapterPid : (ushort)0x02FE;
+
+                var caps = item.Battery?.BatteryPercent is not null
+                    ? new List<string> { "游戏输入", "2.4G 无线", "电量显示" }
+                    : new List<string> { "游戏输入", "2.4G 无线" };
+
                 var snap = new BluetoothDeviceSnapshot
                 {
-                    Id = id,
-                    Name = userIdx == 0 ? "Xbox 无线手柄" : $"Xbox 无线手柄 #{userIdx + 1}",
+                    Id = $"xbox:24g:{item.Pid:X4}:{wgi24gCount}",
+                    Name = displayName,
                     Category = BluetoothDeviceCategory.Gamepad,
                     CategoryLabel = "游戏手柄",
                     Manufacturer = "Microsoft",
-                    ModelName = "Xbox Wireless Controller",
+                    ModelName = item.ModelName,
                     Transport = BluetoothTransportKind.UsbWireless24G,
                     TransportLabel = BluetoothDeviceClassifier.GetTransportLabel(BluetoothTransportKind.UsbWireless24G),
                     IsConnected = true,
                     ConnectionState = WirelessConnectionState.Connected,
                     IsPaired = true,
-                    BatteryPercent = mapped.BatteryPercent,
-                    LastKnownBatteryPercent = mapped.BatteryPercent,
-                    IsCharging = mapped.IsCharging,
-                    BatterySource = "Xbox XInput",
+                    BatteryPercent = item.Battery?.BatteryPercent,
+                    LastKnownBatteryPercent = item.Battery?.BatteryPercent,
+                    IsCharging = item.Battery?.IsCharging ?? false,
+                    BatterySource = item.Battery is not null ? item.Battery.SourceTag : "",
                     LastConnectedLocal = DateTime.Now,
-                    FriendlyCapabilities = new List<string> { "游戏输入", "电量显示", "2.4G 无线" },
+                    FriendlyCapabilities = caps,
                     VendorId = WirelessProtocolDecoders.VidMicrosoft,
-                    ProductId = existingXbox?.ProductId ?? 0x02FE,
-                    UsbHardwareKey = existingXbox?.UsbHardwareKey ?? "VID_045E&PID_02FE",
-                    ReceiverName = existingXbox?.Name ?? "Xbox Wireless Adapter",
+                    ProductId = item.Pid,
+                    UsbHardwareKey = $"VID_045E&PID_{item.Pid:X4}",
+                    ReceiverName = receiverName,
+                    ReceiverSlotIndex = wgi24gCount + 1,
+                    ProtocolFamily = "Xbox 无线协议 (WGI)",
+                    DiagnosticDescriptor = $"VID_045E&PID_{item.Pid:X4} | Adapter: VID_045E&PID_{adapterPid:X4} | WGI Wireless",
+                    DiscoverySources = new List<string> { "WinRT-WGI" }
+                };
+
+                bool replacedExisting = existingXbox is not null;
+                if (replacedExisting)
+                {
+                    devices.Remove(existingXbox!);
+                    existingXbox = null;
+                }
+                if (!replacedExisting && wgi24gCount == 0)
+                    receiverCount++;
+
+                devices.Add(snap);
+                wgi24gCount++;
+            }
+        }
+        catch { }
+
+        // WGI already enumerated all active wireless Xbox controllers (2.4G or Bluetooth) -> skip legacy XInput fallback.
+        if (wgi24gCount > 0 || xboxBtHints.Count > 0)
+            return;
+
+        // XInput fallback (only if WGI returned nothing, e.g. early cold boot or driver quirk):
+        // Never skip an active controller on Win11 24H2 xinputhid where BatteryType==0x00 despite XInputGetState==0
+        // when a physical Xbox Wireless Adapter child gamepad is confirmed present.
+        try
+        {
+            bool countedAdapterForFallback = false;
+            for (uint userIdx = 0; userIdx < 4; userIdx++)
+            {
+                bool stateActive = XInputNative.XInputGetState(userIdx, out _) == 0;
+                bool hasBatCall = XInputNative.XInputGetBatteryInformation(userIdx, 0x00, out var info) == 0;
+                if (!stateActive && !hasBatCall)
+                    continue;
+
+                // Explicitly exclude wired USB controllers (BATTERY_TYPE_WIRED = 0x01)
+                if (hasBatCall && info.BatteryType == 0x01)
+                    continue;
+
+                if (hasBatCall && info.BatteryType == 0x00 && (!stateActive || !topology.HasActiveChildren))
+                    continue;
+
+                bool hasWirelessXInputBat = hasBatCall && info.BatteryType is 0x02 or 0x03;
+                if (!hasWirelessXInputBat && !stateActive)
+                    continue;
+
+                DecodedBatteryTelemetry? mapped = hasWirelessXInputBat
+                    ? WirelessProtocolDecoders.MapXInputBatteryInfo(info.BatteryType, info.BatteryLevel)
+                    : null;
+
+                ushort resolvedPid = topology.PrimaryGamepadChildPid != 0
+                    ? topology.PrimaryGamepadChildPid
+                    : (existingXbox?.ProductId ?? (topology.AdapterPid != 0 ? topology.AdapterPid : (ushort)0x02FE));
+                string modelName = WirelessProtocolDecoders.ResolveXboxControllerModelName(resolvedPid);
+                string displayName = userIdx == 0 ? modelName : $"{modelName} #{userIdx + 1}";
+                string receiverName = existingXbox?.Name ?? (topology.HasAdapter ? topology.AdapterName : "Xbox 无线连接");
+
+                var caps = mapped?.BatteryPercent is not null
+                    ? new List<string> { "游戏输入", "2.4G 无线", "电量显示" }
+                    : new List<string> { "游戏输入", "2.4G 无线" };
+                var snap = new BluetoothDeviceSnapshot
+                {
+                    Id = $"xinput:wireless:{userIdx}",
+                    Name = displayName,
+                    Category = BluetoothDeviceCategory.Gamepad,
+                    CategoryLabel = "游戏手柄",
+                    Manufacturer = "Microsoft",
+                    ModelName = modelName,
+                    Transport = BluetoothTransportKind.UsbWireless24G,
+                    TransportLabel = BluetoothDeviceClassifier.GetTransportLabel(BluetoothTransportKind.UsbWireless24G),
+                    IsConnected = true,
+                    ConnectionState = WirelessConnectionState.Connected,
+                    IsPaired = true,
+                    BatteryPercent = mapped?.BatteryPercent,
+                    LastKnownBatteryPercent = mapped?.BatteryPercent,
+                    IsCharging = mapped?.IsCharging ?? false,
+                    BatterySource = mapped is not null ? "Xbox XInput" : "",
+                    LastConnectedLocal = DateTime.Now,
+                    FriendlyCapabilities = caps,
+                    VendorId = WirelessProtocolDecoders.VidMicrosoft,
+                    ProductId = resolvedPid,
+                    UsbHardwareKey = $"VID_045E&PID_{resolvedPid:X4}",
+                    ReceiverName = receiverName,
                     ReceiverSlotIndex = (int)userIdx + 1,
                     ProtocolFamily = "Xbox XInput",
                     DiscoverySources = new List<string> { "Win32-XInput" }
                 };
 
-                if (existingXbox is not null)
+                bool replacedExisting = existingXbox is not null;
+                if (replacedExisting)
                 {
-                    devices.Remove(existingXbox);
+                    devices.Remove(existingXbox!);
                     existingXbox = null;
+                    countedAdapterForFallback = true;
                 }
-                else
+                if (!countedAdapterForFallback)
                 {
                     receiverCount++;
+                    countedAdapterForFallback = true;
                 }
                 devices.Add(snap);
             }
@@ -1325,9 +1693,15 @@ public sealed partial class UsbWirelessReceiverService
 
     // ==================== L1 Windows PnP + SetupAPI/HidD Discovery Helpers ====================
 
-    private static List<ReceiverBucket> DiscoverExternalUsbBuckets(List<HidEndpointInfo> hidEndpoints, CancellationToken ct)
+    private static List<ReceiverBucket> DiscoverExternalUsbBuckets(List<HidEndpointInfo> hidEndpoints, out XboxAdapterTopology xboxTopology, CancellationToken ct)
     {
         var buckets = new Dictionary<string, ReceiverBucket>(StringComparer.OrdinalIgnoreCase);
+        bool hasXboxAdapter = false;
+        ushort xboxAdapterPid = 0;
+        string xboxAdapterName = "Xbox Wireless Adapter";
+        var xboxAdapterInstanceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var activeXboxChildPids = new HashSet<ushort>();
+        ushort primaryXboxGamepadPid = 0;
 
         foreach (string enumerator in new[] { "USB", "HID" })
         {
@@ -1355,6 +1729,33 @@ public sealed partial class UsbWirelessReceiverService
                 string busDesc = UsbNative.ReadStringProperty(devInst, UsbNative.DevPKeyBusReportedDeviceDesc) ?? "";
                 string mfg = UsbNative.ReadStringProperty(devInst, UsbNative.DevPKeyManufacturer) ?? "";
                 string devClass = UsbNative.ReadStringProperty(devInst, UsbNative.DevPKeyClass) ?? "";
+
+                // Xbox Wireless Adapter (VID 0x045E, PID 0x02E6 / 0x02FE / 0x02F9) registers under Device Class "Net" (mt7612us).
+                // Record its physical presence without emitting an idle placeholder when no gamepad is powered on (ADR-0012).
+                if (vid == WirelessProtocolDecoders.VidMicrosoft &&
+                    (WirelessProtocolDecoders.IsXboxWirelessAdapterPid(pid) ||
+                     friendly.Contains("Xbox Wireless Adapter", StringComparison.OrdinalIgnoreCase) ||
+                     busDesc.Contains("Xbox Wireless Adapter", StringComparison.OrdinalIgnoreCase)))
+                {
+                    hasXboxAdapter = true;
+                    xboxAdapterPid = pid;
+                    if (!string.IsNullOrWhiteSpace(friendly))
+                        xboxAdapterName = friendly;
+                    xboxAdapterInstanceIds.Add(instId);
+                    continue;
+                }
+
+                // Isolate child USB/HID nodes spawned underneath Xbox Wireless Adapter (e.g. PID_0B00 gamepad + PID_0B02 auxiliary HID)
+                // so they are owned exclusively by the dedicated Xbox WGI/XInput observer and never pollute manual USB candidates.
+                if (vid == WirelessProtocolDecoders.VidMicrosoft &&
+                    IsDescendantOfXboxWirelessAdapter(devInst, xboxAdapterInstanceIds))
+                {
+                    hasXboxAdapter = true;
+                    activeXboxChildPids.Add(pid);
+                    if (primaryXboxGamepadPid == 0 && !WirelessProtocolDecoders.IsXboxAdapterAuxiliaryPid(pid))
+                        primaryXboxGamepadPid = pid;
+                    continue;
+                }
 
                 if (WirelessProtocolDecoders.IsExcludedBuiltInOrVirtualDevice(instId, friendly, mfg))
                     continue;
@@ -1421,12 +1822,44 @@ public sealed partial class UsbWirelessReceiverService
             }
         }
 
+        xboxTopology = new XboxAdapterTopology(
+            hasXboxAdapter,
+            xboxAdapterPid,
+            xboxAdapterName,
+            activeXboxChildPids,
+            primaryXboxGamepadPid);
+
         // Keep only USB buckets that actually expose HID or match our exact wireless catalog
         return buckets.Values
             .Where(b => b.Endpoints.Count > 0 ||
                         b.InstanceIds.Any(id => id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase)) ||
                         WirelessProtocolDecoders.TryGetExactProfile(b.VendorId, b.ProductId, out _))
             .ToList();
+    }
+
+    private static bool IsDescendantOfXboxWirelessAdapter(uint devInst, HashSet<string> knownAdapterIds)
+    {
+        uint current = devInst;
+        for (int depth = 0; depth < 3; depth++)
+        {
+            string? parentId = UsbNative.ReadStringProperty(current, UsbNative.DevPKeyParent);
+            if (string.IsNullOrWhiteSpace(parentId))
+                return false;
+
+            if (knownAdapterIds.Contains(parentId))
+                return true;
+
+            if (TryParseVidPid(parentId, out ushort pVid, out ushort pPid) &&
+                pVid == WirelessProtocolDecoders.VidMicrosoft &&
+                WirelessProtocolDecoders.IsXboxWirelessAdapterPid(pPid))
+                return true;
+
+            if (!UsbNative.TryLocatePresentDevNode(parentId, out uint parentDevInst))
+                return false;
+
+            current = parentDevInst;
+        }
+        return false;
     }
 
     private static List<HidEndpointInfo> EnumerateHidEndpointsSafe(CancellationToken ct)
@@ -1666,6 +2099,11 @@ public sealed partial class UsbWirelessReceiverService
         if (WirelessProtocolDecoders.TryGetExactProfile(bucket.VendorId, bucket.ProductId, out var exact))
             return exact.Brand;
 
+        string? inferredThirdParty = WirelessProtocolDecoders.InferThirdPartyBrandFromMetadata(
+            string.Join(" ", bucket.Names.Concat(bucket.BusDescs).Concat(bucket.InstanceIds)));
+        if (!string.IsNullOrWhiteSpace(inferredThirdParty))
+            return inferredThirdParty;
+
         return bucket.VendorId switch
         {
             WirelessProtocolDecoders.VidLogitech => "Logitech",
@@ -1858,11 +2296,33 @@ public sealed partial class UsbWirelessReceiverService
     private static class XInputNative
     {
         [StructLayout(LayoutKind.Sequential)]
+        public struct XINPUT_GAMEPAD
+        {
+            public ushort wButtons;
+            public byte bLeftTrigger;
+            public byte bRightTrigger;
+            public short sThumbLX;
+            public short sThumbLY;
+            public short sThumbRX;
+            public short sThumbRY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct XINPUT_STATE
+        {
+            public uint dwPacketNumber;
+            public XINPUT_GAMEPAD Gamepad;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct XINPUT_BATTERY_INFORMATION
         {
             public byte BatteryType;
             public byte BatteryLevel;
         }
+
+        [DllImport("xinput1_4.dll", ExactSpelling = true)]
+        public static extern uint XInputGetState(uint dwUserIndex, out XINPUT_STATE pState);
 
         [DllImport("xinput1_4.dll", ExactSpelling = true)]
         public static extern uint XInputGetBatteryInformation(uint dwUserIndex, byte devType, out XINPUT_BATTERY_INFORMATION pBatteryInformation);
@@ -1910,6 +2370,7 @@ public sealed partial class UsbWirelessReceiverService
         public static readonly DEVPROPKEY DevPKeyBusReportedDeviceDesc = new("{540B947E-8B40-45BC-A8A2-6A0B894CBDA2}", 4);
         public static readonly DEVPROPKEY DevPKeyName = new("{B725F130-47EF-101A-A5F1-02608C9EEBAC}", 10);
         public static readonly DEVPROPKEY DevPKeyContainerId = new("{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}", 2);
+        public static readonly DEVPROPKEY DevPKeyParent = new("{4340A6C5-93FA-4706-972C-7B648008A5A7}", 8);
         public static readonly DEVPROPKEY DevPKeyBatteryLevel = new("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}", 2);
         public static readonly DEVPROPKEY DevPKeyBatteryPlusCharging = new("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}", 3);
 

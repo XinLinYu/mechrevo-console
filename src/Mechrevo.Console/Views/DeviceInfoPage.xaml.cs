@@ -1,3 +1,4 @@
+using Mechrevo.Console.Services;
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Contracts;
 using Mechrevo.Controls;
@@ -223,6 +224,11 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
 
     private async void TakeoverAction_Click(object sender, RoutedEventArgs e)
     {
+        if (SandboxRuntime.IsSandbox)
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "测试模式已拦截接管操作", Subtitle = "沙箱模式不会修改系统服务或原厂控制台", AccentHex = "#14B8A6" });
+            return;
+        }
         TakeoverActionBtn.IsEnabled = false;
         TakeoverActionBtn.Content = "接管处理中...";
         try
@@ -249,6 +255,11 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
 
     private async void RestoreOem_Click(object sender, RoutedEventArgs e)
     {
+        if (SandboxRuntime.IsSandbox)
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent { Title = "测试模式已拦截还原操作", Subtitle = "沙箱模式未接管系统，无需也未执行原厂还原脚本", AccentHex = "#14B8A6" });
+            return;
+        }
         RestoreOemBtn.IsEnabled = false;
         RestoreOemBtn.Content = "正在恢复原厂...";
         try

@@ -196,13 +196,14 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
 
             // 2. App Name + Source Platform Tag + Live Running Tag + Process Path
             var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             titleLine.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(rule.AppName) ? rule.ProcessName : rule.AppName,
                 FontSize = 13.5,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = primaryFg
+                Foreground = primaryFg,
+                VerticalAlignment = VerticalAlignment.Center
             });
             if (!string.IsNullOrWhiteSpace(rule.SourcePlatform))
             {
@@ -220,7 +221,9 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                         FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
                         FontSize = 10.5,
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                        Foreground = tealFg
+                        Foreground = tealFg,
+                        Padding = new Thickness(0),
+                        VerticalAlignment = VerticalAlignment.Center
                     }
                 };
                 titleLine.Children.Add(platPill);
@@ -295,9 +298,9 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                 BorderBrush = rule.EnableFanBoost ? tealFg : hairlineStrong
             };
             ToolTipService.SetToolTip(boostBtn, "启动该程序时同步开启一键强冷");
-            var boostContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            var boostContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
             boostContent.Children.Add(new LucideIcon { Glyph = LucideGlyph.Wind, IconSize = 13, Foreground = rule.EnableFanBoost ? tealFg : mutedFg });
-            boostContent.Children.Add(new TextBlock { Text = "强冷", FontSize = 12, Foreground = rule.EnableFanBoost ? tealFg : primaryFg });
+            boostContent.Children.Add(new TextBlock { Text = "强冷", FontSize = 12, Foreground = rule.EnableFanBoost ? tealFg : primaryFg, VerticalAlignment = VerticalAlignment.Center });
             boostBtn.Content = boostContent;
             BezierMotionSystem.AttachFlatButtonMotion(boostBtn);
             boostBtn.Click += async (_, _) => await UpdateRuleAsync(ruleId, r => r with { EnableFanBoost = !r.EnableFanBoost });
@@ -614,14 +617,15 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
 
             // Title + Platform pill + Bound tag + Process path
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-            var topLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            var topLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
             topLine.Children.Add(new TextBlock
             {
                 Text = item.Game.GameName,
                 FontSize = 13,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = primaryFg,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
             });
             topLine.Children.Add(new Border
             {
@@ -637,7 +641,9 @@ public sealed partial class AppBindingsPage : UserControl, IConsoleModuleView
                     FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
                     FontSize = 10,
                     FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = tealFg
+                    Foreground = tealFg,
+                    Padding = new Thickness(0),
+                    VerticalAlignment = VerticalAlignment.Center
                 }
             });
             if (item.AlreadyBound)

@@ -84,6 +84,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task<UpdateStateSnapshot> CheckForUpdatesAsync(bool isManual = false, CancellationToken ct = default)
     {
+        if (SandboxRuntime.IsSandbox)
+        {
+            if (isManual)
+            {
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "测试模式已屏蔽在线更新",
+                    Subtitle = $"当前版本 {AppVersionInfo.DisplayVersion}（本地隔离测试环境）",
+                    AccentHex = "#14B8A6"
+                });
+            }
+            return _updater.CurrentState;
+        }
+
         if (isManual && _updater.CurrentState.HasActiveUpdate)
         {
             UpdateModalRequested?.Invoke();
@@ -131,6 +145,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public async Task RefreshBluetoothBadgeAsync()
     {
         if (IsHardwareLocked) return;
+        if (SandboxRuntime.IsPureMock)
+        {
+            var mockSnap = SandboxBluetoothProvider.BuildSnapshot(State.Preferences?.WirelessUsbOverrides);
+            int mockCount = mockSnap.Devices.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || mockSnap.IsBluetoothEnabled));
+            _dispatcher.TryEnqueue(() => NotifyBluetoothSummary(mockCount, mockSnap.IsBluetoothEnabled));
+            return;
+        }
         try
         {
             var svc = new BluetoothDeviceService();
@@ -148,12 +169,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ThemePreference = full.Preferences.Theme;
         _lastAcOnline = full.Telemetry.AcOnline;
         _acStateInitialized = true;
-        IsHardwareLocked = !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
+        IsHardwareLocked = !SandboxRuntime.IsSandbox && !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
         ApplyState(full);
         if (!IsHardwareLocked)
         {
             _pollTimer.Start();
-            _backgroundGuardianTimer.Start();
+            if (!SandboxRuntime.IsSandbox)
+                _backgroundGuardianTimer.Start();
             _ = RefreshBluetoothBadgeAsync();
         }
     }
@@ -161,7 +183,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public async Task ReconnectBackendAsync()
     {
         var full = await _backend.ReconnectAsync();
-        IsHardwareLocked = !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
+        IsHardwareLocked = !SandboxRuntime.IsSandbox && !ForceCompatibleOverride && full.Capabilities.IsCompatibilityEvaluated && !full.Capabilities.IsHardwareCompatible;
         ApplyState(full);
     }
 
@@ -203,6 +225,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             deep = await _backend.GetDeepDiagnosticsAsync();
         }
         catch { }
+        if (SandboxRuntime.IsSandbox)
+        {
+            return OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(
+                State,
+                AppVersionDisplay,
+                oemEntries: Array.Empty<OemStartupDiagnosticEntry>(),
+                deep: deep);
+        }
         return OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(State, AppVersionDisplay, deep: deep);
     }
 
@@ -287,7 +317,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     private async Task RunSessionGuardianTickAsync()
     {
-        if (_guardianBusy || IsHardwareLocked) return;
+        if (SandboxRuntime.IsSandbox || _guardianBusy || IsHardwareLocked) return;
         _guardianBusy = true;
         try
         {
@@ -362,7 +392,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnSystemSuspendChanged(bool suspending)
     {
-        if (IsHardwareLocked || !State.Preferences.SleepAutoOffBacklightEnabled) return;
+        if (SandboxRuntime.IsSandbox || IsHardwareLocked || !State.Preferences.SleepAutoOffBacklightEnabled) return;
         if (OemTakeoverManager.IsTrayOsdRunning()) return;
         _ = _backend.SetKeyboardTempSleepAsync(suspending);
     }
@@ -516,6 +546,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         TriggerOsd(new HardwareOsdEvent { Title = "已恢复默认色彩", Subtitle = "屏幕色温与色彩参数已重置", AccentHex = "#14B8A6" });
     }
 
+    public void UpdateDisplaySummaryLocally(string resolutionAndHz)
+    {
+        if (string.IsNullOrWhiteSpace(resolutionAndHz)) return;
+        string panelId = State.Capabilities.PanelHardwareId;
+        string desc = string.IsNullOrWhiteSpace(panelId)
+            ? resolutionAndHz
+            : $"{resolutionAndHz} ({panelId})";
+        var nextCaps = State.Capabilities with
+        {
+            DisplaySummary = resolutionAndHz,
+            PanelModel = desc
+        };
+        ApplyState(State with { Capabilities = nextCaps });
+    }
+
     public async Task SetStartupModeAsync(OperatingMode mode)
     {
         var st = await _backend.SetStartupModeAsync(mode);
@@ -543,7 +588,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var st = await _backend.UpdatePreferencesAsync(nextPrefs);
         ApplyState(st);
 
-        if (normalized.Enabled && !IsHardwareLocked && !ForceCompatibleOverride)
+        if (SandboxRuntime.IsWirelessLive)
+        {
+            if (normalized.Enabled)
+                _ = Task.Run(SandboxRuntime.EnsureWirelessSandboxTrayRunning);
+            if (toast is not null) TriggerOsd(toast);
+            return;
+        }
+
+        if (!SandboxRuntime.IsSandbox && normalized.Enabled && !IsHardwareLocked && !ForceCompatibleOverride)
             _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
 
         if (toast is not null) TriggerOsd(toast);
@@ -567,6 +620,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task<(bool Success, string Message)> SetAutoStartAsync(bool enable)
     {
+        if (SandboxRuntime.IsSandbox)
+        {
+            var mockUpdated = await _backend.UpdatePreferencesAsync(State.Preferences with { AutoStartEnabled = enable });
+            ApplyState(mockUpdated);
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = enable ? "已模拟开启开机自启" : "已模拟关闭开机自启",
+                Subtitle = "测试模式仅演示开关状态，未写入系统启动项与注册表",
+                AccentHex = "#14B8A6"
+            });
+            return (true, "ok");
+        }
+
         var (ok, needsElevation) = OemTakeoverManager.SetAutoStart(enable);
         if (!ok)
         {

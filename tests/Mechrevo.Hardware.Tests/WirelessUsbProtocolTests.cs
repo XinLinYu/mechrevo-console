@@ -654,4 +654,371 @@ public class WirelessUsbProtocolTests
         Assert.Contains("UsbWireless24G", report);
         Assert.Contains("UsbWireless58G", report);
     }
+
+    [Fact]
+    public void WirelessL2GraceTracker_PreservesBriefSleepAndDropsConfirmedOfflineOrUnplugged()
+    {
+        var tracker = new WirelessL2GraceTracker(
+            maxConsecutiveMisses: 2,
+            minConfirmWindow: TimeSpan.FromSeconds(25),
+            maxGraceDuration: TimeSpan.FromSeconds(90));
+        var t0 = new DateTime(2026, 12, 1, 15, 0, 0, DateTimeKind.Utc);
+        var present = new[] { "usb:VID_046D&PID_C54D:{rx1}" };
+
+        var online = new BluetoothDeviceSnapshot
+        {
+            Id = "usb:VID_046D&PID_C54D:{rx1}:slot1",
+            Name = "PRO X 2 DEX",
+            Transport = BluetoothTransportKind.UsbWireless24G,
+            IsConnected = true,
+            ConnectionState = WirelessConnectionState.Connected,
+            BatteryPercent = 82,
+            BatterySource = "Logitech HID++ 0x1004"
+        };
+        var offline = online with { IsConnected = false, ConnectionState = WirelessConnectionState.Offline, BatteryPercent = null };
+
+        // Baseline online sample recorded
+        var r0 = tracker.Apply(new[] { online }, present, t0);
+        Assert.Single(r0);
+        Assert.Equal(82, r0[0].BatteryPercent);
+
+        // Single miss or rapid burst retry (<25s) preserves last good connected battery (prevents taskbar flicker)
+        var r1 = tracker.Apply(new[] { offline }, present, t0.AddSeconds(15));
+        Assert.Equal(WirelessConnectionState.Connected, r1[0].EffectiveConnectionState);
+        Assert.Equal(82, r1[0].BatteryPercent);
+
+        var rBurst = tracker.Apply(new[] { offline }, present, t0.AddSeconds(18));
+        Assert.Equal(WirelessConnectionState.Connected, rBurst[0].EffectiveConnectionState);
+        Assert.Equal(82, rBurst[0].BatteryPercent);
+
+        // Second+ miss past minConfirmWindow (>=25s since first miss) honestly transitions to Offline
+        var rConfirmed = tracker.Apply(new[] { offline }, present, t0.AddSeconds(45));
+        Assert.Equal(WirelessConnectionState.Offline, rConfirmed[0].EffectiveConnectionState);
+        Assert.Null(rConfirmed[0].BatteryPercent);
+
+        // Reconnect resets grace state, and physical receiver unplug drops immediately with zero grace
+        tracker.Apply(new[] { online }, present, t0.AddSeconds(60));
+        var rUnplugged = tracker.Apply(new[] { offline }, Array.Empty<string>(), t0.AddSeconds(61));
+        Assert.Equal(WirelessConnectionState.Offline, rUnplugged[0].EffectiveConnectionState);
+        Assert.Null(rUnplugged[0].BatteryPercent);
+    }
+
+    [Fact]
+    public void Stage1Merge_PreservesConnectedBleGattBatteryAndAcceptsFreshXInput()
+    {
+        var prior = new List<BluetoothDeviceSnapshot>
+        {
+            new()
+            {
+                Id = "mac:3C:FA:06:0D:40:C0",
+                Name = "Xbox Wireless Controller",
+                Transport = BluetoothTransportKind.Ble,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = 74,
+                BatterySource = "BLE-GATT"
+            },
+            new()
+            {
+                Id = "xinput:wireless:0",
+                Name = "Xbox 无线手柄",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = 65,
+                BatterySource = "Xbox XInput"
+            }
+        };
+
+        var fresh = new List<BluetoothDeviceSnapshot>
+        {
+            // Non-deep Stage 1 tick where PnP lacks BLE GATT battery
+            new()
+            {
+                Id = "mac:3C:FA:06:0D:40:C0",
+                Name = "Xbox Wireless Controller",
+                Transport = BluetoothTransportKind.Ble,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = null
+            },
+            // Fresh XInput Stage 1 tick with updated battery (65% -> 25%)
+            new()
+            {
+                Id = "xinput:wireless:0",
+                Name = "Xbox 无线手柄",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = 25,
+                BatterySource = "Xbox XInput"
+            }
+        };
+
+        var merged = BluetoothDeviceService.MergeWithPriorUsbEnrichment(fresh, prior);
+        var ble = Assert.Single(merged, d => d.Id == "mac:3C:FA:06:0D:40:C0");
+        Assert.Equal(74, ble.BatteryPercent);
+
+        var xinput = Assert.Single(merged, d => d.Id == "xinput:wireless:0");
+        Assert.Equal(25, xinput.BatteryPercent);
+    }
+
+    [Fact]
+    public void ReconcileBluetoothAndXInputGamepads_DeduplicatesBluetoothGamepadWhenNoXboxAdapterPresent()
+    {
+        var btList = new List<BluetoothDeviceSnapshot>
+        {
+            new()
+            {
+                Id = "mac:3C:FA:06:0D:40:C0",
+                Name = "Xbox Wireless Controller",
+                Category = BluetoothDeviceCategory.Gamepad,
+                Transport = BluetoothTransportKind.Ble,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = null
+            }
+        };
+        var usbList = new List<BluetoothDeviceSnapshot>
+        {
+            new()
+            {
+                Id = "xinput:wireless:0",
+                Name = "Xbox 无线手柄",
+                Category = BluetoothDeviceCategory.Gamepad,
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = 65,
+                BatterySource = "Xbox XInput"
+            }
+        };
+
+        // Without physical Xbox Wireless Adapter: suppress duplicate fake 2.4G entry and borrow XInput battery
+        var (dedupBt, dedupUsb, dedupCount) = BluetoothDeviceService.ReconcileBluetoothAndXInputGamepads(
+            btList, usbList, receiverCount: 1, hasPhysicalXboxAdapter: false);
+        Assert.Empty(dedupUsb);
+        Assert.Equal(0, dedupCount);
+        Assert.Single(dedupBt);
+        Assert.Equal(65, dedupBt[0].BatteryPercent);
+
+        // With physical Xbox Wireless Adapter: keep genuine 2.4G controller intact
+        var (_, keptUsb, keptCount) = BluetoothDeviceService.ReconcileBluetoothAndXInputGamepads(
+            btList, usbList, receiverCount: 1, hasPhysicalXboxAdapter: true);
+        Assert.Single(keptUsb);
+        Assert.Equal(1, keptCount);
+
+        // Idle physical Xbox adapter plugged in (no active adapter child) + Bluetooth Xbox controller:
+        // suppress spurious 2.4G fallback and apply WGI Bluetooth battery hint cleanly
+        var hints = new List<UsbWirelessReceiverService.XboxBluetoothBatteryHint>
+        {
+            new(0x0B22, 70, false, "Xbox WGI")
+        };
+        var (hintedBt, suppressedUsb, suppressedCount) = BluetoothDeviceService.ReconcileBluetoothAndXInputGamepads(
+            btList, usbList, receiverCount: 1, hasPhysicalXboxAdapter: true, hasActiveXboxAdapterChildren: false, xboxBtBatteryHints: hints);
+        Assert.Empty(suppressedUsb);
+        Assert.Equal(0, suppressedCount);
+        Assert.Equal(70, hintedBt[0].BatteryPercent);
+        Assert.Equal("Xbox WGI", hintedBt[0].BatterySource);
+    }
+
+    [Fact]
+    public void XboxWgiTelemetry_ModelMappingBatteryReportAndLiveLifecycle_WorkDeterministically()
+    {
+        // Exact PID classification & model names (Elite Series 2 2.4G vs BLE, Series X|S, generic fallback)
+        Assert.True(WirelessProtocolDecoders.IsXboxWirelessAdapterPid(0x02FE));
+        Assert.True(WirelessProtocolDecoders.IsXboxBluetoothOnlyPid(0x0B22));
+        Assert.False(WirelessProtocolDecoders.IsXboxBluetoothOnlyPid(0x0B00));
+        Assert.Equal("Xbox Elite Wireless Controller Series 2", WirelessProtocolDecoders.ResolveXboxControllerModelName(0x0B00, "Xbox One Game Controller"));
+        Assert.Equal("Xbox Wireless Controller (Series X|S)", WirelessProtocolDecoders.ResolveXboxControllerModelName(0x0B12));
+        Assert.Equal("Xbox 无线手柄", WirelessProtocolDecoders.ResolveXboxControllerModelName(0x9999, "Controller (Xbox One For Windows)"));
+
+        // WGI BatteryReport percentage & charging decoding
+        var discharging = WirelessProtocolDecoders.MapWgiBatteryReport(Windows.System.Power.BatteryStatus.Discharging, 700, 1000);
+        Assert.NotNull(discharging);
+        Assert.Equal(70, discharging!.BatteryPercent);
+        Assert.False(discharging.IsCharging);
+        Assert.Equal("Xbox WGI", discharging.SourceTag);
+
+        var charging = WirelessProtocolDecoders.MapWgiBatteryReport(Windows.System.Power.BatteryStatus.Charging, 450, 1000);
+        Assert.NotNull(charging);
+        Assert.Equal(45, charging!.BatteryPercent);
+        Assert.True(charging.IsCharging);
+
+        Assert.Null(WirelessProtocolDecoders.MapWgiBatteryReport(Windows.System.Power.BatteryStatus.NotPresent, null, null));
+
+        // Live xbox:24g:* IDs update immediately in Stage 1 merge and bypass L2 grace tracker
+        var prior = new List<BluetoothDeviceSnapshot>
+        {
+            new()
+            {
+                Id = "xbox:24g:0B00:0",
+                Name = "Xbox Elite Wireless Controller Series 2",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = 70,
+                BatterySource = "Xbox WGI"
+            }
+        };
+        var freshUpdated = new List<BluetoothDeviceSnapshot>
+        {
+            prior[0] with { BatteryPercent = 68 }
+        };
+        var merged = BluetoothDeviceService.MergeWithPriorUsbEnrichment(freshUpdated, prior);
+        Assert.Equal(68, Assert.Single(merged).BatteryPercent);
+
+        var tracker = new WirelessL2GraceTracker();
+        var t0 = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+        var offlineXbox = prior[0] with { IsConnected = false, ConnectionState = WirelessConnectionState.Offline, BatteryPercent = null };
+        tracker.Apply(prior, new[] { prior[0].Id }, t0);
+        var afterOff = tracker.Apply(new[] { offlineXbox }, new[] { prior[0].Id }, t0.AddSeconds(5));
+        Assert.Equal(WirelessConnectionState.Offline, Assert.Single(afterOff).EffectiveConnectionState);
+    }
+
+    [Fact]
+    public void LogitechHidppHardening_RejectsCrossTalkedFirmwareFrameAndIsolatesProcessSwId()
+    {
+        // Real captured PRO X 2 DEX 0x0003 (DeviceFwVersion) Entity 0 Bootloader response ("BL28"):
+        // resp[4]=0x01 (entityType=Bootloader), resp[5]=0x42 ('B'), resp[6]=0x4C ('L')
+        // Must NEVER be parsed as 1% battery by 0x1004 / 0x1000 / 0x1001!
+        byte[] bootloaderFwFrame =
+        {
+            0x11, 0x01, 0x02, 0x1A, 0x01, 0x42, 0x4C, 0x32, 0x38, 0x01,
+            0x00, 0x05, 0x00, 0xAB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        Assert.Null(WirelessProtocolDecoders.ParseLogitechUnifiedBattery0x1004(bootloaderFwFrame));
+        Assert.Null(WirelessProtocolDecoders.ParseLogitechBatteryStatus0x1000(bootloaderFwFrame));
+        Assert.Null(WirelessProtocolDecoders.ParseLogitechBatteryVoltage0x1001(bootloaderFwFrame));
+
+        // All-zero uninitialized UnifiedBattery frame also rejected
+        byte[] zeroUnified = new byte[20];
+        zeroUnified[0] = 0x11; zeroUnified[1] = 0x01; zeroUnified[2] = 0x06; zeroUnified[3] = 0x1A;
+        Assert.Null(WirelessProtocolDecoders.ParseLogitechUnifiedBattery0x1004(zeroUnified));
+
+        // Real captured PRO X 2 DEX 0x1004 UnifiedBattery response: 0x50=80%, coarse=0x08, status=0x00
+        byte[] realBatFrame =
+        {
+            0x11, 0x01, 0x06, 0x1E, 0x50, 0x08, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        var parsedBat = WirelessProtocolDecoders.ParseLogitechUnifiedBattery0x1004(realBatFrame);
+        Assert.NotNull(parsedBat);
+        Assert.Equal(80, parsedBat!.BatteryPercent);
+        Assert.False(parsedBat.IsCharging);
+
+        // Process-isolated software IDs guarantee Mechrevo.Console and Mechrevo.TrayOsd never share the same swId
+        for (int pid = 100; pid < 120; pid++)
+        {
+            byte consoleSw = WirelessProtocolDecoders.SelectLogitechSoftwareId(pid, "Mechrevo.Console");
+            byte traySw = WirelessProtocolDecoders.SelectLogitechSoftwareId(pid, "Mechrevo.TrayOsd");
+            Assert.InRange(consoleSw, 0x08, 0x0E);
+            Assert.InRange(traySw, 0x08, 0x0E);
+            Assert.NotEqual(consoleSw, traySw);
+            Assert.NotEqual(
+                WirelessProtocolDecoders.SelectLogitechSoftwareId(pid, "Mechrevo.Console"),
+                WirelessProtocolDecoders.SelectLogitechSoftwareId(pid + 1, "Mechrevo.TrayOsd"));
+        }
+    }
+
+    [Fact]
+    public void IncrementalUsbProbePartitionAndThirdPartyX360BrandAttribution_WorkDeterministically()
+    {
+        var now = new DateTime(2026, 12, 2, 0, 18, 0, DateTimeKind.Local);
+        var priorDevices = new List<BluetoothDeviceSnapshot>
+        {
+            new()
+            {
+                Id = "usb:VID_046D&PID_C54D:{logi}:slot1",
+                Name = "PRO X 2 DEX",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                IsConnected = true,
+                ConnectionState = WirelessConnectionState.Connected,
+                BatteryPercent = 80,
+                BatterySource = "HID++ 2.0 UnifiedBattery",
+                LastConnectedLocal = now.AddSeconds(-8)
+            },
+            new()
+            {
+                Id = "usb:VID_1532&PID_00B7:{razer}",
+                Name = "Razer DeathAdder V3 Pro",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                IsConnected = false,
+                ConnectionState = WirelessConnectionState.Offline,
+                BatteryPercent = null,
+                LastConnectedLocal = now.AddMinutes(-5)
+            }
+        };
+
+        var freshL1 = new List<BluetoothDeviceSnapshot>
+        {
+            // Existing healthy Logitech receiver (must be carried forward during unrelated USB arrival)
+            new()
+            {
+                Id = "usb:VID_046D&PID_C54D:{logi}",
+                Name = "LIGHTSPEED Receiver",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                ConnectionState = WirelessConnectionState.ReceiverPresent
+            },
+            // Offline Razer receiver (must still be probed in case it woke up)
+            new()
+            {
+                Id = "usb:VID_1532&PID_00B7:{razer}",
+                Name = "Razer Receiver",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                ConnectionState = WirelessConnectionState.ReceiverPresent
+            },
+            // Newly plugged Flydigi dongle (not in prior -> must be probed immediately)
+            new()
+            {
+                Id = "usb:VID_045E&PID_028E:{flydigi}",
+                Name = "Controller (Flydigi 2.4G Android)",
+                Transport = BluetoothTransportKind.UsbWireless24G,
+                ConnectionState = WirelessConnectionState.ReceiverPresent
+            }
+        };
+
+        var (toProbeInc, carriedInc) = UsbWirelessReceiverService.PartitionUsbReceiversForIncrementalProbe(
+            freshL1,
+            priorDevices,
+            forceFullProbe: false,
+            nowLocal: now);
+
+        Assert.Single(carriedInc);
+        Assert.Equal("PRO X 2 DEX", carriedInc[0].Name);
+        Assert.Equal(80, carriedInc[0].BatteryPercent);
+        Assert.Equal(2, toProbeInc.Count);
+        Assert.DoesNotContain(toProbeInc, d => d.Id == "usb:VID_046D&PID_C54D:{logi}");
+        Assert.Contains(toProbeInc, d => d.Id == "usb:VID_1532&PID_00B7:{razer}");
+        Assert.Contains(toProbeInc, d => d.Id == "usb:VID_045E&PID_028E:{flydigi}");
+
+        // Full periodic/manual probe always probes every receiver
+        var (toProbeFull, carriedFull) = UsbWirelessReceiverService.PartitionUsbReceiversForIncrementalProbe(
+            freshL1,
+            priorDevices,
+            forceFullProbe: true,
+            nowLocal: now);
+        Assert.Empty(carriedFull);
+        Assert.Equal(3, toProbeFull.Count);
+
+        // Unplugged Logitech receiver is never resurrected into carriedForward
+        var freshWithoutLogi = freshL1.Where(d => !d.Id.Contains("046D")).ToList();
+        var (toProbeDrop, carriedDrop) = UsbWirelessReceiverService.PartitionUsbReceiversForIncrementalProbe(
+            freshWithoutLogi,
+            priorDevices,
+            forceFullProbe: false,
+            nowLocal: now);
+        Assert.Empty(carriedDrop);
+        Assert.Equal(2, toProbeDrop.Count);
+
+        // Third-party brand inference overrides Microsoft VID_045E spoofing cleanly without touching genuine Xbox devices
+        Assert.Equal(
+            "Flydigi",
+            WirelessProtocolDecoders.InferThirdPartyBrandFromMetadata(@"Controller (Flydigi 2.4G Android) USB\VID_045E&PID_028E\FLYDIGI_2.4G_X360"));
+        Assert.Equal(
+            "8BitDo",
+            WirelessProtocolDecoders.InferThirdPartyBrandFromMetadata("8BitDo Ultimate 2.4G Wireless Controller"));
+        Assert.Null(
+            WirelessProtocolDecoders.InferThirdPartyBrandFromMetadata(@"Xbox 360 Controller for Windows USB\VID_045E&PID_028E\123456"));
+    }
 }

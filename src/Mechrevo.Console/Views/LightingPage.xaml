@@ -33,7 +33,7 @@
         <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-            <TextBlock Text="键盘预览" FontSize="13.5" FontWeight="SemiBold" />
+            <TextBlock Text="键盘预览" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
           </StackPanel>
           <TextBlock x:Name="FullLightStatus" Text="常亮" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
         </Grid>
@@ -55,29 +55,29 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Sparkles" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-              <TextBlock Text="灯效与色彩选择" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock Text="灯效与色彩选择" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
               <StackPanel x:Name="LightSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="6,0,0,0" Visibility="Collapsed">
                 <ctrl:LucideIcon x:Name="LightSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
                 <TextBlock Text="同步中" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
               </StackPanel>
             </StackPanel>
-            <TextBlock x:Name="FullHexLbl" Text="#14B8A6" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            <TextBlock x:Name="FullHexLbl" Text="#14B8A6" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" Padding="0" VerticalAlignment="Center" HorizontalAlignment="Right" />
           </Grid>
 
           <!-- Flush 4-Effect Strip with Sliding 2px Bottom Rail (Case 1) -->
           <Grid x:Name="EffStrip" Grid.Row="1" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <Button x:Name="EffStaticBtn" Grid.Column="0" Tag="Static" Click="EffectBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="0,11">
-              <TextBlock x:Name="EffT_Static" Text="常亮" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+              <TextBlock x:Name="EffT_Static" Text="常亮" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
             <Button x:Name="EffBreathBtn" Grid.Column="1" Tag="Breathing" Click="EffectBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="0,11">
-              <TextBlock x:Name="EffT_Breath" Text="呼吸" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+              <TextBlock x:Name="EffT_Breath" Text="呼吸" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
             <Button x:Name="EffRainbowBtn" Grid.Column="2" Tag="Rainbow" Click="EffectBtn_Click" Style="{StaticResource FlushCellButtonStyle}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0" Padding="0,11">
-              <TextBlock x:Name="EffT_Rainbow" Text="彩虹流光" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+              <TextBlock x:Name="EffT_Rainbow" Text="彩虹流光" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
             <Button x:Name="EffManualBtn" Grid.Column="3" Tag="ManualCycle" Click="EffectBtn_Click" Style="{StaticResource FlushCellButtonStyle}" Padding="0,11">
-              <TextBlock x:Name="EffT_Manual" Text="定时轮播" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+              <TextBlock x:Name="EffT_Manual" Text="定时轮播" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
             <Border x:Name="EffRail" Grid.ColumnSpan="4" Height="2" Background="{ThemeResource AccentTealBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False" />
           </Grid>
@@ -97,15 +97,15 @@
             </StackPanel>
 
             <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="R 通道" FontSize="12.5" /><TextBlock x:Name="RValText" Text="20" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="R 通道" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="RValText" Text="20" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="RSlider" Foreground="#FFF43F5E" Minimum="0" Maximum="255" Value="20" ValueChanged="RgbSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="2" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="G 通道" FontSize="12.5" /><TextBlock x:Name="GValText" Text="184" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="G 通道" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="GValText" Text="184" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentGreenBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="GSlider" Foreground="#FF22C55E" Minimum="0" Maximum="255" Value="184" ValueChanged="RgbSlider_ValueChanged" />
             </StackPanel>
             <StackPanel Grid.Row="3" VerticalAlignment="Center" Spacing="2">
-              <Grid><TextBlock Text="B 通道" FontSize="12.5" /><TextBlock x:Name="BValText" Text="166" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="B 通道" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="BValText" Text="166" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSkyBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="BSlider" Foreground="#FF38BDF8" Minimum="0" Maximum="255" Value="166" ValueChanged="RgbSlider_ValueChanged" />
             </StackPanel>
           </Grid>
@@ -124,7 +124,7 @@
           <Grid Grid.Row="0" Padding="22,12" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
               <ctrl:LucideIcon Glyph="Sun" IconSize="16" Foreground="{ThemeResource AccentSkyBrush}" />
-              <TextBlock Text="亮度与节能" FontSize="13.5" FontWeight="SemiBold" />
+              <TextBlock Text="亮度与节能" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
             </StackPanel>
             <StackPanel x:Name="BrightSyncBadge" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed">
               <ctrl:LucideIcon x:Name="BrightSyncSpin" Glyph="Loader" IconSize="12" Foreground="{ThemeResource AccentTealBrush}" />
@@ -134,21 +134,21 @@
 
           <Grid Grid.Row="1" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <Grid><TextBlock Text="插电亮度" FontSize="12.5" /><TextBlock x:Name="AcBrightText" Text="100% (4 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="插电亮度" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="AcBrightText" Text="100% (4 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="AcBrightSlider" Minimum="0" Maximum="4" StepFrequency="1" Value="4" ValueChanged="BrightSlider_ValueChanged" />
             </StackPanel>
           </Grid>
 
           <Grid Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <Grid><TextBlock Text="电池亮度" FontSize="12.5" /><TextBlock x:Name="DcBrightText" Text="50% (2 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="电池亮度" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="DcBrightText" Text="50% (2 级)" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="DcBrightSlider" Minimum="0" Maximum="4" StepFrequency="1" Value="2" ValueChanged="BrightSlider_ValueChanged" />
             </StackPanel>
           </Grid>
 
           <Grid Grid.Row="3" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
             <StackPanel VerticalAlignment="Center" Spacing="4">
-              <Grid><TextBlock Text="轮播间隔" FontSize="12.5" /><TextBlock x:Name="IntervalText" Text="每 5 秒" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Right" /></Grid>
+              <Grid><TextBlock Text="轮播间隔" FontSize="12.5" VerticalAlignment="Center" /><TextBlock x:Name="IntervalText" Text="每 5 秒" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
               <Slider x:Name="IntervalSlider" Minimum="1" Maximum="15" StepFrequency="1" Value="5" ValueChanged="BrightSlider_ValueChanged" />
             </StackPanel>
           </Grid>

@@ -459,6 +459,54 @@ public static class WirelessProtocolDecoders
         return false;
     }
 
+    /// <summary>
+    /// Selects a process-isolated HID++ 2.0 software ID (4-bit non-zero, 0x08..0x0E) so
+    /// Mechrevo.Console and Mechrevo.TrayOsd never collide on Windows HID broadcast handles
+    /// and stay outside common Logitech G HUB software IDs (0x01..0x07).
+    /// </summary>
+    public static byte SelectLogitechSoftwareId(int processId, string? processName = null)
+    {
+        int parity = Math.Abs(processId) & 1;
+        string name = processName ?? "";
+        if (name.Contains("TrayOsd", StringComparison.OrdinalIgnoreCase))
+            return parity == 0 ? (byte)0x0B : (byte)0x0D;
+        if (name.Contains("Console", StringComparison.OrdinalIgnoreCase))
+            return parity == 0 ? (byte)0x0A : (byte)0x0C;
+        return (byte)(0x08 + (Math.Abs(processId) % 7));
+    }
+
+    /// <summary>
+    /// Infers the real third-party brand when a 2.4G receiver spoofs Microsoft's Xbox 360
+    /// VID/PID (045E:028E) while exposing its true brand in BusReportedDeviceDesc or Serial/InstanceId.
+    /// </summary>
+    public static string? InferThirdPartyBrandFromMetadata(string? combinedMetadata)
+    {
+        if (string.IsNullOrWhiteSpace(combinedMetadata))
+            return null;
+
+        string text = combinedMetadata;
+        if (text.Contains("flydigi", StringComparison.OrdinalIgnoreCase) || text.Contains("飞智", StringComparison.OrdinalIgnoreCase))
+            return "Flydigi";
+        if (text.Contains("8bitdo", StringComparison.OrdinalIgnoreCase) || text.Contains("八位堂", StringComparison.OrdinalIgnoreCase))
+            return "8BitDo";
+        if (text.Contains("gamesir", StringComparison.OrdinalIgnoreCase) || text.Contains("盖世小鸡", StringComparison.OrdinalIgnoreCase))
+            return "GameSir";
+        if (text.Contains("gulikit", StringComparison.OrdinalIgnoreCase) || text.Contains("谷粒", StringComparison.OrdinalIgnoreCase))
+            return "GuliKit";
+        if (text.Contains("beitong", StringComparison.OrdinalIgnoreCase) || text.Contains("北通", StringComparison.OrdinalIgnoreCase))
+            return "BeiTong";
+        if (text.Contains("bigbig", StringComparison.OrdinalIgnoreCase) || text.Contains("墨将", StringComparison.OrdinalIgnoreCase))
+            return "BIGBIG WON";
+        if (text.Contains("machenike", StringComparison.OrdinalIgnoreCase) || text.Contains("机械师", StringComparison.OrdinalIgnoreCase))
+            return "Machenike";
+        if (text.Contains("easysmx", StringComparison.OrdinalIgnoreCase))
+            return "EasySMX";
+        if (text.Contains("thunderobot", StringComparison.OrdinalIgnoreCase) || text.Contains("雷神", StringComparison.OrdinalIgnoreCase))
+            return "ThundeRobot";
+
+        return null;
+    }
+
     // ==================== 1. Logitech HID++ 2.0 ====================
 
     public static byte[] BuildHidpp20LongRequest(byte deviceIndex, byte featureIndex, byte functionId, byte swId, params byte[] args)
@@ -497,6 +545,16 @@ public static class WirelessProtocolDecoders
         byte coarseLevel = resp[5];
         byte status = resp[6];
 
+        // Strict HID++ 2.0 UnifiedBattery schema guards:
+        // - coarseLevel only defines low 4 bits (0x01 critical .. 0x08 full); upper nibble MUST be 0.
+        // - chargingStatus only defines 0=discharging, 1=recharging, 2=almost_full, 3=charged, 4=slow_recharge
+        //   (5=invalid_battery, 6=thermal_error, >6 impossible such as ASCII firmware prefix bytes from 0x0003!).
+        // - externalPowerStatus at resp[7] (long reports) is 0 or 1.
+        if ((coarseLevel & 0xF0) != 0) return null;
+        if (status > 4) return null;
+        if (resp.Length >= 8 && resp[7] > 1) return null;
+        if (pct == 0 && coarseLevel == 0) return null;
+
         if (pct == 0 && coarseLevel != 0)
         {
             // Fallback coarse bits (bit0=critical 5%, bit1=low 20%, bit2=good 50%, bit3=full 90%)
@@ -507,7 +565,6 @@ public static class WirelessProtocolDecoders
         }
         if (pct < 0 || pct > 100) return null;
 
-        // 0=discharging, 1=recharging, 2=almost full, 3=charged/full, 4=slow recharge
         bool charging = status is 1 or 2 or 4;
         return new DecodedBatteryTelemetry(pct, charging, IsOnline: true, SourceTag: "HID++ 2.0 UnifiedBattery");
     }
@@ -518,8 +575,9 @@ public static class WirelessProtocolDecoders
         if (resp.Length < 7) return null;
         if (resp[0] != 0x10 && resp[0] != 0x11) return null;
         int pct = resp[4];
-        if (pct < 0 || pct > 100) return null;
+        byte nextLevel = resp[5];
         byte status = resp[6];
+        if (pct < 0 || pct > 100 || nextLevel > 100 || status > 4) return null;
         bool charging = status is 1 or 2 or 4;
         return new DecodedBatteryTelemetry(pct, charging, IsOnline: true, SourceTag: "HID++ 2.0 BatteryStatus");
     }
@@ -532,6 +590,8 @@ public static class WirelessProtocolDecoders
         int mv = (resp[4] << 8) | resp[5];
         if (mv < 2500 || mv > 5000) return null;
         byte flags = resp[6];
+        // Reserved bits 3..6 must be zero in HID++ 2.0 BatteryVoltage status byte
+        if ((flags & 0x78) != 0) return null;
         bool charging = (flags & 0x80) != 0 && (flags & 0x07) is 0 or 1 or 2;
         int pct = EstimateLiIonPercentFromMillivolts(mv);
         return new DecodedBatteryTelemetry(pct, charging, IsOnline: true, VoltageMv: mv, SourceTag: "HID++ 2.0 BatteryVoltage");
@@ -934,7 +994,53 @@ public static class WirelessProtocolDecoders
         return new DecodedBatteryTelemetry(pct, chg == 1, IsOnline: true, SourceTag: sourceTag);
     }
 
-    // ==================== 12. Gamepads: Xbox XInput & Sony DualShock 4 / DualSense ====================
+    // ==================== 12. Gamepads: Xbox WGI / XInput & Sony DualShock 4 / DualSense ====================
+
+    public static bool IsXboxWirelessAdapterPid(ushort pid) =>
+        pid is 0x02E6 or 0x02FE or 0x02F9;
+
+    public static bool IsXboxBluetoothOnlyPid(ushort pid) =>
+        pid is 0x02E0 or 0x02FD or 0x0B05 or 0x0B13 or 0x0B20 or 0x0B21 or 0x0B22;
+
+    public static bool IsXboxAdapterAuxiliaryPid(ushort pid) =>
+        pid is 0x0B02;
+
+    public static string ResolveXboxControllerModelName(ushort pid, string? fallbackDisplayName = null) => pid switch
+    {
+        0x0B00 or 0x0B05 or 0x0B22 => "Xbox Elite Wireless Controller Series 2",
+        0x0B12 or 0x0B13 or 0x0B20 => "Xbox Wireless Controller (Series X|S)",
+        0x02E3 => "Xbox Elite Wireless Controller",
+        0x02EA or 0x02E0 or 0x02FD => "Xbox One S Wireless Controller",
+        0x02D1 or 0x02DD => "Xbox One Wireless Controller",
+        0x0B0A or 0x0B21 => "Xbox Adaptive Controller",
+        _ => !string.IsNullOrWhiteSpace(fallbackDisplayName) &&
+             !fallbackDisplayName.Equals("Xbox One Game Controller", StringComparison.OrdinalIgnoreCase) &&
+             !fallbackDisplayName.Equals("Controller (Xbox One For Windows)", StringComparison.OrdinalIgnoreCase)
+            ? fallbackDisplayName.Trim()
+            : "Xbox 无线手柄"
+    };
+
+    public static DecodedBatteryTelemetry? MapWgiBatteryReport(
+        Windows.System.Power.BatteryStatus status,
+        int? remainingMwh,
+        int? fullChargeMwh)
+    {
+        if (status == Windows.System.Power.BatteryStatus.NotPresent)
+            return null;
+
+        bool isCharging = status == Windows.System.Power.BatteryStatus.Charging;
+        int? pct = null;
+        if (fullChargeMwh is > 0 && remainingMwh is >= 0)
+        {
+            int rounded = (int)Math.Round(remainingMwh.Value * 100.0 / fullChargeMwh.Value, MidpointRounding.AwayFromZero);
+            pct = Math.Clamp(rounded, 0, 100);
+        }
+
+        if (!pct.HasValue && !isCharging)
+            return null;
+
+        return new DecodedBatteryTelemetry(pct, isCharging, IsOnline: true, SourceTag: "Xbox WGI");
+    }
 
     public static DecodedBatteryTelemetry? MapXInputBatteryInfo(byte batteryType, byte batteryLevel)
     {

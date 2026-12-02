@@ -759,11 +759,17 @@ public sealed class BluetoothDeviceService
         var usbDevices = new List<BluetoothDeviceSnapshot>();
         var usbCandidates = new List<ExternalUsbDeviceCandidate>();
         int usbReceiverCount = 0;
+        bool hasPhysicalXboxAdapter = false;
+        bool hasActiveXboxAdapterChildren = false;
+        IReadOnlyList<UsbWirelessReceiverService.XboxBluetoothBatteryHint>? xboxBtBatteryHints = null;
         if (usbL1Task.Status == TaskStatus.RanToCompletion)
         {
             usbDevices = usbL1Task.Result.Devices;
             usbCandidates = usbL1Task.Result.ExternalCandidates;
             usbReceiverCount = usbL1Task.Result.PhysicalReceiverCount;
+            hasPhysicalXboxAdapter = usbL1Task.Result.HasPhysicalXboxWirelessAdapter;
+            hasActiveXboxAdapterChildren = usbL1Task.Result.HasActiveXboxAdapterChildren;
+            xboxBtBatteryHints = usbL1Task.Result.XboxBluetoothBatteryHints;
             channelDiags.Add(usbL1Task.Result.Diagnostic);
         }
         else
@@ -771,6 +777,16 @@ public sealed class BluetoothDeviceService
             string err = usbL1Task.Exception?.GetBaseException().Message ?? usbL1Task.Status.ToString();
             channelDiags.Add(new BluetoothChannelDiagnostic("Win32-USB-Wireless-L1", false, 0, 0, err));
         }
+
+        // Prevent Bluetooth-connected Xbox controllers from being duplicated as fake 2.4G entries,
+        // and borrow WGI/XInput battery telemetry when the Bluetooth stack did not report one.
+        (mergedBt, usbDevices, usbReceiverCount) = ReconcileBluetoothAndXInputGamepads(
+            mergedBt,
+            usbDevices,
+            usbReceiverCount,
+            hasPhysicalXboxAdapter,
+            hasActiveXboxAdapterChildren,
+            xboxBtBatteryHints);
 
         // Cross-bus non-merging (ADR-0011 Q8): keep Bluetooth and USB wireless receiver entries distinct
         var combined = SortUnifiedDevices(mergedBt.Concat(usbDevices));
@@ -809,11 +825,113 @@ public sealed class BluetoothDeviceService
             .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+    internal static bool IsLiveXboxWirelessId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) &&
+        (id.StartsWith("xinput:", StringComparison.OrdinalIgnoreCase) ||
+         id.StartsWith("xbox:24g:", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
-    /// Preserves prior Stage 2 USB L2 enriched entries (including expanded multi-slot :slotN devices and
-    /// live battery/online states) during Stage 1 lightweight refreshes, ONLY for physical USB receivers
-    /// that are still present in <paramref name="freshDevices"/>. Unplugged or newly ignored receivers
-    /// are dropped immediately, and receivers that only expose L1 standard battery take the fresh L1 value.
+    /// Reconciles Bluetooth gamepads with WGI/XInput wireless Xbox snapshots:
+    /// 1. Borrows WGI battery telemetry for connected Bluetooth Xbox controllers when PnP/BLE GATT lacked a reading.
+    /// 2. When no active 2.4G Xbox Wireless Adapter controller child is present, suppresses duplicate fake 2.4G XInput
+    ///    entries spawned by Windows for Bluetooth-connected controllers.
+    /// </summary>
+    public static (List<BluetoothDeviceSnapshot> BluetoothDevices, List<BluetoothDeviceSnapshot> UsbDevices, int ReceiverCount)
+        ReconcileBluetoothAndXInputGamepads(
+            List<BluetoothDeviceSnapshot> bluetoothDevices,
+            List<BluetoothDeviceSnapshot> usbDevices,
+            int receiverCount,
+            bool hasPhysicalXboxAdapter,
+            bool? hasActiveXboxAdapterChildren = null,
+            IReadOnlyList<UsbWirelessReceiverService.XboxBluetoothBatteryHint>? xboxBtBatteryHints = null)
+    {
+        var updatedBt = bluetoothDevices.ToList();
+        var connectedBtIndices = new List<int>();
+        for (int i = 0; i < updatedBt.Count; i++)
+        {
+            var bt = updatedBt[i];
+            if (bt.IsConnected && bt.Category == BluetoothDeviceCategory.Gamepad)
+                connectedBtIndices.Add(i);
+        }
+
+        // Supplement connected Bluetooth Xbox gamepads with WGI Bluetooth battery telemetry when missing
+        if (connectedBtIndices.Count > 0 && xboxBtBatteryHints is { Count: > 0 })
+        {
+            int hintCursor = 0;
+            foreach (int btIdx in connectedBtIndices)
+            {
+                if (hintCursor >= xboxBtBatteryHints.Count)
+                    break;
+                var btDev = updatedBt[btIdx];
+                if (btDev.BatteryPercent.HasValue)
+                    continue;
+                var hint = xboxBtBatteryHints[hintCursor++];
+                if (!hint.BatteryPercent.HasValue)
+                    continue;
+
+                var caps = btDev.FriendlyCapabilities.ToList();
+                if (!caps.Contains("电量显示"))
+                    caps.Add("电量显示");
+
+                updatedBt[btIdx] = btDev with
+                {
+                    BatteryPercent = hint.BatteryPercent,
+                    LastKnownBatteryPercent = hint.BatteryPercent,
+                    IsCharging = hint.IsCharging,
+                    BatterySource = string.IsNullOrEmpty(btDev.BatterySource) ? hint.SourceTag : btDev.BatterySource,
+                    FriendlyCapabilities = caps
+                };
+            }
+        }
+
+        bool allowAdapter24G = hasActiveXboxAdapterChildren ?? hasPhysicalXboxAdapter;
+        if (allowAdapter24G)
+            return (updatedBt, usbDevices, receiverCount);
+
+        var xinputEntries = usbDevices
+            .Where(d => IsLiveXboxWirelessId(d.Id))
+            .ToList();
+        if (xinputEntries.Count == 0 || connectedBtIndices.Count == 0)
+            return (updatedBt, usbDevices, receiverCount);
+
+        var updatedUsb = usbDevices.ToList();
+        int removeQuota = Math.Min(connectedBtIndices.Count, xinputEntries.Count);
+
+        for (int k = 0; k < removeQuota; k++)
+        {
+            var xEntry = xinputEntries[k];
+            int btIdx = connectedBtIndices[k];
+            var btDev = updatedBt[btIdx];
+
+            if (!btDev.BatteryPercent.HasValue && xEntry.BatteryPercent.HasValue)
+            {
+                var caps = btDev.FriendlyCapabilities.ToList();
+                if (!caps.Contains("电量显示"))
+                    caps.Add("电量显示");
+
+                updatedBt[btIdx] = btDev with
+                {
+                    BatteryPercent = xEntry.BatteryPercent,
+                    LastKnownBatteryPercent = xEntry.BatteryPercent,
+                    IsCharging = xEntry.IsCharging,
+                    BatterySource = string.IsNullOrEmpty(btDev.BatterySource)
+                        ? (string.IsNullOrEmpty(xEntry.BatterySource) ? "Xbox XInput" : xEntry.BatterySource)
+                        : btDev.BatterySource,
+                    FriendlyCapabilities = caps
+                };
+            }
+
+            if (updatedUsb.Remove(xEntry))
+                receiverCount = Math.Max(0, receiverCount - 1);
+        }
+
+        return (updatedBt, updatedUsb, receiverCount);
+    }
+
+    /// <summary>
+    /// Preserves prior Stage 2 enrichment (USB L2 multi-slot/live states AND connected BLE GATT battery/metadata)
+    /// during Stage 1 lightweight refreshes without resurrecting unplugged receivers or disconnected Bluetooth devices.
+    /// Fresh Stage 1 XInput and L1 standard HID PowerPage readings are always accepted directly.
     /// </summary>
     public static List<BluetoothDeviceSnapshot> MergeWithPriorUsbEnrichment(
         IReadOnlyList<BluetoothDeviceSnapshot> freshDevices,
@@ -823,13 +941,67 @@ public sealed class BluetoothDeviceService
             return SortUnifiedDevices(freshDevices);
 
         var prevUsb = previousDevices.Where(d => d.IsUsbWireless).ToList();
-        if (prevUsb.Count == 0)
-            return SortUnifiedDevices(freshDevices);
+        var prevBtById = previousDevices
+            .Where(d => !d.IsUsbWireless && d.IsConnected)
+            .GroupBy(d => d.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
         var merged = new List<BluetoothDeviceSnapshot>(freshDevices.Count);
         foreach (var fresh in freshDevices)
         {
             if (!fresh.IsUsbWireless)
+            {
+                if (fresh.IsConnected &&
+                    prevBtById.TryGetValue(fresh.Id, out var priorBt))
+                {
+                    var carried = fresh;
+                    if (!carried.BatteryPercent.HasValue && priorBt.BatteryPercent.HasValue)
+                    {
+                        carried = carried with
+                        {
+                            BatteryPercent = priorBt.BatteryPercent,
+                            LastKnownBatteryPercent = priorBt.LastKnownBatteryPercent ?? priorBt.BatteryPercent,
+                            IsCharging = priorBt.IsCharging,
+                            BatterySource = string.IsNullOrEmpty(carried.BatterySource) ? priorBt.BatterySource : carried.BatterySource
+                        };
+                    }
+                    if (carried.BatteryCells.Count == 0 && priorBt.BatteryCells.Count > 0)
+                        carried = carried with { BatteryCells = priorBt.BatteryCells };
+                    if (string.IsNullOrEmpty(carried.FirmwareVersion) && !string.IsNullOrEmpty(priorBt.FirmwareVersion))
+                        carried = carried with { FirmwareVersion = priorBt.FirmwareVersion };
+                    if (string.IsNullOrEmpty(carried.HardwareVersion) && !string.IsNullOrEmpty(priorBt.HardwareVersion))
+                        carried = carried with { HardwareVersion = priorBt.HardwareVersion };
+                    merged.Add(carried);
+                    continue;
+                }
+
+                merged.Add(fresh);
+                continue;
+            }
+
+            // Stage 1 WGI/XInput always yields live state; never freeze it behind stale prior snapshots
+            if (IsLiveXboxWirelessId(fresh.Id))
+            {
+                if (!fresh.BatteryPercent.HasValue)
+                {
+                    var priorXbox = prevUsb.FirstOrDefault(p => p.Id.Equals(fresh.Id, StringComparison.OrdinalIgnoreCase));
+                    if (priorXbox is { BatteryPercent: not null })
+                    {
+                        merged.Add(fresh with
+                        {
+                            BatteryPercent = priorXbox.BatteryPercent,
+                            LastKnownBatteryPercent = priorXbox.BatteryPercent,
+                            IsCharging = priorXbox.IsCharging,
+                            BatterySource = string.IsNullOrEmpty(fresh.BatterySource) ? priorXbox.BatterySource : fresh.BatterySource
+                        });
+                        continue;
+                    }
+                }
+                merged.Add(fresh);
+                continue;
+            }
+
+            if (prevUsb.Count == 0)
             {
                 merged.Add(fresh);
                 continue;
@@ -859,16 +1031,22 @@ public sealed class BluetoothDeviceService
     /// <summary>
     /// Stage 2 (USB L2): Runs allowlisted vendor protocol probes on detected USB wireless receivers.
     /// Independent of Bluetooth radio power state; may expand 1 multi-slot receiver into N peripherals.
+    /// When forceFullProbe is false (event-driven debounce / settle retries), recently healthy L2 receivers
+    /// are carried forward from priorDevices without redundant HID writes.
     /// </summary>
     public async Task<List<BluetoothDeviceSnapshot>> EnrichUsbWirelessDevicesAsync(
         IReadOnlyList<BluetoothDeviceSnapshot> allDevices,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<BluetoothDeviceSnapshot>? priorDevices = null,
+        bool forceFullProbe = true)
     {
         var usbOnly = allDevices.Where(d => d.IsUsbWireless).ToList();
         if (usbOnly.Count == 0)
             return allDevices.ToList();
 
-        var enrichedUsb = await _usbService.EnrichUsbWirelessDevicesAsync(usbOnly, ct).ConfigureAwait(false);
+        var enrichedUsb = await _usbService
+            .EnrichUsbWirelessDevicesAsync(usbOnly, ct, priorDevices, forceFullProbe)
+            .ConfigureAwait(false);
         var btOnly = allDevices.Where(d => !d.IsUsbWireless);
         return SortUnifiedDevices(btOnly.Concat(enrichedUsb));
     }

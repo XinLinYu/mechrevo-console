@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using Mechrevo.Console.Services;
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Console.Views;
 using Mechrevo.Contracts;
@@ -146,8 +147,12 @@ public sealed partial class MainWindow : Window
         ThemeSwitchGrid.SizeChanged += (_, _) => UpdateThemeSwitcherVisuals(animate: false);
 
         // Default Follow System until config loads
+        if (SandboxRuntime.IsPureMock)
+            Title = "机械革命控制台 · 纯测试模拟版";
+        if (SandboxRuntime.IsWirelessLive)
+            Title = "机械革命控制台 · 无线外设实机测试版";
         ApplyThemePreference(ThemePreference.System, animate: false, showToast: false, persist: false);
-        NavigateTo("overview", animate: false);
+        NavigateTo(SandboxRuntime.IsWirelessLive ? "bluetooth" : "overview", animate: false);
         _ = InitializeBackendAndConflictCheckAsync();
     }
 
@@ -178,7 +183,7 @@ public sealed partial class MainWindow : Window
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     private static readonly UIntPtr SubclassId = new(0x4D435256);
-    private static readonly uint WmMechrevoNavigatePage = RegisterWindowMessageW("Mechrevo.Console.NavigatePage");
+    private readonly uint _wmMechrevoNavigatePage = RegisterWindowMessageW(SandboxRuntime.NavigateWindowMessageName);
     private const uint WM_SIZE = 0x0005;
     private const int SIZE_RESTORED = 0;
     private const int SIZE_MINIMIZED = 1;
@@ -262,7 +267,7 @@ public sealed partial class MainWindow : Window
 
     private IntPtr FramelessWndProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, IntPtr dwRefData)
     {
-        if (WmMechrevoNavigatePage != 0 && uMsg == WmMechrevoNavigatePage)
+        if (_wmMechrevoNavigatePage != 0 && uMsg == _wmMechrevoNavigatePage)
         {
             int targetCode = unchecked((int)wParam.ToInt64());
             DispatcherQueue.TryEnqueue(() =>
@@ -700,7 +705,7 @@ public sealed partial class MainWindow : Window
 
     private void HandleWindowCloseRequest()
     {
-        if (ViewModel.IsHardwareLocked)
+        if (ViewModel.IsHardwareLocked || SandboxRuntime.IsPureMock)
         {
             ExecuteExitCompletely();
             return;
@@ -765,6 +770,17 @@ public sealed partial class MainWindow : Window
         _isClosingTransitionActive = true;
         await PlayWindowCloseExitAnimationAsync(towardTray: true);
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
+        if (SandboxRuntime.IsWirelessLive)
+        {
+            SandboxRuntime.EnsureWirelessSandboxTrayRunning();
+            ShutdownProcessCleanly();
+            return;
+        }
+        if (SandboxRuntime.IsPureMock)
+        {
+            ShutdownProcessCleanly();
+            return;
+        }
         OemTakeoverManager.EnsureTrayOsdRunning();
         ShutdownProcessCleanly();
     }
@@ -775,6 +791,17 @@ public sealed partial class MainWindow : Window
         _isClosingTransitionActive = true;
         await PlayWindowCloseExitAnimationAsync(towardTray: false);
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
+        if (SandboxRuntime.IsWirelessLive)
+        {
+            await Task.Run(SandboxRuntime.StopWirelessSandboxTray);
+            ShutdownProcessCleanly();
+            return;
+        }
+        if (SandboxRuntime.IsPureMock)
+        {
+            ShutdownProcessCleanly();
+            return;
+        }
         // Unified Complete Exit (ADR-0010): cleanly stop MechrevoConsoleService + kill all TrayOsd & sibling Console instances
         await Task.Run(() => OemTakeoverManager.TerminateAllAppProcesses(excludeCurrentProcess: true));
         ShutdownProcessCleanly();
@@ -899,6 +926,13 @@ public sealed partial class MainWindow : Window
     {
         if (_postUnlockStartupRan) return;
         _postUnlockStartupRan = true;
+
+        if (SandboxRuntime.IsSandbox)
+        {
+            if (SandboxRuntime.IsWirelessLive && (ViewModel.State.Preferences.TaskbarBluetooth?.Enabled ?? true))
+                _ = Task.Run(SandboxRuntime.EnsureWirelessSandboxTrayRunning);
+            return;
+        }
 
         // Ensure background TrayOsd is running when taskbar Bluetooth battery display is enabled on compatible hardware
         if (!ViewModel.ForceCompatibleOverride && (ViewModel.State.Preferences.TaskbarBluetooth?.Enabled ?? true))
@@ -1244,7 +1278,7 @@ public sealed partial class MainWindow : Window
 
     private async void DiagPrivilegeTakeover_Click(object sender, RoutedEventArgs e)
     {
-        if (_diagPrivilegeBusy) return;
+        if (SandboxRuntime.IsSandbox || _diagPrivilegeBusy) return;
         _diagPrivilegeBusy = true;
         DiagPrivTakeoverBtn.IsEnabled = false;
         DiagPrivAdminBtn.IsEnabled = false;
@@ -1284,7 +1318,7 @@ public sealed partial class MainWindow : Window
 
     private void DiagPrivilegeRelaunchAdmin_Click(object sender, RoutedEventArgs e)
     {
-        if (_diagPrivilegeBusy) return;
+        if (SandboxRuntime.IsSandbox || _diagPrivilegeBusy) return;
         string? exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
         {
@@ -1376,6 +1410,7 @@ public sealed partial class MainWindow : Window
 
     private async void OemTakeoverStart_Click(object sender, RoutedEventArgs e)
     {
+        if (SandboxRuntime.IsSandbox) return;
         OemTakeoverBtn.IsEnabled = false;
         OemKeepOriginalBtn.IsEnabled = false;
         OemConflictBusyText.Visibility = Visibility.Visible;
@@ -1702,6 +1737,31 @@ public sealed partial class MainWindow : Window
 
         if (!ViewModel.IsHardwareLocked)
         {
+            if (SandboxRuntime.IsSandbox)
+            {
+                bool wirelessLive = SandboxRuntime.IsWirelessLive;
+                TopExperimentalPill.Visibility = Visibility.Visible;
+                if (TopExperimentalPill.Child is TextBlock pillTb)
+                    pillTb.Text = wirelessLive ? "无线外设实机" : "纯测试模拟";
+                ToolTipService.SetToolTip(
+                    TopExperimentalPill,
+                    wirelessLive
+                        ? "仅「无线外设」与任务栏外设电量对接本机实机，其余功能全量模拟且不影响电脑"
+                        : "全功能纯内存模拟预览模式，不触及本机任何硬件、驱动、注册表与系统设置");
+                TopUnsupportedPill.Visibility = Visibility.Collapsed;
+                DriverWarningBanner.Visibility = Visibility.Collapsed;
+
+                var accent = ThemeBrushHelper.Get("AccentTealBrush", ViewModel.IsLightTheme);
+                LiveDotCore.Fill = accent;
+                LiveDotHalo.Fill = accent;
+                RailStatusPrimary.Text = wirelessLive ? "无线外设实机" : "纯测试模拟";
+                string sandboxTip = wirelessLive
+                    ? "无线外设实机测试中 · 其余页面安全模拟"
+                    : "纯沙箱安全预览 · 零系统与硬件影响";
+                ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {sandboxTip}");
+                goto SyncRailAutoStart;
+            }
+
             bool isExp = st.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked;
             TopExperimentalPill.Visibility = isExp ? Visibility.Visible : Visibility.Collapsed;
             TopUnsupportedPill.Visibility = Visibility.Collapsed;
@@ -1732,6 +1792,7 @@ public sealed partial class MainWindow : Window
             ToolTipService.SetToolTip(RailStatusFooter, $"{RailStatusPrimary.Text} · {statusDetail}");
         }
 
+    SyncRailAutoStart:
         // Sync bottom-left quick preference (Autostart)
         _suppressRailAutoStart = true;
         RailAutoStartSwitch.IsLightTheme = ViewModel.IsLightTheme;
@@ -2038,6 +2099,7 @@ public sealed partial class MainWindow : Window
 
     private async void UpdateInstallNow_Click(object sender, RoutedEventArgs e)
     {
+        if (SandboxRuntime.IsSandbox) return;
         var snap = ViewModel.UpdateState;
         if (_launchingUpdateInstaller || snap.Stage != UpdateStage.ReadyToInstall || snap.Release is null)
             return;

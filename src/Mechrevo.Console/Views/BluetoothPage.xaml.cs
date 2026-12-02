@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Mechrevo.Console.Services;
 using Mechrevo.Console.ViewModels;
 using Mechrevo.Contracts;
 using Mechrevo.Controls;
@@ -13,8 +14,6 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
-using Windows.Devices.Bluetooth;
-using Windows.Devices.Enumeration;
 
 namespace Mechrevo.Console.Views;
 
@@ -23,18 +22,18 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
     private readonly MainViewModel _vm;
     private readonly Action<string> _navigate;
     private readonly BluetoothDeviceService _btService = new();
+    private readonly WirelessL2GraceTracker _usbGraceTracker = new();
     private readonly DispatcherQueueTimer _pollTimer;
     private readonly DispatcherQueueTimer _debounceTimer;
+    private readonly DispatcherQueueTimer _settleTimer;
 
-    private DeviceWatcher? _classicWatcher;
-    private DeviceWatcher? _bleWatcher;
-    private DeviceWatcher? _usbHidWatcher;
+    private WirelessDeviceEventMonitor? _eventMonitor;
     private CancellationTokenSource? _refreshCts;
     private BluetoothSnapshot _snapshot = new();
     private string? _selectedDeviceId;
     private string _activeFilter = "All";
-    private DateTime _lastGattEnrichUtc = DateTime.MinValue;
-    private DateTime _lastUsbL2EnrichUtc = DateTime.MinValue;
+    private DateTime _lastDeepEnrichUtc = DateTime.MinValue;
+    private int _settleRetryStage;
     private bool _suppressSwitch;
     private bool _suppressTaskbarControls;
     private bool _hasLoadedOnce;
@@ -42,6 +41,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
     private bool _refreshInFlight;
     private bool _pendingRefresh;
     private bool _pendingAllowBleGatt;
+    private bool _pendingForceFullUsbProbe;
 
     public BluetoothPage(MainViewModel vm, Action<string> navigate)
     {
@@ -56,28 +56,46 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         BezierMotionSystem.AttachFlatButtonMotion(CopyBtInfoBtn, CopyBtInfoIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopyUsbDiagBtn, CopyUsbDiagIco);
 
-        // Adaptive 30s lightweight PnP refresh & 60s BLE GATT / USB L2 enrichment ONLY while active & foreground
+        // Foreground-active cadence (ADR-0012): 5s fast Stage 1 (PnP + XInput) / 15s deep Stage 2 (BLE GATT + USB L2)
         _pollTimer = DispatcherQueue.CreateTimer();
-        _pollTimer.Interval = TimeSpan.FromSeconds(30);
+        _pollTimer.Interval = TimeSpan.FromSeconds(5);
         _pollTimer.IsRepeating = true;
         _pollTimer.Tick += (_, _) =>
         {
             if (_isVisible && !_vm.IsHardwareLocked)
             {
-                bool allowDeep = (DateTime.UtcNow - _lastGattEnrichUtc).TotalSeconds >= 60 ||
-                                 (DateTime.UtcNow - _lastUsbL2EnrichUtc).TotalSeconds >= 60;
-                _ = RefreshAsync(allowBleGatt: allowDeep, showSpinner: false);
+                bool allowDeep = (DateTime.UtcNow - _lastDeepEnrichUtc).TotalSeconds >= 13.5;
+                _ = RefreshAsync(allowBleGatt: allowDeep, showSpinner: false, forceFullUsbProbe: allowDeep);
             }
         };
 
-        // 400ms event debounce for OS Bluetooth device arrival/removal/update notifications
+        // 350ms event debounce for OS Bluetooth / USB / XInput / PnP notifications (incremental USB L2)
         _debounceTimer = DispatcherQueue.CreateTimer();
-        _debounceTimer.Interval = TimeSpan.FromMilliseconds(400);
+        _debounceTimer.Interval = TimeSpan.FromMilliseconds(350);
         _debounceTimer.IsRepeating = false;
         _debounceTimer.Tick += (_, _) =>
         {
             if (_isVisible && !_vm.IsHardwareLocked)
-                _ = RefreshAsync(allowBleGatt: true, showSpinner: false);
+                _ = RefreshAsync(allowBleGatt: true, showSpinner: false, forceFullUsbProbe: false);
+        };
+
+        // Post-arrival staggered settle retries (+1.6s, +4.2s) so Xbox GIP battery & BLE GATT finish handshaking
+        _settleTimer = DispatcherQueue.CreateTimer();
+        _settleTimer.IsRepeating = false;
+        _settleTimer.Tick += (_, _) =>
+        {
+            if (!_isVisible || _vm.IsHardwareLocked) return;
+            _ = RefreshAsync(allowBleGatt: true, showSpinner: false, forceFullUsbProbe: false);
+            if (_settleRetryStage == 1)
+            {
+                _settleRetryStage = 2;
+                _settleTimer.Interval = TimeSpan.FromMilliseconds(2600);
+                _settleTimer.Start();
+            }
+            else
+            {
+                _settleRetryStage = 0;
+            }
         };
 
         Loaded += (_, _) =>
@@ -104,6 +122,8 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             _isVisible = false;
             _pollTimer.Stop();
             _debounceTimer.Stop();
+            _settleTimer.Stop();
+            _settleRetryStage = 0;
             StopWatchers();
             CancelRefresh();
             HeroBatteryOrb.SetExternalPaused(true);
@@ -141,69 +161,32 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
     private void StartWatchers()
     {
-        if (_classicWatcher is not null) return;
-        try
-        {
-            _classicWatcher = DeviceInformation.CreateWatcher(
-                BluetoothDevice.GetDeviceSelectorFromPairingState(true),
-                new[] { "System.Devices.Aep.IsConnected" },
-                DeviceInformationKind.AssociationEndpoint);
-            _classicWatcher.Added += (_, _) => TriggerDebouncedRefresh();
-            _classicWatcher.Updated += (_, _) => TriggerDebouncedRefresh();
-            _classicWatcher.Removed += (_, _) => TriggerDebouncedRefresh();
-            _classicWatcher.Start();
-        }
-        catch { }
-
-        try
-        {
-            _bleWatcher = DeviceInformation.CreateWatcher(
-                BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
-                new[] { "System.Devices.Aep.IsConnected" },
-                DeviceInformationKind.AssociationEndpoint);
-            _bleWatcher.Added += (_, _) => TriggerDebouncedRefresh();
-            _bleWatcher.Updated += (_, _) => TriggerDebouncedRefresh();
-            _bleWatcher.Removed += (_, _) => TriggerDebouncedRefresh();
-            _bleWatcher.Start();
-        }
-        catch { }
-
-        try
-        {
-            const string hidSelector = "System.Devices.InterfaceClassGuid:=\"{4D1E55B2-F16F-11CF-88CB-001111000030}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
-            _usbHidWatcher = DeviceInformation.CreateWatcher(hidSelector);
-            _usbHidWatcher.Added += (_, _) => TriggerDebouncedRefresh();
-            _usbHidWatcher.Removed += (_, _) => TriggerDebouncedRefresh();
-            _usbHidWatcher.Start();
-        }
-        catch { }
+        if (SandboxRuntime.IsPureMock || _eventMonitor is not null) return;
+        _eventMonitor = new WirelessDeviceEventMonitor(TriggerDebouncedRefresh);
+        _eventMonitor.Start();
     }
 
     private void StopWatchers()
     {
-        static void StopOne(ref DeviceWatcher? w)
-        {
-            if (w is null) return;
-            try
-            {
-                if (w.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted)
-                    w.Stop();
-            }
-            catch { }
-            w = null;
-        }
-        StopOne(ref _classicWatcher);
-        StopOne(ref _bleWatcher);
-        StopOne(ref _usbHidWatcher);
+        _eventMonitor?.Dispose();
+        _eventMonitor = null;
     }
 
-    private void TriggerDebouncedRefresh()
+    private void TriggerDebouncedRefresh(bool needsSettleRetry)
     {
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_isVisible || _vm.IsHardwareLocked) return;
             _debounceTimer.Stop();
             _debounceTimer.Start();
+
+            if (needsSettleRetry)
+            {
+                _settleTimer.Stop();
+                _settleRetryStage = 1;
+                _settleTimer.Interval = TimeSpan.FromMilliseconds(1600);
+                _settleTimer.Start();
+            }
         });
     }
 
@@ -218,17 +201,19 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         }
     }
 
-    private async Task RefreshAsync(bool allowBleGatt, bool showSpinner)
+    private async Task RefreshAsync(bool allowBleGatt, bool showSpinner, bool forceFullUsbProbe = true)
     {
         if (_refreshInFlight)
         {
             _pendingRefresh = true;
             _pendingAllowBleGatt |= allowBleGatt;
+            _pendingForceFullUsbProbe |= forceFullUsbProbe;
             return;
         }
         _refreshInFlight = true;
         _pendingRefresh = false;
         _pendingAllowBleGatt = false;
+        _pendingForceFullUsbProbe = false;
         CancelRefresh();
         var cts = new CancellationTokenSource();
         _refreshCts = cts;
@@ -251,13 +236,30 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
         try
         {
+            if (SandboxRuntime.IsPureMock)
+            {
+                var mockSnap = SandboxBluetoothProvider.BuildSnapshot(_vm.State.Preferences?.WirelessUsbOverrides);
+                _snapshot = mockSnap;
+                _vm.NotifyBluetoothSummary(
+                    mockSnap.Devices.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || mockSnap.IsBluetoothEnabled)),
+                    mockSnap.IsBluetoothEnabled);
+                BezierMotionSystem.StopSpinnerRotation(ListLoadingSpinner);
+                ListLoadingPanel.Visibility = Visibility.Collapsed;
+                EnsureValidSelection();
+                RenderAll();
+                if (UsbManageBackdrop.Visibility == Visibility.Visible)
+                    RebuildUsbCandidatesList();
+                return;
+            }
+
             // Stage 1: Multi-channel zero-wakeup Bluetooth + USB L1 wireless receiver snapshot
             var usbOverrides = _vm.State.Preferences?.WirelessUsbOverrides;
             var snap = await _btService.CaptureFastSnapshotAsync(usbOverrides, ct);
             if (ct.IsCancellationRequested || !_isVisible) return;
 
             var rawFreshDevices = snap.Devices;
-            var mergedStage1 = BluetoothDeviceService.MergeWithPriorUsbEnrichment(rawFreshDevices, _snapshot.Devices);
+            var priorDevicesSnapshot = _snapshot.Devices;
+            var mergedStage1 = BluetoothDeviceService.MergeWithPriorUsbEnrichment(rawFreshDevices, priorDevicesSnapshot);
             _snapshot = snap with { Devices = mergedStage1 };
             _vm.NotifyBluetoothSummary(
                 _snapshot.Devices.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || _snapshot.IsBluetoothEnabled)),
@@ -272,11 +274,12 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             // Stage 2: Concurrency-capped BLE GATT (if BT on) + USB L2 protocol enrichment (independent of BT switch!)
             if (allowBleGatt)
             {
+                if (forceFullUsbProbe)
+                    _lastDeepEnrichUtc = DateTime.UtcNow;
                 var enrichTasks = new List<Task>(2);
 
                 if (snap.IsBluetoothEnabled && rawFreshDevices.Any(d => !d.IsUsbWireless && d.IsConnected))
                 {
-                    _lastGattEnrichUtc = DateTime.UtcNow;
                     enrichTasks.Add(_btService.EnrichConnectedBleDevicesAsync(
                         rawFreshDevices,
                         enriched =>
@@ -299,17 +302,24 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
 
                 if (rawFreshDevices.Any(d => d.IsUsbWireless))
                 {
-                    _lastUsbL2EnrichUtc = DateTime.UtcNow;
+                    var presentUsbReceiverIds = rawFreshDevices
+                        .Where(d => d.IsUsbWireless)
+                        .Select(d => d.Id)
+                        .ToList();
+
                     enrichTasks.Add(Task.Run(async () =>
                     {
-                        var enrichedAll = await _btService.EnrichUsbWirelessDevicesAsync(rawFreshDevices, ct).ConfigureAwait(false);
+                        var enrichedAll = await _btService
+                            .EnrichUsbWirelessDevicesAsync(rawFreshDevices, ct, priorDevicesSnapshot, forceFullUsbProbe)
+                            .ConfigureAwait(false);
                         if (ct.IsCancellationRequested) return;
+                        var enrichedUsb = enrichedAll.Where(d => d.IsUsbWireless).ToList();
+                        var gracedUsb = _usbGraceTracker.Apply(enrichedUsb, presentUsbReceiverIds);
                         DispatcherQueue.TryEnqueue(() =>
                         {
                             if (ct.IsCancellationRequested || !_isVisible) return;
                             var currentBt = _snapshot.Devices.Where(d => !d.IsUsbWireless);
-                            var updatedUsb = enrichedAll.Where(d => d.IsUsbWireless);
-                            var merged = BluetoothDeviceService.SortUnifiedDevices(currentBt.Concat(updatedUsb));
+                            var merged = BluetoothDeviceService.SortUnifiedDevices(currentBt.Concat(gracedUsb));
                             _snapshot = _snapshot with { Devices = merged, UpdatedAtLocal = DateTime.Now };
                             _vm.NotifyBluetoothSummary(
                                 merged.Count(d => d.IsOnlineOrReceiverPresent && (d.IsUsbWireless || _snapshot.IsBluetoothEnabled)),
@@ -339,9 +349,11 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             if (_pendingRefresh && _isVisible && !_vm.IsHardwareLocked)
             {
                 bool nextGatt = _pendingAllowBleGatt;
+                bool nextFullUsb = _pendingForceFullUsbProbe;
                 _pendingRefresh = false;
                 _pendingAllowBleGatt = false;
-                DispatcherQueue.TryEnqueue(() => _ = RefreshAsync(allowBleGatt: nextGatt, showSpinner: false));
+                _pendingForceFullUsbProbe = false;
+                DispatcherQueue.TryEnqueue(() => _ = RefreshAsync(allowBleGatt: nextGatt, showSpinner: false, forceFullUsbProbe: nextFullUsb));
             }
         }
     }
@@ -598,7 +610,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         inner.Children.Add(thumbBox);
 
         var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
-        var topLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var topLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         topLine.Children.Add(new TextBlock
         {
             Text = dev.Name,
@@ -606,6 +618,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = primaryFg,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
             MaxWidth = 165
         });
 
@@ -650,7 +663,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         if ((isConn || isRxPresent) && dev.BatteryPercent.HasValue)
         {
             var batStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 4 };
-            var batRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right };
+            var batRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             if (dev.IsCharging)
                 batRow.Children.Add(new LucideIcon { Glyph = LucideGlyph.Zap, IconSize = 11, Foreground = batBrush });
             batRow.Children.Add(new TextBlock
@@ -659,7 +672,9 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 FontFamily = (FontFamily)Application.Current.Resources["MonoFont"],
                 FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = batBrush
+                Foreground = batBrush,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center
             });
             batStack.Children.Add(batRow);
 
@@ -942,6 +957,18 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
     {
         if (_suppressSwitch) return;
         bool target = BtMasterSwitch.IsOn;
+        if (SandboxRuntime.IsPureMock)
+        {
+            SandboxBluetoothProvider.SetMockBluetoothEnabled(target);
+            await RefreshAsync(allowBleGatt: false, showSpinner: false);
+            _vm.TriggerOsd(new HardwareOsdEvent
+            {
+                Title = target ? "已模拟开启蓝牙" : "已模拟关闭蓝牙",
+                Subtitle = "纯测试模式仅更新界面预览，未修改本机系统蓝牙开关",
+                AccentHex = "#14B8A6"
+            });
+            return;
+        }
         await UiAsyncHelper.RunBusyControlsAsync(
             DispatcherQueue,
             new Control[] { BtMasterSwitch, RefreshBtBtn },
@@ -960,13 +987,23 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 else
                 {
                     await Task.Delay(350);
-                    await RefreshAsync(allowBleGatt: target, showSpinner: false);
+                    await RefreshAsync(allowBleGatt: target, showSpinner: false, forceFullUsbProbe: false);
                 }
             });
     }
 
     private void OpenSystemBluetooth_Click(object sender, RoutedEventArgs e)
     {
+        if (SandboxRuntime.IsPureMock)
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "纯测试模式未跳转系统设置",
+                Subtitle = "如需对接本机真实蓝牙与接收器，请打开无线外设实机测试版",
+                AccentHex = "#14B8A6"
+            });
+            return;
+        }
         try
         {
             Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true });
@@ -1101,7 +1138,8 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
                 Padding = new Thickness(6, 1, 6, 1),
-                Child = new TextBlock { Text = statusTag, FontSize = 10, Foreground = effectiveIncluded ? tealFg : mutedFg }
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = statusTag, FontSize = 10, Foreground = effectiveIncluded ? tealFg : mutedFg, VerticalAlignment = VerticalAlignment.Center }
             });
             left.Children.Add(titleLine);
 
@@ -1517,7 +1555,7 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
                 var col = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
                 var numRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1 };
                 if (charging) numRow.Children.Add(new LucideIcon { Glyph = LucideGlyph.Zap, IconSize = 8.5, Foreground = greenFg });
-                numRow.Children.Add(new TextBlock { Text = $"{pct}%", FontFamily = mono, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = valFg });
+                numRow.Children.Add(new TextBlock { Text = $"{pct}%", FontFamily = mono, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = valFg, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center });
                 col.Children.Add(numRow);
                 var barHost = new Border { Width = 24, Height = 3, CornerRadius = new CornerRadius(1.5), Background = trackBg };
                 barHost.Child = new Border { Width = Math.Max(3, 24.0 * pct / 100.0), CornerRadius = new CornerRadius(1.5), Background = semFg, HorizontalAlignment = HorizontalAlignment.Left };

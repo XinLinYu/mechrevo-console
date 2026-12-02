@@ -2,33 +2,32 @@ using System.Diagnostics;
 using System.Text.Json;
 using Mechrevo.Contracts;
 using Mechrevo.Hardware.Core;
-using Windows.Devices.Bluetooth;
-using Windows.Devices.Enumeration;
 
 namespace Mechrevo.TrayOsd;
 
 /// <summary>
-/// Orchestrates the Windows taskbar Bluetooth battery widget, clicked-icon-centered quick flyout,
-/// non-blocking Bluetooth polling (30s PnP / 60s connected BLE GATT, paused when fullscreen/hidden),
-/// and real-time bidirectional settings synchronization with Mechrevo.Console (ADR-0008).
+/// Orchestrates the Windows taskbar wireless peripheral battery widget, clicked-icon-centered quick flyout,
+/// event-driven + non-blocking polling (15s fast Stage 1 / 30s deep BLE GATT &amp; USB L2 with short-sleep grace,
+/// paused when fullscreen/hidden with instant exit catch-up), and bidirectional settings sync (ADR-0008 / ADR-0012).
 /// </summary>
 internal sealed class TaskbarBluetoothController : IDisposable
 {
     private readonly ConsoleIpcClient _ipc;
     private readonly Action<Action> _invokeUi;
     private readonly Action<string?> _openConsolePage;
+    private readonly bool _sandboxWirelessOnly;
     private readonly BluetoothDeviceService _btService = new();
+    private readonly WirelessL2GraceTracker _usbGraceTracker = new();
     private readonly TaskbarBluetoothWidgetForm _widgetForm;
     private readonly TaskbarBluetoothFlyoutForm _flyoutForm;
     private readonly System.Windows.Forms.Timer _geometryTimer;
     private readonly System.Windows.Forms.Timer _pollTimer;
     private readonly System.Windows.Forms.Timer _btDebounceTimer;
+    private readonly System.Windows.Forms.Timer _settleTimer;
     private readonly System.Windows.Forms.Timer _fileDebounceTimer;
 
     private FileSystemWatcher? _stateWatcher;
-    private DeviceWatcher? _classicWatcher;
-    private DeviceWatcher? _bleWatcher;
-    private DeviceWatcher? _usbHidWatcher;
+    private WirelessDeviceEventMonitor? _eventMonitor;
     private CancellationTokenSource? _refreshCts;
 
     private ConsoleFullState _latestState = new();
@@ -36,21 +35,27 @@ internal sealed class TaskbarBluetoothController : IDisposable
     private WirelessUsbOverrideSettings _usbOverrides = new();
     private BluetoothSnapshot _snapshot = new();
     private TaskbarEnvironmentSnapshot? _lastEnv;
-    private DateTime _lastGattEnrichUtc = DateTime.MinValue;
-    private DateTime _lastUsbL2EnrichUtc = DateTime.MinValue;
+    private ScreenRect _lastValidTaskbarRect;
+    private ScreenRect _lastValidTrayNotifyRect;
+    private DateTime _lastDeepEnrichUtc = DateTime.MinValue;
+    private int _settleRetryStage;
+    private bool _wasFullscreenActive;
     private bool _refreshInFlight;
     private bool _pendingRefresh;
     private bool _pendingAllowBleGatt;
+    private bool _pendingForceFullUsbProbe;
     private bool _disposed;
 
     public TaskbarBluetoothController(
         ConsoleIpcClient ipc,
         Action<Action> invokeUi,
-        Action<string?> openConsolePage)
+        Action<string?> openConsolePage,
+        bool sandboxWirelessOnly = false)
     {
         _ipc = ipc;
         _invokeUi = invokeUi;
         _openConsolePage = openConsolePage;
+        _sandboxWirelessOnly = sandboxWirelessOnly;
 
         _widgetForm = new TaskbarBluetoothWidgetForm();
         _flyoutForm = new TaskbarBluetoothFlyoutForm();
@@ -66,28 +71,50 @@ internal sealed class TaskbarBluetoothController : IDisposable
         _flyoutForm.OpenBluetoothPageRequested += () => _openConsolePage("bluetooth");
         _flyoutForm.FlyoutDismissed += () => _widgetForm.SetActiveChipIndex(-1);
 
-        // 750ms lightweight taskbar geometry / third-party icon avoidance / fullscreen / theme tracker
+        // 750ms lightweight taskbar geometry / third-party icon avoidance / Z-order / fullscreen / theme tracker
         _geometryTimer = new System.Windows.Forms.Timer { Interval = 750 };
         _geometryTimer.Tick += (_, _) => UpdateLayoutAndVisibility();
 
-        // 30s PnP / 60s connected BLE GATT & USB L2 polling (completely skipped when disabled or fullscreen!)
-        _pollTimer = new System.Windows.Forms.Timer { Interval = 30_000 };
+        // 15s fast Stage 1 / 30s deep BLE GATT & USB L2 polling (skipped when disabled or fullscreen, ADR-0012)
+        _pollTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
         _pollTimer.Tick += (_, _) =>
         {
             if (!_settings.Enabled || (_lastEnv?.IsFullscreenActive ?? false))
                 return;
-            bool allowDeep = (DateTime.UtcNow - _lastGattEnrichUtc).TotalSeconds >= 60 ||
-                             (DateTime.UtcNow - _lastUsbL2EnrichUtc).TotalSeconds >= 60;
-            _ = RefreshBluetoothAsync(allowBleGatt: allowDeep);
+            bool allowDeep = (DateTime.UtcNow - _lastDeepEnrichUtc).TotalSeconds >= 28.0;
+            _ = RefreshBluetoothAsync(allowBleGatt: allowDeep, forceFullUsbProbe: allowDeep);
         };
 
-        // 450ms debounce for OS Bluetooth connection/disconnection events
-        _btDebounceTimer = new System.Windows.Forms.Timer { Interval = 450 };
+        // 400ms debounce for OS Bluetooth / USB / XInput / PnP notifications (incremental USB L2)
+        _btDebounceTimer = new System.Windows.Forms.Timer { Interval = 400 };
         _btDebounceTimer.Tick += (_, _) =>
         {
             _btDebounceTimer.Stop();
             if (_settings.Enabled && !(_lastEnv?.IsFullscreenActive ?? false))
-                _ = RefreshBluetoothAsync(allowBleGatt: true);
+                _ = RefreshBluetoothAsync(allowBleGatt: true, forceFullUsbProbe: false);
+        };
+
+        // Post-arrival staggered settle retries (+1.6s, +4.2s) for Xbox GIP battery & BLE GATT handshake
+        _settleTimer = new System.Windows.Forms.Timer { Interval = 1600 };
+        _settleTimer.Tick += (_, _) =>
+        {
+            _settleTimer.Stop();
+            if (_disposed || !_settings.Enabled || (_lastEnv?.IsFullscreenActive ?? false))
+            {
+                _settleRetryStage = 0;
+                return;
+            }
+            _ = RefreshBluetoothAsync(allowBleGatt: true, forceFullUsbProbe: false);
+            if (_settleRetryStage == 1)
+            {
+                _settleRetryStage = 2;
+                _settleTimer.Interval = 2600;
+                _settleTimer.Start();
+            }
+            else
+            {
+                _settleRetryStage = 0;
+            }
         };
 
         // 150ms debounce for Console -> TrayOsd instant state-file sync
@@ -185,14 +212,17 @@ internal sealed class TaskbarBluetoothController : IDisposable
             UpdateLayoutAndVisibility();
         });
 
-        // Persist through elevated service IPC first; fall back to atomic read-modify-write if service is offline
-        try
+        // Persist through elevated service IPC first (skipped in wireless-only sandbox); fall back to atomic read-modify-write
+        if (!_sandboxWirelessOnly)
         {
-            var resp = await _ipc.SendAsync(IpcConstants.CmdUpdatePreferences, nextPrefs, 900);
-            if (resp is { Success: true })
-                return;
+            try
+            {
+                var resp = await _ipc.SendAsync(IpcConstants.CmdUpdatePreferences, nextPrefs, 900);
+                if (resp is { Success: true })
+                    return;
+            }
+            catch { }
         }
-        catch { }
 
         await Task.Run(() => ConsoleStateStore.TryUpdateAtomic(
             ConsolePaths.StateFilePath,
@@ -204,66 +234,43 @@ internal sealed class TaskbarBluetoothController : IDisposable
 
     private void StartBluetoothWatchers()
     {
-        try
-        {
-            _classicWatcher = DeviceInformation.CreateWatcher(
-                BluetoothDevice.GetDeviceSelectorFromPairingState(true),
-                new[] { "System.Devices.Aep.IsConnected" },
-                DeviceInformationKind.AssociationEndpoint);
-            _classicWatcher.Added += (_, _) => TriggerDebouncedBtRefresh();
-            _classicWatcher.Updated += (_, _) => TriggerDebouncedBtRefresh();
-            _classicWatcher.Removed += (_, _) => TriggerDebouncedBtRefresh();
-            _classicWatcher.Start();
-        }
-        catch { }
-
-        try
-        {
-            _bleWatcher = DeviceInformation.CreateWatcher(
-                BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
-                new[] { "System.Devices.Aep.IsConnected" },
-                DeviceInformationKind.AssociationEndpoint);
-            _bleWatcher.Added += (_, _) => TriggerDebouncedBtRefresh();
-            _bleWatcher.Updated += (_, _) => TriggerDebouncedBtRefresh();
-            _bleWatcher.Removed += (_, _) => TriggerDebouncedBtRefresh();
-            _bleWatcher.Start();
-        }
-        catch { }
-
-        try
-        {
-            // Watch USB HID arrival/removal so plugging/unplugging 2.4G / 5.8G / NearLink dongles refreshes immediately
-            const string hidSelector = "System.Devices.InterfaceClassGuid:=\"{4D1E55B2-F16F-11CF-88CB-001111000030}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
-            _usbHidWatcher = DeviceInformation.CreateWatcher(hidSelector);
-            _usbHidWatcher.Added += (_, _) => TriggerDebouncedBtRefresh();
-            _usbHidWatcher.Removed += (_, _) => TriggerDebouncedBtRefresh();
-            _usbHidWatcher.Start();
-        }
-        catch { }
+        _eventMonitor = new WirelessDeviceEventMonitor(TriggerDebouncedBtRefresh);
+        _eventMonitor.Start();
     }
 
-    private void TriggerDebouncedBtRefresh()
+    private void TriggerDebouncedBtRefresh(bool needsSettleRetry)
     {
         if (_disposed || !_settings.Enabled) return;
         _invokeUi(() =>
         {
+            if (_disposed || !_settings.Enabled) return;
             _btDebounceTimer.Stop();
             _btDebounceTimer.Start();
+
+            if (needsSettleRetry)
+            {
+                _settleTimer.Stop();
+                _settleRetryStage = 1;
+                _settleTimer.Interval = 1600;
+                _settleTimer.Start();
+            }
         });
     }
 
-    private async Task RefreshBluetoothAsync(bool allowBleGatt)
+    private async Task RefreshBluetoothAsync(bool allowBleGatt, bool forceFullUsbProbe = true)
     {
         if (_disposed || !_settings.Enabled) return;
         if (_refreshInFlight)
         {
             _pendingRefresh = true;
             _pendingAllowBleGatt |= allowBleGatt;
+            _pendingForceFullUsbProbe |= forceFullUsbProbe;
             return;
         }
         _refreshInFlight = true;
         _pendingRefresh = false;
         _pendingAllowBleGatt = false;
+        _pendingForceFullUsbProbe = false;
 
         var oldCts = _refreshCts;
         _refreshCts = new CancellationTokenSource();
@@ -280,18 +287,20 @@ internal sealed class TaskbarBluetoothController : IDisposable
             if (ct.IsCancellationRequested || _disposed) return;
 
             var rawFreshDevices = snap.Devices;
-            var mergedStage1 = BluetoothDeviceService.MergeWithPriorUsbEnrichment(rawFreshDevices, _snapshot.Devices);
+            var priorDevicesSnapshot = _snapshot.Devices;
+            var mergedStage1 = BluetoothDeviceService.MergeWithPriorUsbEnrichment(rawFreshDevices, priorDevicesSnapshot);
             _snapshot = snap with { Devices = mergedStage1 };
             _invokeUi(UpdateLayoutAndVisibility);
 
             if (allowBleGatt)
             {
+                if (forceFullUsbProbe)
+                    _lastDeepEnrichUtc = DateTime.UtcNow;
                 var enrichTasks = new List<Task>(2);
 
                 // Stage 2A: BLE GATT enrichment (only when Bluetooth radio is ON and BLE device connected)
                 if (snap.IsBluetoothEnabled && rawFreshDevices.Any(d => !d.IsUsbWireless && d.IsConnected))
                 {
-                    _lastGattEnrichUtc = DateTime.UtcNow;
                     enrichTasks.Add(_btService.EnrichConnectedBleDevicesAsync(
                         rawFreshDevices,
                         enriched =>
@@ -312,22 +321,29 @@ internal sealed class TaskbarBluetoothController : IDisposable
                         ct));
                 }
 
-                // Stage 2B: USB wireless receiver L2 enrichment (independent of Bluetooth radio state!)
+                // Stage 2B: USB wireless receiver L2 enrichment with incremental filtering & short-sleep grace retention
                 if (rawFreshDevices.Any(d => d.IsUsbWireless))
                 {
-                    _lastUsbL2EnrichUtc = DateTime.UtcNow;
+                    var presentUsbReceiverIds = rawFreshDevices
+                        .Where(d => d.IsUsbWireless)
+                        .Select(d => d.Id)
+                        .ToList();
+
                     enrichTasks.Add(Task.Run(async () =>
                     {
-                        var enrichedAll = await _btService.EnrichUsbWirelessDevicesAsync(rawFreshDevices, ct).ConfigureAwait(false);
+                        var enrichedAll = await _btService
+                            .EnrichUsbWirelessDevicesAsync(rawFreshDevices, ct, priorDevicesSnapshot, forceFullUsbProbe)
+                            .ConfigureAwait(false);
                         if (ct.IsCancellationRequested || _disposed) return;
+                        var enrichedUsb = enrichedAll.Where(d => d.IsUsbWireless).ToList();
+                        var gracedUsb = _usbGraceTracker.Apply(enrichedUsb, presentUsbReceiverIds);
                         _invokeUi(() =>
                         {
                             // Preserve any concurrent BLE GATT updates while swapping USB wireless items
                             var currentBt = _snapshot.Devices.Where(d => !d.IsUsbWireless);
-                            var updatedUsb = enrichedAll.Where(d => d.IsUsbWireless);
                             _snapshot = _snapshot with
                             {
-                                Devices = BluetoothDeviceService.SortUnifiedDevices(currentBt.Concat(updatedUsb)),
+                                Devices = BluetoothDeviceService.SortUnifiedDevices(currentBt.Concat(gracedUsb)),
                                 UpdatedAtLocal = DateTime.Now
                             };
                             UpdateLayoutAndVisibility();
@@ -346,9 +362,11 @@ internal sealed class TaskbarBluetoothController : IDisposable
             if (_pendingRefresh && !_disposed && _settings.Enabled && !(_lastEnv?.IsFullscreenActive ?? false))
             {
                 bool nextGatt = _pendingAllowBleGatt;
+                bool nextFullUsb = _pendingForceFullUsbProbe;
                 _pendingRefresh = false;
                 _pendingAllowBleGatt = false;
-                _invokeUi(() => _ = RefreshBluetoothAsync(allowBleGatt: nextGatt));
+                _pendingForceFullUsbProbe = false;
+                _invokeUi(() => _ = RefreshBluetoothAsync(allowBleGatt: nextGatt, forceFullUsbProbe: nextFullUsb));
             }
         }
     }
@@ -358,7 +376,12 @@ internal sealed class TaskbarBluetoothController : IDisposable
         if (_disposed) return;
 
         var env = TaskbarProbeHelper.Probe(_widgetForm.Handle, _flyoutForm.Handle);
+        bool exitedFullscreen = _wasFullscreenActive && !env.IsFullscreenActive;
+        _wasFullscreenActive = env.IsFullscreenActive;
         _lastEnv = env;
+
+        if (exitedFullscreen && _settings.Enabled)
+            _ = RefreshBluetoothAsync(allowBleGatt: true);
 
         var projection = TaskbarBluetoothGeometry.ProjectDevices(_snapshot, _settings);
 
@@ -371,6 +394,17 @@ internal sealed class TaskbarBluetoothController : IDisposable
             if (_flyoutForm.Visible)
                 _flyoutForm.Hide();
             return;
+        }
+
+        var effectiveTrayNotifyRect = env.TrayNotifyRect;
+        if (!effectiveTrayNotifyRect.IsEmpty)
+        {
+            _lastValidTaskbarRect = env.TaskbarRect;
+            _lastValidTrayNotifyRect = effectiveTrayNotifyRect;
+        }
+        else if (env.TaskbarRect == _lastValidTaskbarRect && !_lastValidTrayNotifyRect.IsEmpty)
+        {
+            effectiveTrayNotifyRect = _lastValidTrayNotifyRect;
         }
 
         var measured = _widgetForm.MeasureAndPrepare(
@@ -386,7 +420,7 @@ internal sealed class TaskbarBluetoothController : IDisposable
 
         var targetRect = TaskbarBluetoothGeometry.ComputeWidgetRect(
             env.TaskbarRect,
-            env.TrayNotifyRect,
+            effectiveTrayNotifyRect,
             env.NeighborObstacles,
             measured.Width,
             measured.Height,
@@ -401,7 +435,7 @@ internal sealed class TaskbarBluetoothController : IDisposable
         }
 
         _widgetForm.ShowAt(targetRect.Left, targetRect.Top);
-        _widgetForm.EnsureTopMostZOrder();
+        _widgetForm.EnsureTopMostZOrder(env.ShellTrayHwnd);
 
         if (_flyoutForm.Visible)
             _flyoutForm.UpdateDevicesIfVisible(projection.AllConnectedDevices, _settings, env.IsLightTaskbar);
@@ -454,13 +488,14 @@ internal sealed class TaskbarBluetoothController : IDisposable
         _pollTimer.Dispose();
         _btDebounceTimer.Stop();
         _btDebounceTimer.Dispose();
+        _settleTimer.Stop();
+        _settleTimer.Dispose();
         _fileDebounceTimer.Stop();
         _fileDebounceTimer.Dispose();
 
         try { _stateWatcher?.Dispose(); } catch { }
-        StopWatcher(ref _classicWatcher);
-        StopWatcher(ref _bleWatcher);
-        StopWatcher(ref _usbHidWatcher);
+        _eventMonitor?.Dispose();
+        _eventMonitor = null;
 
         if (_refreshCts is not null)
         {
@@ -470,17 +505,5 @@ internal sealed class TaskbarBluetoothController : IDisposable
 
         _flyoutForm.Dispose();
         _widgetForm.Dispose();
-    }
-
-    private static void StopWatcher(ref DeviceWatcher? watcher)
-    {
-        if (watcher is null) return;
-        try
-        {
-            if (watcher.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted)
-                watcher.Stop();
-        }
-        catch { }
-        watcher = null;
     }
 }

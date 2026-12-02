@@ -21,6 +21,7 @@ public sealed class ConsoleBackendClient : IDisposable
 
     private readonly ConsoleIpcClient _ipc = new();
     private readonly DisplayColorEngine _sessionDisplay = new();
+    private readonly SandboxHardwareBackend? _sandbox;
     private HardwareOrchestrator? _localFallback;
     private readonly object _fallbackLock = new();
 
@@ -39,6 +40,15 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public event Action<HardwareOsdEvent>? OsdEventReceived;
 
+    public ConsoleBackendClient()
+    {
+        if (SandboxRuntime.IsSandbox)
+        {
+            _sandbox = new SandboxHardwareBackend(SandboxRuntime.Mode);
+            ConnectedToElevatedService = true;
+        }
+    }
+
     private HardwareOrchestrator EnsureLocalFallback()
     {
         lock (_fallbackLock)
@@ -54,6 +64,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> ReconnectAsync()
     {
+        if (_sandbox is not null)
+            return _sandbox.GetFullState();
+
         await Task.Run(() => OemTakeoverManager.TryEnsureServiceRunning(waitMs: 1800)).ConfigureAwait(false);
 
         bool anyPipeConnected = false;
@@ -83,6 +96,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> GetFullStateAsync()
     {
+        if (_sandbox is not null)
+            return _sandbox.GetFullState();
+
         if (!_hasValidState)
         {
             await Task.Run(() => OemTakeoverManager.TryEnsureServiceRunning(waitMs: 1800)).ConfigureAwait(false);
@@ -123,6 +139,7 @@ public sealed class ConsoleBackendClient : IDisposable
     /// </summary>
     public async Task<ConsoleFullState?> TryPromoteToElevatedServiceAsync()
     {
+        if (_sandbox is not null) return null;
         if (ConnectedToElevatedService) return null;
         long now = Environment.TickCount64;
         if (now - Interlocked.Read(ref _lastReconnectAttemptTickMs) < 5000)
@@ -223,6 +240,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<TelemetrySnapshot> GetTelemetryAsync()
     {
+        if (_sandbox is not null)
+            return _sandbox.GetTelemetry();
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetTelemetry, null, 300, 2000).ConfigureAwait(false);
@@ -243,6 +263,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> SetOperatingModeAsync(OperatingMode mode)
     {
+        if (_sandbox is not null)
+            return _sandbox.SetOperatingMode(mode);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetOperatingMode, mode, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -262,6 +285,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> SetFanBoostAsync(bool enabled)
     {
+        if (_sandbox is not null)
+            return _sandbox.SetFanBoost(enabled);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetFanBoost, enabled, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -281,6 +307,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> UpdatePerformanceAsync(PerformanceSettings perf)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdatePerformance(perf);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdatePerformance, perf, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -300,6 +329,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateGeneralAsync(GeneralSettings updated, GeneralSettings previous)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdateGeneral(updated);
+
         bool sessionOk = true;
         var sessionErrors = new List<string>();
         var sanitized = updated;
@@ -411,6 +443,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> SetMuxModeAsync(MuxDisplayMode target)
     {
+        if (_sandbox is not null)
+            return _sandbox.SetMuxMode(target);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetMuxMode, target, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -430,6 +465,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public Task TriggerDisplayOffAsync()
     {
+        if (_sandbox is not null)
+            return Task.CompletedTask;
+
         // Session-1 mandatory: SC_MONITORPOWER fails in Session 0!
         return Task.Run(() =>
         {
@@ -442,6 +480,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> UpdateLightingAsync(KeyboardLightingSettings lighting)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdateLighting(lighting);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateLighting, lighting, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -461,6 +502,8 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task SetKeyboardTempSleepAsync(bool sleepOff)
     {
+        if (_sandbox is not null) return;
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetKeyboardTempSleep, sleepOff, ConnectTimeoutMs, 1500).ConfigureAwait(false);
@@ -472,6 +515,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateBatteryAsync(BatterySettings battery)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdateBattery(battery);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateBattery, battery, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -491,6 +537,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> UpdateDisplayAsync(DisplaySettings display)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdateDisplay(display);
+
         // Session-1 mandatory: GDI32 Gamma Ramp & Magnification MUST run on user desktop!
         await Task.Run(() => _sessionDisplay.ApplyColorSettings(display)).ConfigureAwait(false);
         if (ConnectedToElevatedService)
@@ -512,6 +561,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, ConsoleFullState State)> ApplyIccProfileAsync(string fileName)
     {
+        if (_sandbox is not null)
+            return _sandbox.ApplyIccProfile(fileName);
+
         bool ok = await Task.Run(() => _sessionDisplay.ApplyFactoryIccProfile(fileName)).ConfigureAwait(false);
         if (ConnectedToElevatedService)
         {
@@ -543,6 +595,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> ResetDisplayColorAsync()
     {
+        if (_sandbox is not null)
+            return _sandbox.ResetDisplayColor();
+
         await Task.Run(() => _sessionDisplay.ResetToNeutral()).ConfigureAwait(false);
         if (ConnectedToElevatedService)
         {
@@ -563,6 +618,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> SetStartupModeAsync(OperatingMode startupMode)
     {
+        if (_sandbox is not null)
+            return _sandbox.SetStartupMode(startupMode);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetStartupMode, startupMode, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -582,6 +640,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> UpdatePreferencesAsync(AppPreferences prefs)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdatePreferences(prefs);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdatePreferences, prefs, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -601,6 +662,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<ConsoleFullState> UpdateAppBindingsAsync(AppBindingConfig config)
     {
+        if (_sandbox is not null)
+            return _sandbox.UpdateAppBindings(config);
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateAppBindings, config, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -620,6 +684,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> SetExperimentalCompatibilityAsync(bool enable)
     {
+        if (_sandbox is not null)
+            return (true, "测试模式默认已解锁全部页面", _sandbox.GetFullState());
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetExperimentalCompatibility, enable, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
@@ -639,6 +706,9 @@ public sealed class ConsoleBackendClient : IDisposable
 
     public async Task<HardwareDiagnosticSnapshot> GetDeepDiagnosticsAsync()
     {
+        if (_sandbox is not null)
+            return _sandbox.BuildSimulatedDiagnostics();
+
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetDeepDiagnostics, null, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);

@@ -445,4 +445,9 @@
   </Style>
 
   <Style TargetType="Slider" BasedOn="{StaticResource PrecisionSliderStyle}" />
+
+  <!-- 9. Global TextBlock Optical Vertical Centering (Compensates Segoe UI Variable Text top-heavy metrics so CJK/Latin align dead-center with LucideIcon) -->
+  <Style TargetType="TextBlock">
+    <Setter Property="Padding" Value="0,0,0,1.6" />
+  </Style>
 </ResourceDictionary>

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Mechrevo.Console.Services;
 using Mechrevo.Hardware.Core;
 using Microsoft.UI.Xaml;
 
@@ -7,7 +8,6 @@ namespace Mechrevo.Console;
 
 public partial class App : Application
 {
-    private const string SingleInstanceMutexName = "Local\\Mechrevo.Console.SingleInstance.v1";
     private static Mutex? _singleInstanceMutex;
     private Window? _window;
 
@@ -21,9 +21,11 @@ public partial class App : Application
 
     public App()
     {
-        // Enforce single Console instance per user session (ADR-0010):
+        SandboxRuntime.InitializeFromProcess();
+
+        // Enforce single Console instance per user session (ADR-0010), isolated per sandbox mode:
         // if already running, wake & bring existing window to foreground instead of spawning a second conflicting UI.
-        var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
+        var mutex = new Mutex(initiallyOwned: true, SandboxRuntime.SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
             mutex.Dispose();
@@ -53,8 +55,9 @@ public partial class App : Application
         {
             var cliArgs = Environment.GetCommandLineArgs();
             int pageCode = cliArgs.Any(a => string.Equals(a, "--page=bluetooth", StringComparison.OrdinalIgnoreCase)) ? 1 : 0;
-            uint msg = RegisterWindowMessageW("Mechrevo.Console.NavigatePage");
+            uint msg = RegisterWindowMessageW(SandboxRuntime.NavigateWindowMessageName);
             int selfPid = Environment.ProcessId;
+            string? selfPath = Environment.ProcessPath;
 
             var existing = Process.GetProcessesByName("Mechrevo.Console");
             try
@@ -62,6 +65,12 @@ public partial class App : Application
                 foreach (var p in existing)
                 {
                     if (p.Id == selfPid) continue;
+                    if (SandboxRuntime.IsSandbox && !string.IsNullOrEmpty(selfPath))
+                    {
+                        string? otherPath = null;
+                        try { otherPath = p.MainModule?.FileName; } catch { }
+                        if (!string.Equals(otherPath, selfPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    }
                     if (p.MainWindowHandle != IntPtr.Zero)
                     {
                         PostMessageW(p.MainWindowHandle, msg, new IntPtr(pageCode), IntPtr.Zero);

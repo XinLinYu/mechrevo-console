@@ -23,10 +23,12 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
     private const byte AC_SRC_OVER = 0x00;
     private const byte AC_SRC_ALPHA = 0x01;
     private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X, Y; }
@@ -74,6 +76,8 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
 
     private readonly ToolTip _toolTip;
     private readonly System.Windows.Forms.Timer _pulseTimer;
+    private readonly Font _menuFont = new("Microsoft YaHei UI", 9f, FontStyle.Regular);
+    private ContextMenuStrip? _activeContextMenu;
 
     private IReadOnlyList<BluetoothDeviceSnapshot> _visibleDevices = Array.Empty<BluetoothDeviceSnapshot>();
     private int _overflowCount;
@@ -196,10 +200,21 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
         UpdatePulseTimerState();
     }
 
-    public void EnsureTopMostZOrder()
+    public void EnsureTopMostZOrder(IntPtr shellTrayHwnd = default)
     {
         if (!_isShown || !IsHandleCreated) return;
-        SetWindowPos(Handle, HWND_TOPMOST, _currentX, _currentY, _currentW, _currentH, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        const uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+
+        // If Windows 11 raised Shell_TrayWnd above our layered strip (e.g. after clicking taskbar/tray),
+        // demote-then-promote once so DWM reliably restores our strip above the taskbar without stealing focus.
+        if (shellTrayHwnd != IntPtr.Zero &&
+            !TaskbarProbeHelper.IsTaskbarForeground(shellTrayHwnd) &&
+            TaskbarProbeHelper.IsWindowCoveredByTaskbar(Handle, shellTrayHwnd))
+        {
+            SetWindowPos(Handle, HWND_NOTOPMOST, _currentX, _currentY, _currentW, _currentH, flags);
+        }
+
+        SetWindowPos(Handle, HWND_TOPMOST, _currentX, _currentY, _currentW, _currentH, flags);
     }
 
     public void HideWidget()
@@ -339,6 +354,15 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
 
     public void ShowQuickStyleContextMenu(Point screenPos)
     {
+        var previousMenu = _activeContextMenu;
+        _activeContextMenu = null;
+        if (previousMenu is not null && !previousMenu.IsDisposed)
+        {
+            previousMenu.Close();
+            if (IsHandleCreated && !IsDisposed)
+                BeginInvoke(() => { if (!previousMenu.IsDisposed) previousMenu.Dispose(); });
+        }
+
         var pal = TaskbarBluetoothRenderer.GetPalette(_isLightTaskbar);
         var menu = new ContextMenuStrip
         {
@@ -346,7 +370,7 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
             ShowCheckMargin = true,
             BackColor = pal.FlyoutChrome,
             ForeColor = pal.TextPrimary,
-            Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular),
+            Font = _menuFont,
             Renderer = new FlatMenuRenderer(pal)
         };
 
@@ -370,7 +394,23 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("隐藏任务栏外设电量", null, (_, _) => HideWidgetRequested?.Invoke());
 
-        menu.Closed += (_, _) => menu.Dispose();
+        // Defer disposal until after WinForms ToolStripDropDown.SetVisibleCore(false) unwinds;
+        // synchronous Dispose() inside Closed throws ObjectDisposedException on item click.
+        menu.Closed += (_, _) =>
+        {
+            if (IsHandleCreated && !IsDisposed)
+            {
+                BeginInvoke(() =>
+                {
+                    if (ReferenceEquals(_activeContextMenu, menu))
+                        _activeContextMenu = null;
+                    if (!menu.IsDisposed)
+                        menu.Dispose();
+                });
+            }
+        };
+
+        _activeContextMenu = menu;
         menu.Show(screenPos);
     }
 
@@ -417,6 +457,10 @@ internal sealed class TaskbarBluetoothWidgetForm : Form
         {
             _pulseTimer.Stop();
             _pulseTimer.Dispose();
+            if (_activeContextMenu is not null && !_activeContextMenu.IsDisposed)
+                _activeContextMenu.Dispose();
+            _activeContextMenu = null;
+            _menuFont.Dispose();
             _toolTip.Dispose();
         }
         base.Dispose(disposing);

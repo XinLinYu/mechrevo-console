@@ -104,7 +104,7 @@
                 <ctrl:LucideIcon Grid.Column="0" Glyph="Search" IconSize="14" Foreground="{ThemeResource TextMutedBrush}" />
                 <TextBlock Grid.Column="1" Text="搜索功能或设置..." FontSize="12" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <Border Grid.Column="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
-                  <TextBlock Text="Ctrl+K" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" />
+                  <TextBlock Text="Ctrl+K" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Border>
               </Grid>
             </Button>
@@ -237,7 +237,7 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_general" Glyph="Sliders" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_general" Grid.Column="1" Text="常规与显卡" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                  <TextBlock x:Name="NavMeta_general" Grid.Column="2" Text="混合" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_general" Grid.Column="2" Text="混合" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -246,7 +246,7 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_performance" Glyph="Gauge" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_performance" Grid.Column="1" Text="性能与散热" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                  <TextBlock x:Name="NavMeta_performance" Grid.Column="2" Text="均衡" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_performance" Grid.Column="2" Text="均衡" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -256,7 +256,7 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_bindings" Glyph="Layers" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_bindings" Grid.Column="1" Text="应用绑定" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                  <TextBlock x:Name="NavMeta_bindings" Grid.Column="2" Text="0 条" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_bindings" Grid.Column="2" Text="0 条" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -265,7 +265,7 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_lighting" Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_lighting" Grid.Column="1" Text="键盘背光" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                  <TextBlock x:Name="NavMeta_lighting" Grid.Column="2" Text="开启" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_lighting" Grid.Column="2" Text="开启" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -275,7 +275,7 @@
                   <ctrl:LucideIcon x:Name="NavIco_battery" Glyph="Battery" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_battery" Grid.Column="1" Text="电池养护" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
                   <!-- #3: Displays REAL current battery level % (not charge limit threshold) -->
-                  <TextBlock x:Name="NavMeta_battery" Grid.Column="2" Text="--%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_battery" Grid.Column="2" Text="--%" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -284,7 +284,7 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_display" Glyph="Monitor" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_display" Grid.Column="1" Text="显示与色彩" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                  <TextBlock x:Name="NavMeta_display" Grid.Column="2" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_display" Grid.Column="2" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -293,7 +293,7 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ctrl:LucideIcon x:Name="NavIco_bluetooth" Glyph="Bluetooth" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
                   <TextBlock x:Name="NavLbl_bluetooth" Grid.Column="1" Text="无线外设" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                  <TextBlock x:Name="NavMeta_bluetooth" Grid.Column="2" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="NavMeta_bluetooth" Grid.Column="2" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" Padding="0" VerticalAlignment="Center" />
                 </Grid>
               </Button>
 
@@ -315,8 +315,8 @@
                 <Ellipse x:Name="LiveDotHalo" Width="8" Height="8" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
                 <Ellipse x:Name="LiveDotCore" Width="7" Height="7" Fill="{ThemeResource AccentGreenBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Grid>
-              <StackPanel x:Name="RailFooterTextStack">
-                <TextBlock x:Name="RailStatusPrimary" Text="硬件已连接" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" />
+              <StackPanel x:Name="RailFooterTextStack" VerticalAlignment="Center">
+                <TextBlock x:Name="RailStatusPrimary" Text="硬件已连接" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
               </StackPanel>
             </StackPanel>
           </Grid>
@@ -392,7 +392,7 @@
               BorderBrush="{ThemeResource AccentTealBrush}" BorderThickness="1">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <ctrl:LucideIcon x:Name="ToastIcon" Glyph="Check" IconSize="16" Foreground="{ThemeResource AccentTealBrush}" />
-          <StackPanel Spacing="1">
+          <StackPanel Spacing="1" VerticalAlignment="Center">
             <TextBlock x:Name="ToastTitleText" Text="已切换" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
             <TextBlock x:Name="ToastSubText" Text="设置已实时生效" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
           </StackPanel>
@@ -460,7 +460,7 @@
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <ctrl:LucideIcon Glyph="Monitor" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
-                <StackPanel Spacing="1">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
                   <TextBlock x:Name="MuxModalTitle" Text="切换至独显直连模式" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   <TextBlock Text="更改显卡输出模式需要重新启动电脑" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
                 </StackPanel>
@@ -501,7 +501,7 @@
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <ctrl:LucideIcon Glyph="Power" IconSize="18" Foreground="{ThemeResource AccentTealBrush}" />
-                <StackPanel Spacing="1">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="关闭机械革命控制台" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   <TextBlock Text="请选择关闭主界面后的运行方式" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
                 </StackPanel>
@@ -559,7 +559,7 @@
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="20" Foreground="{ThemeResource AccentTealBrush}" />
-                <StackPanel Spacing="1">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="检测到原厂控制中心正在运行" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
                   <TextBlock Text="两个控制台同时运行会导致强冷弹窗重复、风扇与功耗指令冲突" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
                 </StackPanel>
@@ -608,9 +608,9 @@
             <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
               <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <ctrl:LucideIcon x:Name="UpdateModalHeaderIcon" Glyph="ArrowUpCircle" IconSize="20" Foreground="{ThemeResource AccentTealBrush}" />
-                <StackPanel Spacing="1">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
                   <TextBlock x:Name="UpdateModalTitle" Text="发现新版本" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                  <TextBlock x:Name="UpdateModalVersionMeta" Text="v1.0.0 → v1.0.1" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentTealBrush}" />
+                  <TextBlock x:Name="UpdateModalVersionMeta" Text="v1.0.0 → v1.0.1" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{ThemeResource AccentTealBrush}" Padding="0" />
                 </StackPanel>
               </StackPanel>
               <Button Click="UpdateModalLater_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -639,8 +639,8 @@
                 <Grid>
                   <TextBlock Text="更新内容" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" />
                   <Button x:Name="UpdateOpenGitHubBtn" Click="UpdateOpenGitHub_Click" Style="{StaticResource FlatLinkButtonStyle}" HorizontalAlignment="Right" Padding="4,2">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                      <TextBlock Text="在 GitHub 查看" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                      <TextBlock Text="在 GitHub 查看" FontSize="11.5" Foreground="{ThemeResource AccentTealBrush}" VerticalAlignment="Center" />
                       <ctrl:LucideIcon Glyph="ExternalLink" IconSize="11.5" Foreground="{ThemeResource AccentTealBrush}" />
                     </StackPanel>
                   </Button>
@@ -725,9 +725,9 @@
                   <Button x:Name="UnsupportedCopyDiagBtn" Grid.Column="1" Click="CopyDiagnosticsFromModal_Click"
                           Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center"
                           ToolTipService.ToolTip="复制去敏诊断报告，方便反馈给开发者收录新机型">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                       <ctrl:LucideIcon Glyph="Copy" IconSize="12.5" Foreground="{ThemeResource TextPrimaryBrush}" />
-                      <TextBlock Text="复制诊断信息" FontSize="11.5" />
+                      <TextBlock Text="复制诊断信息" FontSize="11.5" VerticalAlignment="Center" />
                     </StackPanel>
                   </Button>
                 </Grid>
