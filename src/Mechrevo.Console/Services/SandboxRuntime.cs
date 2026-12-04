@@ -254,11 +254,27 @@ public sealed class SandboxHardwareBackend
         }
     }
 
+    private static PerformanceSettings CreateSimulatedPerformancePreset(OperatingMode mode)
+    {
+        var simSmartApc = new SmartApcTableData(
+            Pl1: 140, Pl2: 165, Pl4: 250, TccOffset: 5,
+            ConfigurableTgpRange: 0, DynamicBoost: 25,
+            TargetTemperature: 87, DefaultTgp: 115, DynamicBoostCpuTdp: 45);
+        var (gpuBase, gpuMax, gpuCtgp, gpuDb) = PerformanceEngine.ComputeGpuPowerProfile(mode, (115, 140), simSmartApc);
+        return PerformanceEngine.CreatePreset(mode) with
+        {
+            GpuBaseTgpWatts = gpuBase,
+            GpuMaxTgpWatts = gpuMax,
+            GpuConfigurableTgpWatts = gpuCtgp,
+            GpuDynamicBoostWatts = gpuDb
+        };
+    }
+
     public (bool Success, string Message, ConsoleFullState State) SetOperatingMode(OperatingMode mode)
     {
         lock (_lock)
         {
-            var preset = PerformanceEngine.CreatePreset(mode) with
+            var preset = CreateSimulatedPerformancePreset(mode) with
             {
                 FanBoostEnabled = _state.Performance.FanBoostEnabled
             };
@@ -304,6 +320,15 @@ public sealed class SandboxHardwareBackend
         lock (_lock)
         {
             _state = _state with { General = updated };
+            return (true, "测试模式已模拟生效", _state);
+        }
+    }
+
+    public (bool Success, string Message, ConsoleFullState State) PatchGeneral(GeneralSettingsPatch patch)
+    {
+        lock (_lock)
+        {
+            _state = _state with { General = patch.ApplyTo(_state.General) };
             return (true, "测试模式已模拟生效", _state);
         }
     }
@@ -433,6 +458,43 @@ public sealed class SandboxHardwareBackend
         }
     }
 
+    public (bool Success, string Message, ConsoleFullState State) PatchPreferences(AppPreferencesPatch patch)
+    {
+        lock (_lock)
+        {
+            var next = _state.Preferences;
+            if (patch.Theme.HasValue) next = next with { Theme = patch.Theme.Value };
+            if (patch.CloseBehavior.HasValue) next = next with { CloseBehavior = patch.CloseBehavior.Value };
+            if (patch.AutoStartEnabled.HasValue) next = next with { AutoStartEnabled = patch.AutoStartEnabled.Value };
+            if (patch.BatteryAutoSaveEnabled.HasValue) next = next with { BatteryAutoSaveEnabled = patch.BatteryAutoSaveEnabled.Value };
+            if (patch.AutoRestoreOnCrashEnabled.HasValue) next = next with { AutoRestoreOnCrashEnabled = patch.AutoRestoreOnCrashEnabled.Value };
+            if (patch.SleepAutoOffBacklightEnabled.HasValue) next = next with { SleepAutoOffBacklightEnabled = patch.SleepAutoOffBacklightEnabled.Value };
+            if (patch.TaskbarBluetoothPatch is { HasAnyChange: true })
+            {
+                var merged = patch.TaskbarBluetoothPatch.ApplyTo(next.TaskbarBluetooth ?? new TaskbarBluetoothSettings());
+                next = next with
+                {
+                    TaskbarBluetooth = merged,
+                    TaskbarBluetoothRevision = next.TaskbarBluetoothRevision + 1
+                };
+            }
+            if (patch.TaskbarBluetoothPatch is null && patch.TaskbarBluetooth is not null)
+            {
+                next = next with
+                {
+                    TaskbarBluetooth = patch.TaskbarBluetooth.Normalized(),
+                    TaskbarBluetoothRevision = next.TaskbarBluetoothRevision + 1
+                };
+            }
+            if (patch.WirelessUsbOverrides is not null)
+                next = next with { WirelessUsbOverrides = patch.WirelessUsbOverrides.Normalized() };
+
+            _state = _state with { Preferences = next };
+            SaveWirelessSandboxStateLocked();
+            return (true, "测试模式已模拟保存", _state);
+        }
+    }
+
     public ConsoleFullState UpdateAppBindings(AppBindingConfig config)
     {
         lock (_lock)
@@ -451,6 +513,23 @@ public sealed class SandboxHardwareBackend
         NativeAcpiIoctlReady = true,
         BiosWmiEcReady = true,
         UefiStructAvailable = true,
+        UefiVariableName = NativeUefiTransport.UniwillVarName,
+        UefiRawSize = NativeUefiTransport.FullStructSize,
+        UefiExpectedSize = NativeUefiTransport.FullStructSize,
+        UefiCapabilities = new UefiCapabilityDiagnostic
+        {
+            VariableName = NativeUefiTransport.UniwillVarName,
+            RawSize = NativeUefiTransport.FullStructSize,
+            ExpectedSize = NativeUefiTransport.FullStructSize,
+            ProjectId = 1,
+            OemDisplayMode = GeneralDevicesEngine.MuxCodeIntelDynamic
+        },
+        EcRegisters = new EcRegisterDiagnostic
+        {
+            ProjectId = 1,
+            FanModeControl = 0x00,
+            ApOemByte = 0x81
+        },
         NvControlDllReady = true,
         DiscoveredIccFiles = _state.Display.AvailableIccProfiles.ToList()
     };
@@ -583,7 +662,7 @@ public sealed class SandboxHardwareBackend
                 ScreenBrightnessPercent = 78,
                 CurrentMuxMode = MuxDisplayMode.HybridDynamic
             },
-            Performance = PerformanceEngine.CreatePreset(OperatingMode.Balanced),
+            Performance = CreateSimulatedPerformancePreset(OperatingMode.Balanced),
             Lighting = new KeyboardLightingSettings
             {
                 PowerOn = true,

@@ -4,6 +4,23 @@ using Mechrevo.Contracts;
 
 namespace Mechrevo.Hardware.Core;
 
+public readonly record struct SmartApcTableData(
+    byte Pl1,
+    byte Pl2,
+    byte Pl4,
+    byte TccOffset,
+    byte ConfigurableTgpRange,
+    byte DynamicBoost,
+    byte TargetTemperature,
+    byte DefaultTgp,
+    byte DynamicBoostCpuTdp)
+{
+    public bool IsValid =>
+        Pl4 is > 0 and < 0xFF &&
+        !(Pl1 == 0xFF && Pl2 == 0xFF && Pl4 == 0xFF && DefaultTgp == 0xFF) &&
+        DefaultTgp is >= 35 and <= 200;
+}
+
 public interface IEcTransport
 {
     bool IsAvailable { get; }
@@ -11,6 +28,11 @@ public interface IEcTransport
     bool BiosWmiAvailable => false;
     bool TryReadByte(ushort address, out byte value);
     bool TryWriteByte(ushort address, byte value);
+    bool TryReadSmartApcTable(out SmartApcTableData table)
+    {
+        table = default;
+        return false;
+    }
 }
 
 public enum UefiFailureKind
@@ -29,11 +51,13 @@ public readonly record struct UefiReadResult(
     int RawSize,
     uint Win32Error,
     UefiFailureKind FailureKind,
-    int BufferSizeUsed = 0);
+    int BufferSizeUsed = 0,
+    string VariableName = "");
 
 public interface IUefiTransport
 {
     bool IsAvailable { get; }
+    string ActiveVariableName => "";
     bool TryReadStruct(out UniwillNvramStruct data, out int rawSize);
     bool TryWriteStruct(in UniwillNvramStruct data, int expectedSize);
     bool TryReadRawBytes(out byte[] rawBytes, out int rawSize)
@@ -47,27 +71,113 @@ public interface IUefiTransport
     {
         if (TryReadRawBytes(out rawBytes, out int rawSize) && rawSize > 0)
         {
-            return new UefiReadResult(true, rawSize, 0, UefiFailureKind.None, rawBytes.Length);
+            return new UefiReadResult(true, rawSize, 0, UefiFailureKind.None, rawBytes.Length, ActiveVariableName);
         }
         if (TryReadStruct(out _, out int structSize) && structSize > 0)
         {
-            return new UefiReadResult(true, structSize, 0, UefiFailureKind.None, structSize);
+            return new UefiReadResult(true, structSize, 0, UefiFailureKind.None, structSize, ActiveVariableName);
         }
-        return new UefiReadResult(false, rawSize, 0, UefiFailureKind.UnknownError, 0);
+        return new UefiReadResult(false, rawSize, 0, UefiFailureKind.UnknownError, 0, ActiveVariableName);
     }
 
     UefiReadResult TryReadVariableByGuid(string name, string guid, out byte[] rawBytes)
     {
         rawBytes = Array.Empty<byte>();
-        return new UefiReadResult(false, 0, 0, UefiFailureKind.UnknownError, 0);
+        return new UefiReadResult(false, 0, 0, UefiFailureKind.UnknownError, 0, name);
+    }
+
+    bool TryWriteByteField(int offset, byte value, int expectedSize, out byte readBackValue)
+    {
+        readBackValue = 0xFF;
+        if (offset < 0 || offset >= NativeUefiTransport.MinimumPayloadSize || expectedSize < NativeUefiTransport.MinimumPayloadSize)
+        {
+            return false;
+        }
+        if (!TryReadStruct(out var current, out int sz) || sz != expectedSize)
+        {
+            return false;
+        }
+        byte[] buf = NativeUefiTransport.EncodeStructToBytes(current);
+        buf[offset] = value;
+        if (!NativeUefiTransport.TryDecodeStruct(buf, out var updated))
+        {
+            return false;
+        }
+        if (!TryWriteStruct(updated, expectedSize))
+        {
+            return false;
+        }
+        if (!TryReadStruct(out var verify, out int verifySz) || verifySz != expectedSize)
+        {
+            return false;
+        }
+        byte[] verifyBuf = NativeUefiTransport.EncodeStructToBytes(verify);
+        readBackValue = verifyBuf[offset];
+        return readBackValue == value;
+    }
+
+    bool TryWriteVerifiedRawBytes(
+        string variableName,
+        ReadOnlySpan<byte> expectedOriginalBytes,
+        byte[] patchedBytes,
+        int verifyOffset,
+        byte expectedValue,
+        out byte readBackValue)
+    {
+        readBackValue = 0xFF;
+        if (patchedBytes.Length != expectedOriginalBytes.Length ||
+            verifyOffset < 0 ||
+            verifyOffset >= patchedBytes.Length ||
+            patchedBytes[verifyOffset] != expectedValue)
+        {
+            return false;
+        }
+        var liveRes = TryReadRawBytesDetailed(out byte[] liveBytes);
+        if (!liveRes.Success || liveBytes.Length == 0)
+        {
+            return false;
+        }
+        string liveVar = string.IsNullOrWhiteSpace(liveRes.VariableName) ? ActiveVariableName : liveRes.VariableName;
+        if (!string.IsNullOrWhiteSpace(variableName) &&
+            !string.IsNullOrWhiteSpace(liveVar) &&
+            !liveVar.Equals(variableName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!liveBytes.AsSpan().SequenceEqual(expectedOriginalBytes))
+        {
+            return false;
+        }
+        if (!TryWriteByteField(verifyOffset, expectedValue, patchedBytes.Length, out readBackValue))
+        {
+            return false;
+        }
+        var postRes = TryReadRawBytesDetailed(out byte[] postBytes);
+        if (!postRes.Success || postBytes.Length != patchedBytes.Length)
+        {
+            return false;
+        }
+        string postVar = string.IsNullOrWhiteSpace(postRes.VariableName) ? ActiveVariableName : postRes.VariableName;
+        if (!string.IsNullOrWhiteSpace(variableName) &&
+            !string.IsNullOrWhiteSpace(postVar) &&
+            !postVar.Equals(variableName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        readBackValue = postBytes[verifyOffset];
+        return readBackValue == expectedValue;
     }
 }
 
 /// <summary>
-/// Byte-exact mirror of OEM NVRAM_STRUCT stored under UEFI variable
-/// "UniWillVariable" ({9f33f85c-13ca-4fd1-9c4a-96217722c593}).
+/// Byte-exact mirror of OEM 5.4 / 5.56 MyControlCenter.NVRAM_STRUCT (natural sequential alignment, 188B)
+/// stored under UEFI variable "OemMagicVariable" (5.56+) or "UniWillVariable" (legacy)
+/// in namespace {9f33f85c-13ca-4fd1-9c4a-96217722c593}.
+/// Verified offsets: APVersionCheck=67, ACpuFreqValue=68, ApUseFlag=97, OemDisplayMode=98,
+/// [natural 1B pad at 99], ICpuCoreVoltageOffsetNegativeValue=100, FnKeyStatus=103,
+/// AudioCodecID=104, PowerPhase=108, ICpuCoreVoltageOffsetSupport=109, Reserved=112..187.
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
+[StructLayout(LayoutKind.Sequential)]
 public struct UniwillNvramStruct
 {
     public uint OemBoardSsid;
@@ -98,6 +208,7 @@ public struct UniwillNvramStruct
     public ushort ICpuCoreVoltageOffsetMinimum;
     public ushort ICpuTauValue;
     public byte ACpuOverClockSupport;
+    public byte APVersionCheck;
     public uint ACpuFreqValue;
     public uint ACpuFreqValueMaximum;
     public uint ACpuFreqValueMinimum;
@@ -117,6 +228,8 @@ public struct UniwillNvramStruct
     public uint AudioCodecID;
     public byte PowerPhase;
     public byte ICpuCoreVoltageOffsetSupport;
+    public byte CPUPerformanceAndOverClockMenuSupport;
+    public byte CPUPerformanceAndOverClockMenuSwitch;
     [MarshalAs(UnmanagedType.ByValArray, SizeConst = 76)] public byte[] Reserved;
 }
 
@@ -171,6 +284,36 @@ public sealed class NativeAcpiEcTransport : IEcTransport
         return _wmiAvailable && TryWmiWrite(address, value);
     }
 
+    public bool TryReadSmartApcTable(out SmartApcTableData table)
+    {
+        table = default;
+        if (!_nativeAvailable) return false;
+        try
+        {
+            byte[] raw = new byte[12];
+            byte[] word = new byte[4];
+            for (byte i = 0; i < 12; i++)
+            {
+                if (NativeBridge.McAcpiReadSmartApc(i, word) != 1) return false;
+                raw[i] = word[0];
+            }
+            var parsed = new SmartApcTableData(
+                Pl1: raw[0],
+                Pl2: raw[1],
+                Pl4: raw[2],
+                TccOffset: raw[3],
+                ConfigurableTgpRange: raw[4],
+                DynamicBoost: raw[5],
+                TargetTemperature: raw[6],
+                DefaultTgp: raw[7],
+                DynamicBoostCpuTdp: raw[8]);
+            if (!parsed.IsValid) return false;
+            table = parsed;
+            return true;
+        }
+        catch { return false; }
+    }
+
     private bool TryWmiProbe() => TryWmiRead(EcRegisterMap.ProjectId, out _);
 
     private bool TryWmiRead(ushort address, out byte value)
@@ -214,10 +357,26 @@ public sealed class NativeAcpiEcTransport : IEcTransport
 
 public sealed class NativeUefiTransport : IUefiTransport
 {
+    public const string UniwillVarGuid = "{9f33f85c-13ca-4fd1-9c4a-96217722c593}";
+    public const string OemMagicVarName = "OemMagicVariable";
+    public const string UniwillVarName = "UniWillVariable";
+    public const string OemMagicDoorVarName = "OemMagicDoor";
+    public const string OemDgpuPresentVarName = "OemDgpuPresent";
+
     public static readonly int MinimumPayloadSize =
         (int)Marshal.OffsetOf<UniwillNvramStruct>(nameof(UniwillNvramStruct.Reserved));
 
     public static readonly int FullStructSize = Marshal.SizeOf<UniwillNvramStruct>();
+
+    public static readonly int OemDisplayModeOffset =
+        (int)Marshal.OffsetOf<UniwillNvramStruct>(nameof(UniwillNvramStruct.OemDisplayMode));
+
+    private static readonly int NaturalPaddingBeforeNegVoltageOffset = OemDisplayModeOffset + 1;
+
+    private readonly object _ioLock = new();
+    private volatile string _activeVariableName = "";
+
+    public string ActiveVariableName => _activeVariableName;
 
     public bool IsAvailable
     {
@@ -226,6 +385,26 @@ public sealed class NativeUefiTransport : IUefiTransport
             try { return TryReadStruct(out _, out var sz) && sz >= MinimumPayloadSize; }
             catch { return false; }
         }
+    }
+
+    public static byte[] EncodeStructToBytes(in UniwillNvramStruct data)
+    {
+        var normalized = data;
+        normalized.RGBKeyboard1A ??= new byte[8];
+        normalized.RGBKeyboard08 ??= new byte[8];
+        normalized.SmartLightbar1A ??= new byte[8];
+        normalized.SmartLightbar08 ??= new byte[8];
+        normalized.Reserved ??= new byte[76];
+
+        byte[] buf = new byte[FullStructSize];
+        IntPtr ptr = Marshal.AllocHGlobal(FullStructSize);
+        try
+        {
+            Marshal.StructureToPtr(normalized, ptr, false);
+            Marshal.Copy(ptr, buf, 0, FullStructSize);
+            return buf;
+        }
+        finally { Marshal.FreeHGlobal(ptr); }
     }
 
     public static bool TryDecodeStruct(ReadOnlySpan<byte> rawBytes, out UniwillNvramStruct data)
@@ -250,15 +429,19 @@ public sealed class NativeUefiTransport : IUefiTransport
     {
         if (fullBuf.Length < MinimumPayloadSize) return false;
 
-        IntPtr ptr = Marshal.AllocHGlobal(FullStructSize);
-        try
-        {
-            Marshal.StructureToPtr(data, ptr, false);
-            // Only overwrite documented payload fields [0..MinimumPayloadSize); preserve firmware trailing Reserved bytes untouched.
-            Marshal.Copy(ptr, fullBuf, 0, MinimumPayloadSize);
-            return true;
-        }
-        finally { Marshal.FreeHGlobal(ptr); }
+        byte origPad99 = fullBuf[NaturalPaddingBeforeNegVoltageOffset];
+        byte[] encoded = EncodeStructToBytes(data);
+        // Only overwrite documented payload fields [0..MinimumPayloadSize); preserve padding byte 99 and firmware trailing Reserved bytes untouched.
+        Buffer.BlockCopy(encoded, 0, fullBuf, 0, MinimumPayloadSize);
+        fullBuf[NaturalPaddingBeforeNegVoltageOffset] = origPad99;
+        return true;
+    }
+
+    public static bool TryPatchByteAtOffset(byte[] fullBuf, int offset, byte value)
+    {
+        if (offset < 0 || offset >= fullBuf.Length) return false;
+        fullBuf[offset] = value;
+        return true;
     }
 
     private static readonly int[] AdaptiveBufferSizes = { 512, 1024, 2048, 4096 };
@@ -291,11 +474,11 @@ public sealed class NativeUefiTransport : IUefiTransport
             }
             catch (EntryPointNotFoundException)
             {
-                return new UefiReadResult(false, 0, 127, UefiFailureKind.UnknownError, size);
+                return new UefiReadResult(false, 0, 127, UefiFailureKind.UnknownError, size, name);
             }
             catch
             {
-                return new UefiReadResult(false, 0, 0, UefiFailureKind.UnknownError, size);
+                return new UefiReadResult(false, 0, 0, UefiFailureKind.UnknownError, size, name);
             }
 
             if (ok == 1 && readLen > 0)
@@ -303,19 +486,45 @@ public sealed class NativeUefiTransport : IUefiTransport
                 int copyLen = Math.Min(readLen, buf.Length);
                 rawBytes = new byte[copyLen];
                 Array.Copy(buf, rawBytes, copyLen);
-                return new UefiReadResult(true, readLen, 0, UefiFailureKind.None, size);
+                return new UefiReadResult(true, readLen, 0, UefiFailureKind.None, size, name);
             }
 
             lastError = err;
             if (err != 122)
             {
-                return new UefiReadResult(false, readLen, err, ClassifyWin32Error(err), size);
+                return new UefiReadResult(false, readLen, err, ClassifyWin32Error(err), size, name);
             }
         }
-        return new UefiReadResult(false, 0, lastError, ClassifyWin32Error(lastError), lastBufSize);
+        return new UefiReadResult(false, 0, lastError, ClassifyWin32Error(lastError), lastBufSize, name);
     }
 
     public UefiReadResult TryReadRawBytesDetailed(out byte[] rawBytes)
+    {
+        // Exact OEM 5.56 UEFI_Firmware.dll ReadUefi priority: try OemMagicVariable first, then UniWillVariable.
+        var magicRes = TryReadVariableByGuid(OemMagicVarName, UniwillVarGuid, out rawBytes);
+        if (magicRes.Success)
+        {
+            _activeVariableName = OemMagicVarName;
+            return magicRes;
+        }
+        if (magicRes.Win32Error == 127)
+        {
+            return TryReadUniwillVarExFallback(out rawBytes);
+        }
+        if (magicRes.FailureKind != UefiFailureKind.NotFound)
+        {
+            return magicRes;
+        }
+
+        var legacyRes = TryReadVariableByGuid(UniwillVarName, UniwillVarGuid, out rawBytes);
+        if (legacyRes.Success)
+        {
+            _activeVariableName = UniwillVarName;
+        }
+        return legacyRes;
+    }
+
+    private UefiReadResult TryReadUniwillVarExFallback(out byte[] rawBytes)
     {
         rawBytes = Array.Empty<byte>();
         uint lastError = 0;
@@ -345,7 +554,8 @@ public sealed class NativeUefiTransport : IUefiTransport
                 int copyLen = Math.Min(readLen, buf.Length);
                 rawBytes = new byte[copyLen];
                 Array.Copy(buf, rawBytes, copyLen);
-                return new UefiReadResult(true, readLen, 0, UefiFailureKind.None, size);
+                _activeVariableName = UniwillVarName;
+                return new UefiReadResult(true, readLen, 0, UefiFailureKind.None, size, UniwillVarName);
             }
 
             lastError = err;
@@ -357,7 +567,7 @@ public sealed class NativeUefiTransport : IUefiTransport
         return new UefiReadResult(false, 0, lastError, ClassifyWin32Error(lastError), lastBufSize);
     }
 
-    private static UefiReadResult TryReadLegacyRawBytes(out byte[] rawBytes)
+    private UefiReadResult TryReadLegacyRawBytes(out byte[] rawBytes)
     {
         rawBytes = Array.Empty<byte>();
         try
@@ -370,7 +580,8 @@ public sealed class NativeUefiTransport : IUefiTransport
             int copyLen = Math.Min(readLen, buf.Length);
             rawBytes = new byte[copyLen];
             Array.Copy(buf, rawBytes, copyLen);
-            return new UefiReadResult(true, readLen, 0, UefiFailureKind.None, buf.Length);
+            _activeVariableName = UniwillVarName;
+            return new UefiReadResult(true, readLen, 0, UefiFailureKind.None, buf.Length, UniwillVarName);
         }
         catch
         {
@@ -397,20 +608,262 @@ public sealed class NativeUefiTransport : IUefiTransport
         return TryDecodeStruct(rawBytes, out data);
     }
 
-    public bool TryWriteStruct(in UniwillNvramStruct data, int expectedSize)
+    public static bool TryWriteRawBytesToVariableCore(
+        string variableName,
+        byte[] fullBuf,
+        Func<string, string, byte[], int, int> writeByGuid,
+        Func<byte[], int, int> writeLegacyUniwill)
     {
+        if (string.IsNullOrWhiteSpace(variableName))
+        {
+            return false;
+        }
+
         try
         {
-            if (expectedSize < MinimumPayloadSize || expectedSize > 4096) return false;
-            var readResult = TryReadRawBytesDetailed(out byte[] fullBuf);
-            if (!readResult.Success || fullBuf.Length != expectedSize)
+            return writeByGuid(variableName, UniwillVarGuid, fullBuf, fullBuf.Length) == 1;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Older native DLL without McUefiWriteVariableByGuid hardcodes UniWillVariable in McUefiWriteUniwillVar.
+            // Never fall back when targeting OemMagicVariable or any other variable to prevent overwriting the wrong variable.
+            if (!variableName.Equals(UniwillVarName, StringComparison.OrdinalIgnoreCase))
+            {
+                RuntimeDiagnosticLog.Write(
+                    "UEFI",
+                    $"Blocked UEFI write to {variableName}: loaded native DLL lacks McUefiWriteVariableByGuid");
+                return false;
+            }
+            return writeLegacyUniwill(fullBuf, fullBuf.Length) == 1;
+        }
+    }
+
+    private static bool TryWriteRawBytesToVariable(string variableName, byte[] fullBuf) =>
+        TryWriteRawBytesToVariableCore(
+            variableName,
+            fullBuf,
+            NativeBridge.McUefiWriteVariableByGuid,
+            NativeBridge.McUefiWriteUniwillVar);
+
+    private (bool Success, byte[] Bytes) TryReadNamedVariableBytes(string variableName)
+    {
+        var readRes = TryReadVariableByGuid(variableName, UniwillVarGuid, out byte[] bytes);
+        if (!readRes.Success &&
+            readRes.Win32Error == 127 &&
+            variableName.Equals(UniwillVarName, StringComparison.OrdinalIgnoreCase))
+        {
+            readRes = TryReadUniwillVarExFallback(out bytes);
+        }
+        return (readRes.Success && bytes.Length == readRes.RawSize && bytes.Length > 0, bytes);
+    }
+
+    private (bool Success, string VariableName, byte[] Bytes) TryReadPreferredVariableBytes()
+    {
+        var readRes = TryReadRawBytesDetailed(out byte[] bytes);
+        bool ok = readRes.Success &&
+                  !string.IsNullOrWhiteSpace(readRes.VariableName) &&
+                  bytes.Length == readRes.RawSize &&
+                  bytes.Length > 0;
+        return (ok, readRes.VariableName, bytes);
+    }
+
+    public static bool TryWriteVerifiedRawBytesCore(
+        string variableName,
+        ReadOnlySpan<byte> expectedOriginalBytes,
+        byte[] patchedBytes,
+        int verifyOffset,
+        byte expectedValue,
+        Func<string, (bool Success, byte[] Bytes)> readNamedVariable,
+        Func<string, byte[], bool> writeNamedVariable,
+        out byte readBackValue)
+    {
+        (bool Success, string VariableName, byte[] Bytes) ReadPreferred()
+        {
+            var (magicOk, magicBytes) = readNamedVariable(OemMagicVarName);
+            if (magicOk && magicBytes.Length > 0)
+            {
+                return (true, OemMagicVarName, magicBytes);
+            }
+            var (uniwillOk, uniwillBytes) = readNamedVariable(UniwillVarName);
+            if (uniwillOk && uniwillBytes.Length > 0)
+            {
+                return (true, UniwillVarName, uniwillBytes);
+            }
+            return (false, "", Array.Empty<byte>());
+        }
+
+        return TryWriteVerifiedRawBytesCore(
+            variableName,
+            expectedOriginalBytes,
+            patchedBytes,
+            verifyOffset,
+            expectedValue,
+            ReadPreferred,
+            writeNamedVariable,
+            out readBackValue);
+    }
+
+    public static bool TryWriteVerifiedRawBytesCore(
+        string variableName,
+        ReadOnlySpan<byte> expectedOriginalBytes,
+        byte[] patchedBytes,
+        int verifyOffset,
+        byte expectedValue,
+        Func<(bool Success, string VariableName, byte[] Bytes)> readPreferredVariable,
+        Func<string, byte[], bool> writeNamedVariable,
+        out byte readBackValue)
+    {
+        readBackValue = 0xFF;
+        bool knownVarName =
+            variableName.Equals(OemMagicVarName, StringComparison.OrdinalIgnoreCase) ||
+            variableName.Equals(UniwillVarName, StringComparison.OrdinalIgnoreCase);
+        if (!knownVarName ||
+            patchedBytes.Length < MinimumPayloadSize ||
+            patchedBytes.Length > 4096 ||
+            patchedBytes.Length != expectedOriginalBytes.Length ||
+            verifyOffset < 0 ||
+            verifyOffset >= patchedBytes.Length ||
+            patchedBytes[verifyOffset] != expectedValue)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < patchedBytes.Length; i++)
+        {
+            if (i != verifyOffset && patchedBytes[i] != expectedOriginalBytes[i])
             {
                 return false;
             }
-            if (!TryPatchStructBuffer(data, fullBuf)) return false;
-            return NativeBridge.McUefiWriteUniwillVar(fullBuf, expectedSize) == 1;
         }
-        catch { return false; }
+
+        // Re-resolve the currently preferred UEFI variable (OemMagicVariable > UniWillVariable) right before writing
+        // so a mid-flight switch of the active/preferred variable aborts cleanly instead of writing to a stale variable.
+        var (liveOk, liveVarName, liveBytes) = readPreferredVariable();
+        if (!liveOk ||
+            !liveVarName.Equals(variableName, StringComparison.OrdinalIgnoreCase) ||
+            !liveBytes.AsSpan().SequenceEqual(expectedOriginalBytes))
+        {
+            return false;
+        }
+
+        if (!writeNamedVariable(variableName, patchedBytes))
+        {
+            return false;
+        }
+
+        var (verifyOk, verifyVarName, verifyBytes) = readPreferredVariable();
+        if (!verifyOk ||
+            !verifyVarName.Equals(variableName, StringComparison.OrdinalIgnoreCase) ||
+            verifyBytes.Length != patchedBytes.Length)
+        {
+            return false;
+        }
+
+        readBackValue = verifyBytes[verifyOffset];
+        return readBackValue == expectedValue;
+    }
+
+    public bool TryWriteVerifiedRawBytes(
+        string variableName,
+        ReadOnlySpan<byte> expectedOriginalBytes,
+        byte[] patchedBytes,
+        int verifyOffset,
+        byte expectedValue,
+        out byte readBackValue)
+    {
+        readBackValue = 0xFF;
+        lock (_ioLock)
+        {
+            try
+            {
+                return TryWriteVerifiedRawBytesCore(
+                    variableName,
+                    expectedOriginalBytes,
+                    patchedBytes,
+                    verifyOffset,
+                    expectedValue,
+                    TryReadPreferredVariableBytes,
+                    TryWriteRawBytesToVariable,
+                    out readBackValue);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public bool TryWriteByteField(int offset, byte value, int expectedSize, out byte readBackValue)
+    {
+        readBackValue = 0xFF;
+        lock (_ioLock)
+        {
+            try
+            {
+                if (expectedSize < MinimumPayloadSize || expectedSize > 4096 || offset < 0 || offset >= expectedSize)
+                {
+                    return false;
+                }
+                var readResult = TryReadRawBytesDetailed(out byte[] fullBuf);
+                if (!readResult.Success || fullBuf.Length != expectedSize || string.IsNullOrWhiteSpace(readResult.VariableName))
+                {
+                    return false;
+                }
+                byte[] patched = (byte[])fullBuf.Clone();
+                if (!TryPatchByteAtOffset(patched, offset, value))
+                {
+                    return false;
+                }
+                return TryWriteVerifiedRawBytesCore(
+                    readResult.VariableName,
+                    fullBuf,
+                    patched,
+                    offset,
+                    value,
+                    TryReadPreferredVariableBytes,
+                    TryWriteRawBytesToVariable,
+                    out readBackValue);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public bool TryWriteStruct(in UniwillNvramStruct data, int expectedSize)
+    {
+        lock (_ioLock)
+        {
+            try
+            {
+                if (expectedSize < MinimumPayloadSize || expectedSize > 4096) return false;
+                string pinnedVar = _activeVariableName;
+                if (!string.IsNullOrWhiteSpace(pinnedVar))
+                {
+                    var (ok, pinnedBytes) = TryReadNamedVariableBytes(pinnedVar);
+                    if (!ok || pinnedBytes.Length != expectedSize || !TryPatchStructBuffer(data, pinnedBytes))
+                    {
+                        return false;
+                    }
+                    return TryWriteRawBytesToVariable(pinnedVar, pinnedBytes);
+                }
+
+                var readResult = TryReadRawBytesDetailed(out byte[] discoveredBytes);
+                if (!readResult.Success ||
+                    discoveredBytes.Length != expectedSize ||
+                    string.IsNullOrWhiteSpace(readResult.VariableName) ||
+                    !TryPatchStructBuffer(data, discoveredBytes))
+                {
+                    return false;
+                }
+                return TryWriteRawBytesToVariable(readResult.VariableName, discoveredBytes);
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 }
 
@@ -453,9 +906,9 @@ public static class SafetyGuardrails
         int maxPl2 = 220,
         int maxPl4 = 250)
     {
-        int upper1 = Math.Clamp(maxPl1, 45, 200);
-        int upper2 = Math.Clamp(Math.Max(maxPl2, upper1), upper1, 220);
-        int upper4 = Math.Clamp(Math.Max(maxPl4, upper2), upper2, 250);
+        int upper4 = Math.Clamp(maxPl4, 45, 250);
+        int upper2 = Math.Clamp(Math.Min(maxPl2, upper4), 45, upper4);
+        int upper1 = Math.Clamp(Math.Min(maxPl1, upper2), 45, upper2);
         int c1 = Math.Clamp(pl1, 15, upper1);
         int c2 = Math.Clamp(Math.Max(pl2, c1), c1, upper2);
         int c4 = Math.Clamp(Math.Max(pl4, c2), c2, upper4);
@@ -463,13 +916,73 @@ public static class SafetyGuardrails
     }
 
     public static (bool Allowed, OperatingMode EffectiveMode, string Notice) EvaluateBatteryModeGuard(
-        OperatingMode requestedMode, bool onBattery)
+        OperatingMode requestedMode, bool onBattery) =>
+        EvaluateBatteryModeGuard(requestedMode, onBattery ? LivePowerSourceState.OnBattery : LivePowerSourceState.AcOnline);
+
+    public static (bool Allowed, OperatingMode EffectiveMode, string Notice) EvaluateBatteryModeGuard(
+        OperatingMode requestedMode, LivePowerSourceState powerSource)
     {
-        if (onBattery && (requestedMode == OperatingMode.Turbo || requestedMode == OperatingMode.Custom))
+        if (powerSource == LivePowerSourceState.AcOnline)
+            return (true, requestedMode, string.Empty);
+
+        if (requestedMode == OperatingMode.Turbo || requestedMode == OperatingMode.Custom)
         {
-            return (false, OperatingMode.Balanced, "离电保护护栏已生效：电池模式下禁用狂暴/自定义超频，已自动保持均衡模式。");
+            string notice = powerSource == LivePowerSourceState.Unknown
+                ? "当前无法确认电源接入状态，离电保护护栏已暂拦狂暴/自定义模式；请确认电源接入后重试，或关闭离电保护。"
+                : "离电保护护栏已生效：电池模式下禁用狂暴/自定义超频，已自动保持均衡模式。";
+            return (false, OperatingMode.Balanced, notice);
         }
         return (true, requestedMode, string.Empty);
+    }
+
+    public static (bool Allowed, string Notice) EvaluateBatteryPerformanceUpdateGuard(
+        PerformanceSettings previous,
+        PerformanceSettings requested,
+        bool onBattery,
+        bool batteryAutoSaveEnabled,
+        bool fanCurveChanged) =>
+        EvaluateBatteryPerformanceUpdateGuard(
+            previous,
+            requested,
+            onBattery ? LivePowerSourceState.OnBattery : LivePowerSourceState.AcOnline,
+            batteryAutoSaveEnabled,
+            fanCurveChanged);
+
+    public static (bool Allowed, string Notice) EvaluateBatteryPerformanceUpdateGuard(
+        PerformanceSettings previous,
+        PerformanceSettings requested,
+        LivePowerSourceState powerSource,
+        bool batteryAutoSaveEnabled,
+        bool fanCurveChanged)
+    {
+        if (!batteryAutoSaveEnabled || powerSource == LivePowerSourceState.AcOnline)
+            return (true, string.Empty);
+
+        var (modeAllowed, _, modeNotice) = EvaluateBatteryModeGuard(requested.Mode, powerSource);
+        bool touchingRestrictedTuning =
+            !modeAllowed ||
+            requested.CpuPl1Watts != previous.CpuPl1Watts ||
+            requested.CpuPl2Watts != previous.CpuPl2Watts ||
+            requested.CpuPl4Watts != previous.CpuPl4Watts ||
+            requested.CpuTccOffsetC != previous.CpuTccOffsetC ||
+            requested.CpuVoltageOffsetMv != previous.CpuVoltageOffsetMv ||
+            requested.GpuCoreClockOffsetMhz != previous.GpuCoreClockOffsetMhz ||
+            requested.GpuMemClockOffsetMhz != previous.GpuMemClockOffsetMhz ||
+            requested.GpuConfigurableTgpWatts != previous.GpuConfigurableTgpWatts ||
+            requested.GpuDynamicBoostWatts != previous.GpuDynamicBoostWatts ||
+            requested.GpuTempLimitC != previous.GpuTempLimitC ||
+            fanCurveChanged;
+
+        if (!touchingRestrictedTuning)
+            return (true, string.Empty);
+
+        if (!string.IsNullOrEmpty(modeNotice))
+            return (false, modeNotice);
+
+        string notice = powerSource == LivePowerSourceState.Unknown
+            ? "当前无法确认电源接入状态，已开启离电自动节能保护时禁止调整自定义参数、温控上限或风扇曲线；确认电源接入或关闭离电保护后即可调节。"
+            : "已开启离电自动节能保护，电池供电下禁止调整自定义参数、温控上限或风扇曲线；接入电源或关闭离电保护后即可调节。";
+        return (false, notice);
     }
 
     public static (bool ShouldRollback, DateTime? LastBsodUtc) CheckAbnormalShutdownEvent(DateTime? lastRestoredUtc)

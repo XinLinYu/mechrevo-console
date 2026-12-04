@@ -457,6 +457,7 @@ public static partial class OemEnvironmentDiscovery
         sb.AppendLine($"- `NvApiReady`：`{c.NvApiReady}`");
         sb.AppendLine($"- `ElevatedServiceRunning`：`{state.Takeover.NewServiceRunning}`");
         sb.AppendLine($"- `OemEnvironmentDetected`：`{c.OemEnvironmentDetected}`");
+        sb.AppendLine($"- `MuxState`：`Current={state.General.CurrentMuxMode}` | `Pending={state.General.PendingMuxMode?.ToString() ?? "None"}` | `Capability={state.General.MuxSwitchCapability}`");
         sb.AppendLine();
 
         if (deep is not null)

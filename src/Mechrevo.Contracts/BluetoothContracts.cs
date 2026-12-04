@@ -203,3 +203,46 @@ public sealed record TaskbarBluetoothSettings
         HorizontalOffsetPx = Math.Clamp(HorizontalOffsetPx, -240, 320)
     };
 }
+
+public sealed record TaskbarBluetoothSettingsPatch
+{
+    public bool? Enabled { get; init; }
+    public TaskbarBluetoothBatteryStyle? Style { get; init; }
+    public int? MaxVisibleDevices { get; init; }
+    public int? LowBatteryThresholdPercent { get; init; }
+    public bool? ShowDevicesWithoutBattery { get; init; }
+    public int? HorizontalOffsetPx { get; init; }
+
+    public bool HasAnyChange =>
+        Enabled.HasValue ||
+        Style.HasValue ||
+        MaxVisibleDevices.HasValue ||
+        LowBatteryThresholdPercent.HasValue ||
+        ShowDevicesWithoutBattery.HasValue ||
+        HorizontalOffsetPx.HasValue;
+
+    public static TaskbarBluetoothSettingsPatch Diff(TaskbarBluetoothSettings baseline, TaskbarBluetoothSettings updated)
+    {
+        var b = baseline.Normalized();
+        var u = updated.Normalized();
+        return new TaskbarBluetoothSettingsPatch
+        {
+            Enabled = u.Enabled != b.Enabled ? u.Enabled : null,
+            Style = u.Style != b.Style ? u.Style : null,
+            MaxVisibleDevices = u.MaxVisibleDevices != b.MaxVisibleDevices ? u.MaxVisibleDevices : null,
+            LowBatteryThresholdPercent = u.LowBatteryThresholdPercent != b.LowBatteryThresholdPercent ? u.LowBatteryThresholdPercent : null,
+            ShowDevicesWithoutBattery = u.ShowDevicesWithoutBattery != b.ShowDevicesWithoutBattery ? u.ShowDevicesWithoutBattery : null,
+            HorizontalOffsetPx = u.HorizontalOffsetPx != b.HorizontalOffsetPx ? u.HorizontalOffsetPx : null
+        };
+    }
+
+    public TaskbarBluetoothSettings ApplyTo(TaskbarBluetoothSettings current) => (current with
+    {
+        Enabled = Enabled ?? current.Enabled,
+        Style = Style ?? current.Style,
+        MaxVisibleDevices = MaxVisibleDevices ?? current.MaxVisibleDevices,
+        LowBatteryThresholdPercent = LowBatteryThresholdPercent ?? current.LowBatteryThresholdPercent,
+        ShowDevicesWithoutBattery = ShowDevicesWithoutBattery ?? current.ShowDevicesWithoutBattery,
+        HorizontalOffsetPx = HorizontalOffsetPx ?? current.HorizontalOffsetPx
+    }).Normalized();
+}

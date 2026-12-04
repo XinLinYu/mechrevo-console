@@ -36,6 +36,13 @@
             <TextBlock Text="适配诊断" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
+        <Button x:Name="OpenLogsBtn" Click="OpenLogs_Click" Style="{StaticResource FlatActionButtonStyle}" VerticalAlignment="Center"
+                ToolTipService.ToolTip="在资源管理器中定位运行日志 runtime.log，便于反馈与排查硬件问题">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <ctrl:LucideIcon x:Name="OpenLogsIco" Glyph="FolderOpen" IconSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
+            <TextBlock Text="运行日志" FontSize="12" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
       </StackPanel>
     </Grid>
 
@@ -123,8 +130,12 @@
             </ComboBox>
           </Grid>
 
-          <Grid x:Name="PrefRowAutoStart" Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
-            <TextBlock Text="开机自动启动控制台" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+          <Grid x:Name="PrefRowAutoStart" Grid.Row="2" Padding="24,0" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1"
+                ToolTipService.ToolTip="整套开机自启与原厂服务切换必须在此开关管理；Windows「启动应用」仅控制托盘图标，不会同步 Windows 后台服务。">
+            <StackPanel VerticalAlignment="Center" Spacing="1">
+              <TextBlock Text="开机自动启动控制台" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="在此关闭以同步恢复原厂后台服务（系统启动应用仅管托盘）" FontSize="11" Foreground="{ThemeResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
             <ctrl:FluidPillSwitch x:Name="TrayAutoStartSwitch" Toggled="AutoStartSwitch_Toggled" HorizontalAlignment="Right" />
           </Grid>
 

@@ -21,8 +21,10 @@ public static class EcRegisterMap
     public const ushort BiosOemByte8         = 1994; // bit 0 = 6-bit ID; bit 3 = AntiOC
 
     // Performance, Fan Mode & Power Limits
-    public const ushort ApBiosControl        = 1798; // 65 = Custom mode ON; 64 = OFF
-    public const ushort AcRecoveryEc         = 1830; // bit 3 = AC Recovery (EC fallback)
+    public const ushort ApBiosControl        = 1798; // 65 = HWOC/Custom mode ON; 64 = OFF
+    public const ushort AcRecoveryEc         = 1830; // bit 3 = AC Recovery (EC fallback); bit 7 (0x80) = RAM Fan 1.5 Custom mode active
+    public const ushort ApOemByte10CustomLight = 1831; // 0x0727: OEM 5.56 Custom Light / E-Shutter / PL4 double flag (shared register)
+    public const ushort ApOemByteB           = 1832; // 0x0728: OEM 5.56 AP OEM Byte B
     public const ushort GamingPl1Default     = 1840;
     public const ushort GamingPl2Default     = 1841;
     public const ushort GamingPl4Default     = 1842;
@@ -39,6 +41,8 @@ public static class EcRegisterMap
     public const ushort GpuDbMaxBoost        = 1862; // 0..25W
 
     public const ushort FanModeControl       = 1873; // 0x0751: 0x00=Balanced, 0xA0=Office, 0x10=Turbo; bit 6 (0x40)=FanBoost
+    public const ushort CpuVrmCurrentLimit   = 1875; // 0x0753: AMD VRM current limit (65A when AC & SPL/SPPT >= 75W)
+    public const ushort CpuVrmMaxCurrentLimit = 1876; // 0x0754: AMD VRM max current limit (120A)
     public const ushort CpuFanDutyX2         = 1883; // value / 2 = duty %
     public const ushort GpuFanDutyX2         = 1884; // value / 2 = duty %
     public const ushort CpuFanRpmHigh        = 1124;
@@ -49,7 +53,7 @@ public static class EcRegisterMap
     public const ushort Pl1Setting           = 1923;
     public const ushort Pl2Setting           = 1924;
     public const ushort Pl4Setting           = 1925;
-    public const ushort CpuTccOffset         = 1926; // offset | 0x80
+    public const ushort CpuTccOffset         = 1926; // Intel: offset | 0x80; AMD: targetTempC | 0x80
     public const ushort FanSwitchSpeed100ms  = 1927; // (ms/100) | 0x80
     public const ushort GpuDStateSetting     = 1931;
 
@@ -57,6 +61,8 @@ public static class EcRegisterMap
     public const ushort ApOemByte4           = 1958; // bit 3 TP LED, bits 4..5 BatteryHealth, bit 6 TP disable
     public const ushort ApOemByte5           = 1989; // bits 0..2 RGB breathing, bit 4 skip safety, bits 5..6 Whisper, bit 7 FanRespective
     public const ushort ApOemByte6           = 1990; // bits 0..1 Whisper state
+    public const ushort EcDefaultMode        = 2024; // 0x07E8: OEM 5.56 EC default mode
+    public const ushort PowerLightLedPwm     = 2040; // 0x07F8: OEM 5.56 Power/Mode LED PWM
 
     // SingleZone RGB Keyboard
     public const ushort RgbLevelR            = 1897; // 0..50
@@ -152,6 +158,9 @@ internal static class NativeBridge
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int McUefiWriteUniwillVar([In] byte[] buffer, int bufferSize);
 
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    public static extern int McUefiWriteVariableByGuid(string name, string guid, [In] byte[] buffer, int bufferSize);
+
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int McBatteryQuery(out NativeBatteryInfo info);
 
@@ -171,5 +180,11 @@ internal static class NativeBridge
     public static extern int McNvSetThermalLimit(int tempC);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern int McNvGetThermalLimit(out int currentTempC);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int McNvSetWhisperMode(int enabled, int setting, int minFps);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern int McNvSetWhisperModeEx(int enabled, int setting, int minFps, int prevEnabled, int prevSetting, int prevMinFps);
 }

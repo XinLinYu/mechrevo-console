@@ -16,6 +16,9 @@
       <TextBlock Text="常规与显卡" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
       <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
         <TextBlock x:Name="GenMuxStatus" Text="暂未获取" FontFamily="{StaticResource MonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" Padding="0" VerticalAlignment="Center" />
+        <Button x:Name="MuxCancelPendingBtn" Click="MuxCancelPendingBtn_Click" Style="{StaticResource FlatActionButtonStyle}" Visibility="Collapsed" Padding="10,4">
+          <TextBlock Text="撤销待重启切换" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </Button>
         <Button x:Name="MuxRetryBtn" Click="MuxRetryBtn_Click" Style="{StaticResource FlatActionButtonStyle}" Visibility="Collapsed" Padding="10,4">
           <TextBlock x:Name="MuxRetryText" Text="重试" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
         </Button>
@@ -129,6 +132,12 @@
             <ctrl:LucideIcon Glyph="Lock" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             <TextBlock Text="Win 键锁定" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
+          <StackPanel x:Name="WinKeyRetryPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="暂未获取" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+            <Button Click="HardwareRetryBtn_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+              <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </Button>
+          </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglWinKey" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
 
@@ -136,6 +145,12 @@
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Touchpad" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             <TextBlock Text="触控板" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel x:Name="TouchpadRetryPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="暂未获取" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+            <Button Click="HardwareRetryBtn_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+              <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </Button>
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglTouchpad" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -145,6 +160,12 @@
             <ctrl:LucideIcon Glyph="Usb" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             <TextBlock Text="关机 USB 供电" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
+          <StackPanel x:Name="UsbChargeRetryPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="暂未获取" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+            <Button Click="HardwareRetryBtn_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+              <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </Button>
+          </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglUsbCharge" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
 
@@ -153,6 +174,12 @@
             <ctrl:LucideIcon Glyph="Keyboard" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             <TextBlock Text="Fn 键锁定" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
+          <StackPanel x:Name="FnLockRetryPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="暂未获取" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+            <Button Click="HardwareRetryBtn_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+              <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </Button>
+          </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglFnLock" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
 
@@ -160,6 +187,12 @@
           <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
             <ctrl:LucideIcon Glyph="Power" IconSize="16" Foreground="{ThemeResource TextSecondaryBrush}" />
             <TextBlock Text="通电自动开机" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel x:Name="AcRecoveryRetryPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="暂未获取" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+            <Button Click="HardwareRetryBtn_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+              <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+            </Button>
           </StackPanel>
           <ctrl:FluidPillSwitch x:Name="TglAcRecovery" Toggled="GeneralToggle_Toggled" HorizontalAlignment="Right" />
         </Grid>
@@ -218,6 +251,12 @@
             <TextBlock Text="内置摄像头" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <StackPanel x:Name="WebcamRetryPanel" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Visibility="Collapsed">
+              <TextBlock Text="暂未获取" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" />
+              <Button Click="HardwareRetryBtn_Click" Style="{StaticResource FlatLinkButtonStyle}" Padding="4,2">
+                <TextBlock Text="重试" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" />
+              </Button>
+            </StackPanel>
             <TextBlock x:Name="WebcamStatusText" Text="" FontSize="11.5" Foreground="{ThemeResource TextMutedBrush}" VerticalAlignment="Center" Visibility="Collapsed" />
             <ctrl:FluidPillSwitch x:Name="TglWebcam" Toggled="GeneralToggle_Toggled" />
           </StackPanel>

@@ -56,8 +56,10 @@ public sealed partial class MainWindow : Window
     private bool _skipOemPromptCli;
     private bool _skipUpdateCheckCli;
     private bool _postUnlockStartupRan;
+    private bool _startupHandoffToastShown;
     private bool _diagPrivilegeBusy;
     private PrivilegeElevationRequest? _activePrivilegeRequest;
+    private string? _lastTimedOutExitToken;
     private SubclassProc? _subclassProc;
     private MuxDisplayMode _pendingMuxTarget = MuxDisplayMode.DiscreteOnly;
 
@@ -225,6 +227,10 @@ public sealed partial class MainWindow : Window
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+    private const uint WM_DISPLAYCHANGE = 0x007E;
+    private const uint WM_DEVICECHANGE = 0x0219;
+    private const int DBT_DEVNODES_CHANGED = 0x0007;
+    private long _lastDisplayChangeTickMs;
 
     private void ConfigureFramelessWindow()
     {
@@ -314,6 +320,15 @@ public sealed partial class MainWindow : Window
                 }
                 break;
 
+            case WM_DISPLAYCHANGE:
+                NotifyDisplayTopologyChangedDebounced();
+                break;
+
+            case WM_DEVICECHANGE:
+                if (unchecked((int)wParam.ToInt64()) == DBT_DEVNODES_CHANGED)
+                    NotifyDisplayTopologyChangedDebounced();
+                break;
+
             case WM_NCCALCSIZE:
                 // Returning 0 makes the client area fill 100% of WindowRect (Top=0, Left=0, Right=0, Bottom=0)
                 return IntPtr.Zero;
@@ -345,6 +360,14 @@ public sealed partial class MainWindow : Window
                 break;
         }
         return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+    }
+
+    private void NotifyDisplayTopologyChangedDebounced()
+    {
+        long now = Environment.TickCount64;
+        long prev = Interlocked.Exchange(ref _lastDisplayChangeTickMs, now);
+        if (now - prev < 500) return;
+        ViewModel.NotifyDisplayTopologyChanged();
     }
 
     private void ApplyTrueZeroBorderWin32Styles()
@@ -746,7 +769,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                var saveTask = ViewModel.UpdatePreferencesAsync(ViewModel.State.Preferences with { CloseBehavior = CloseWindowBehavior.MinimizeToTray });
+                var saveTask = ViewModel.PatchPreferencesAsync(new AppPreferencesPatch { CloseBehavior = CloseWindowBehavior.MinimizeToTray });
                 await Task.WhenAny(saveTask, Task.Delay(1200));
             }
             catch { }
@@ -762,7 +785,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                var saveTask = ViewModel.UpdatePreferencesAsync(ViewModel.State.Preferences with { CloseBehavior = CloseWindowBehavior.ExitCompletely });
+                var saveTask = ViewModel.PatchPreferencesAsync(new AppPreferencesPatch { CloseBehavior = CloseWindowBehavior.ExitCompletely });
                 await Task.WhenAny(saveTask, Task.Delay(1200));
             }
             catch { }
@@ -791,26 +814,102 @@ public sealed partial class MainWindow : Window
         ShutdownProcessCleanly();
     }
 
-    private async void ExecuteExitCompletely()
+    private async void ExecuteExitCompletely(bool forceExit = false, string? existingToken = null)
     {
         if (_isClosingTransitionActive) return;
         _isClosingTransitionActive = true;
-        await PlayWindowCloseExitAnimationAsync(towardTray: false);
-        if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
+
+        if (CloseConfirmBackdrop.Visibility == Visibility.Visible)
+            BezierMotionSystem.HideModal(CloseConfirmBackdrop, CloseConfirmPanel);
+
         if (SandboxRuntime.IsWirelessLive)
         {
+            await PlayWindowCloseExitAnimationAsync(towardTray: false);
+            if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
             await Task.Run(SandboxRuntime.StopWirelessSandboxTray);
             ShutdownProcessCleanly();
             return;
         }
         if (SandboxRuntime.IsPureMock)
         {
+            await PlayWindowCloseExitAnimationAsync(towardTray: false);
+            if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
             ShutdownProcessCleanly();
             return;
         }
-        // Unified Complete Exit (ADR-0010): cleanly stop MechrevoConsoleService + kill all TrayOsd & sibling Console instances
-        await Task.Run(() => OemTakeoverManager.TerminateAllAppProcesses(excludeCurrentProcess: true));
+
+        // ADR-0015 hard gate: confirm OEM handoff BEFORE hiding the window or exiting.
+        bool isReadOnlyReverify = !forceExit && !string.IsNullOrWhiteSpace(existingToken);
+        ShowToast(new HardwareOsdEvent
+        {
+            Title = forceExit
+                ? "正在强制退出本软件…"
+                : isReadOnlyReverify
+                    ? "正在重新核验原厂交接结果…"
+                    : "正在交接原厂后台服务并退出…",
+            Subtitle = forceExit
+                ? "跳过原厂恢复，正在停止本软件进程"
+                : isReadOnlyReverify
+                    ? "仅查询原操作状态，不重复发起交接或唤醒服务"
+                    : "先锁定硬件写入并恢复原厂服务，请稍候",
+            AccentHex = "#14B8A6"
+        });
+
+        var exitRes = await Task.Run(() =>
+            OemTakeoverManager.TerminateAllAppProcessesDetailed(
+                excludeCurrentProcess: true,
+                forceExit: forceExit,
+                existingToken: existingToken));
+
+        if (!exitRes.ShouldExitApp)
+        {
+            _isClosingTransitionActive = false;
+            CloseChoiceTrayBtn.IsEnabled = true;
+            CloseChoiceExitBtn.IsEnabled = true;
+            _lastTimedOutExitToken = exitRes.Readiness == OemHandoffReadiness.TimedOutUncertain
+                ? exitRes.OperationToken
+                : null;
+
+            ExitHandoffFailTitle.Text = exitRes.Readiness == OemHandoffReadiness.TimedOutUncertain
+                ? "退出交接响应超时（状态未确认）"
+                : "原厂运行权交接未确认成功";
+            ExitHandoffFailBody.Text = exitRes.ReadOnlyLocked
+                ? "本次交接未确认成功，且回滚状态未完全核实；本软件已锁定为只读保护以防止双写 EC。您可以重试确认交接结果，或仅强制退出本软件。"
+                : "未能确认原厂后台服务恢复运行，已阻止静默退出。您可以重试交接，或仅强制退出本软件（不恢复原厂）。";
+            ExitHandoffFailDetail.Text = string.IsNullOrWhiteSpace(exitRes.Message) ? "未知交接失败" : exitRes.Message;
+            ExitHandoffRetryText.Text = _lastTimedOutExitToken is not null ? "重新核验交接结果" : "重试交接并退出";
+            ExitHandoffRetryBtn.IsEnabled = true;
+            ExitHandoffForceBtn.IsEnabled = true;
+            ExitHandoffCancelBtn.IsEnabled = true;
+            BezierMotionSystem.ShowModal(ExitHandoffFailBackdrop, ExitHandoffFailPanel);
+            return;
+        }
+
+        if (exitRes.Readiness is OemHandoffReadiness.ServiceRunningNoListener or OemHandoffReadiness.ListenerDetectedUnverified)
+        {
+            WindowsToastNotifier.ShowNotification("机械革命控制台已彻底退出", exitRes.Message, "complete-exit");
+        }
+
+        await PlayWindowCloseExitAnimationAsync(towardTray: false);
+        if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
         ShutdownProcessCleanly();
+    }
+
+    private void ExitHandoffCancel_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.HideModal(ExitHandoffFailBackdrop, ExitHandoffFailPanel);
+    }
+
+    private void ExitHandoffRetry_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.HideModal(ExitHandoffFailBackdrop, ExitHandoffFailPanel);
+        ExecuteExitCompletely(forceExit: false, existingToken: _lastTimedOutExitToken);
+    }
+
+    private void ExitHandoffForce_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.HideModal(ExitHandoffFailBackdrop, ExitHandoffFailPanel);
+        ExecuteExitCompletely(forceExit: true, existingToken: _lastTimedOutExitToken);
     }
 
     private async Task PlayWindowCloseExitAnimationAsync(bool towardTray)
@@ -901,7 +1000,7 @@ public sealed partial class MainWindow : Window
                 ApplyUnadaptedHardwareLockout(ViewModel.State.Capabilities);
                 OpenUnsupportedModal();
                 if (autoCopyDiagnostics)
-                    await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
+                    await CopyDiagnosticsDirectAsync(triggerButton: null);
                 return;
             }
 
@@ -913,7 +1012,7 @@ public sealed partial class MainWindow : Window
             }
 
             if (autoCopyDiagnostics)
-                await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
+                await CopyDiagnosticsDirectAsync(triggerButton: null);
 
             await RunPostUnlockStartupChecksAsync(previewUpdateUi, cliArgs);
         }
@@ -958,9 +1057,41 @@ public sealed partial class MainWindow : Window
 
         if (!_skipOemPromptCli)
         {
+            if (ViewModel.State.Takeover.AutoHandoffOccurredOnStartup && !_startupHandoffToastShown)
+            {
+                _startupHandoffToastShown = true;
+                ShowToast(new HardwareOsdEvent
+                {
+                    Title = "已自动接管原厂控制台",
+                    Subtitle = "原厂后台服务与进程已安全切换，无需重复授权",
+                    AccentHex = "#14B8A6"
+                });
+            }
+
             var (hasConflict, items) = await Task.Run(OemTakeoverManager.DetectConflictingOem);
             if (hasConflict)
             {
+                if (ViewModel.IsConnectedToElevatedService && OemServiceHandoff.IsHardwareServiceInstalled())
+                {
+                    var (silentOk, _) = await ViewModel.AcquireOemTakeoverSilentAsync();
+                    var (stillConflict, remaining) = await Task.Run(OemTakeoverManager.DetectConflictingOem);
+                    if (silentOk && !stillConflict)
+                    {
+                        if (!_startupHandoffToastShown)
+                        {
+                            _startupHandoffToastShown = true;
+                            ShowToast(new HardwareOsdEvent
+                            {
+                                Title = "已自动接管原厂控制台",
+                                Subtitle = "原厂后台服务与进程已安全切换，无需重复授权",
+                                AccentHex = "#14B8A6"
+                            });
+                        }
+                        return;
+                    }
+                    items = remaining.Count > 0 ? remaining : items;
+                }
+
                 OemConflictDetailList.Text = "检测到冲突组件：" + string.Join("、", items);
                 BezierMotionSystem.ShowModal(OemConflictBackdrop, OemConflictPanel);
             }
@@ -1185,29 +1316,27 @@ public sealed partial class MainWindow : Window
     {
         if (HasFullDiagnosticPrivilege)
         {
-            await CopyDiagnosticsDirectAsync(triggerButton, isCompletePrivilege: true);
+            await CopyDiagnosticsDirectAsync(triggerButton);
             return;
         }
 
         OpenDiagPrivilegeModal();
     }
 
-    private async Task CopyDiagnosticsDirectAsync(Button? triggerButton, bool isCompletePrivilege)
+    private async Task CopyDiagnosticsDirectAsync(Button? triggerButton)
     {
         if (triggerButton is not null) triggerButton.IsEnabled = false;
         try
         {
-            string report = await ViewModel.BuildDiagnosticReportAsync();
+            var (report, outcome) = await ViewModel.BuildDiagnosticReportDetailedAsync();
             var dp = new DataPackage();
             dp.SetText(report);
             Clipboard.SetContent(dp);
             try { Clipboard.Flush(); } catch { }
             ShowToast(new HardwareOsdEvent
             {
-                Title = isCompletePrivilege ? "完整适配诊断信息已复制" : "适配诊断信息已复制",
-                Subtitle = isCompletePrivilege
-                    ? "已采集完整硬件规格并隐去隐私信息，可直接粘贴到反馈页面"
-                    : "已复制当前可读取的基础诊断信息（已去敏），可直接粘贴反馈",
+                Title = outcome.ToastTitle,
+                Subtitle = outcome.ToastSubtitle,
                 AccentHex = "#14B8A6"
             });
         }
@@ -1304,7 +1433,7 @@ public sealed partial class MainWindow : Window
         BezierMotionSystem.HideModal(DiagPrivilegeBackdrop, DiagPrivilegePanel);
         if (req?.Reason == PrivilegeElevationReason.Diagnostics)
         {
-            await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
+            await CopyDiagnosticsDirectAsync(triggerButton: null);
         }
     }
 
@@ -1339,7 +1468,7 @@ public sealed partial class MainWindow : Window
 
                 if (isDiag)
                 {
-                    await CopyDiagnosticsDirectAsync(triggerButton: null, isCompletePrivilege: HasFullDiagnosticPrivilege);
+                    await CopyDiagnosticsDirectAsync(triggerButton: null);
                     return;
                 }
                 if (req?.ContinueAfterTakeoverAsync is not null)
@@ -1622,7 +1751,7 @@ public sealed partial class MainWindow : Window
         ApplyResolvedTheme(resolvedLight, animate, showToast, pref);
 
         if (persist && !ViewModel.IsHardwareLocked && ViewModel.State.Preferences.Theme != pref)
-            _ = ViewModel.UpdatePreferencesAsync(ViewModel.State.Preferences with { Theme = pref });
+            _ = ViewModel.PatchPreferencesAsync(new AppPreferencesPatch { Theme = pref });
     }
 
     private void ApplyResolvedTheme(bool isLight, bool animate, bool showToast, ThemePreference pref)
@@ -1795,6 +1924,7 @@ public sealed partial class MainWindow : Window
         {
             MuxDisplayMode.DiscreteOnly => "独显",
             MuxDisplayMode.HybridDynamic => "混合",
+            MuxDisplayMode.IntegratedOnly => "纯核显",
             _ => st.General.MuxStatus == HardwareItemStatus.Unsupported ? "不支持" : "暂未获取"
         };
         NavMeta_performance.Text = MainViewModel.GetModeShortTitle(st.Performance.Mode);
@@ -1927,20 +2057,31 @@ public sealed partial class MainWindow : Window
     public Task OpenMuxConfirmModal(MuxDisplayMode targetMode)
     {
         var g = ViewModel.State.General;
-        if (g.MuxStatus == HardwareItemStatus.ViewOnly)
+        if (g.MuxSwitchCapability == MuxSwitchCapability.ServiceConnecting)
         {
             ShowToast(new HardwareOsdEvent
             {
-                Title = "暂不支持软件切换",
+                Title = "后台硬件服务连接中",
+                Subtitle = "正在连接独立硬件服务以确认本机显卡切换通道，请稍候重试",
+                AccentHex = "#14B8A6"
+            });
+            return Task.CompletedTask;
+        }
+
+        if (g.MuxSwitchCapability == MuxSwitchCapability.ChannelNotIntegrated || g.MuxStatus == HardwareItemStatus.ViewOnly)
+        {
+            ShowToast(new HardwareOsdEvent
+            {
+                Title = "本软件暂未接入切换通道",
                 Subtitle = string.IsNullOrWhiteSpace(g.MuxStatusReason)
-                    ? "当前机型固件暂未开放软件切换通道，可前往 BIOS 调整"
+                    ? "已识别内屏当前输出，本软件暂未接入此机型显卡切换通道（可前往原厂控制台或 BIOS 调整）"
                     : g.MuxStatusReason,
                 AccentHex = "#14B8A6"
             });
             return Task.CompletedTask;
         }
 
-        if (g.MuxStatus == HardwareItemStatus.Unsupported)
+        if (g.MuxSwitchCapability == MuxSwitchCapability.Unsupported || g.MuxStatus == HardwareItemStatus.Unsupported)
         {
             ShowToast(new HardwareOsdEvent
             {
@@ -1953,7 +2094,7 @@ public sealed partial class MainWindow : Window
             return Task.CompletedTask;
         }
 
-        if (g.MuxStatus == HardwareItemStatus.UnavailableRetryable && !HasFullDiagnosticPrivilege)
+        if ((g.MuxSwitchCapability == MuxSwitchCapability.NeedsPrivilege || g.MuxStatus == HardwareItemStatus.UnavailableRetryable) && !HasFullDiagnosticPrivilege)
         {
             OpenPrivilegeElevationModal(new PrivilegeElevationRequest(
                 PrivilegeElevationReason.MuxSwitch,
@@ -1962,18 +2103,20 @@ public sealed partial class MainWindow : Window
                 "当前软件未持有主板 UEFI 读写权限。开启独立接管（推荐）后将自动校验本机显卡通道并继续本次操作，或仅本次以管理员身份重启。",
                 ContinueAfterTakeoverAsync: async () =>
                 {
-                    if (ViewModel.State.General.MuxStatus == HardwareItemStatus.Available &&
-                        ViewModel.State.General.CurrentMuxMode != targetMode)
+                    var latest = ViewModel.State.General;
+                    var postAction = GeneralDevicesEngine.ResolveMuxSelectionAction(latest.CurrentMuxMode, latest.PendingMuxMode, targetMode);
+                    if (latest.MuxSwitchCapability == MuxSwitchCapability.Available &&
+                        postAction is MuxSelectionAction.SwitchToTarget or MuxSelectionAction.CancelPendingSwitch)
                     {
                         await OpenMuxConfirmModal(targetMode);
                         return;
                     }
-                    if (ViewModel.State.General.MuxStatus == HardwareItemStatus.ViewOnly)
+                    if (latest.MuxSwitchCapability == MuxSwitchCapability.ChannelNotIntegrated)
                     {
                         ShowToast(new HardwareOsdEvent
                         {
-                            Title = "暂不支持软件切换",
-                            Subtitle = "已识别当前显卡输出状态，该机型固件暂不支持软件切换，可前往 BIOS 调整",
+                            Title = "本软件暂未接入切换通道",
+                            Subtitle = "已识别内屏当前输出，本软件暂未接入此机型切换通道（可前往原厂控制台或 BIOS 调整）",
                             AccentHex = "#14B8A6"
                         });
                     }
@@ -1981,12 +2124,30 @@ public sealed partial class MainWindow : Window
             return Task.CompletedTask;
         }
 
-        if (g.CurrentMuxMode == targetMode)
+        var action = GeneralDevicesEngine.ResolveMuxSelectionAction(g.CurrentMuxMode, g.PendingMuxMode, targetMode);
+        string targetName = targetMode switch
+        {
+            MuxDisplayMode.DiscreteOnly => "独显直连",
+            MuxDisplayMode.IntegratedOnly => "纯核显",
+            _ => "混合输出"
+        };
+        if (action == MuxSelectionAction.AlreadyActive)
         {
             ShowToast(new HardwareOsdEvent
             {
-                Title = targetMode == MuxDisplayMode.DiscreteOnly ? "当前已是独显直连" : "当前已是混合输出",
+                Title = $"当前已是{targetName}",
                 Subtitle = "无需重复切换",
+                AccentHex = "#14B8A6"
+            });
+            return Task.CompletedTask;
+        }
+
+        if (action == MuxSelectionAction.AlreadyPending)
+        {
+            ShowToast(new HardwareOsdEvent
+            {
+                Title = $"已保存重启切至{targetName}",
+                Subtitle = "重新启动电脑即可生效，无需重复写入",
                 AccentHex = "#14B8A6"
             });
             return Task.CompletedTask;
@@ -1994,10 +2155,21 @@ public sealed partial class MainWindow : Window
 
         _pendingMuxTarget = targetMode;
         bool toDiscrete = targetMode == MuxDisplayMode.DiscreteOnly;
-        MuxModalTitle.Text = toDiscrete ? "切换至独显直连模式" : "切换至混合输出模式";
-        string baseBody = toDiscrete
-            ? "确认切换后，系统将在下次开机时由独立显卡直接输出画面，游戏帧率更高、延迟更低。请先保存正在编辑的文档。"
-            : "确认切换后，系统将在下次开机时恢复混合输出模式，日常办公更省电，大型游戏自动调用独立显卡。请先保存正在编辑的文档。";
+        bool isCancelPending = action == MuxSelectionAction.CancelPendingSwitch;
+        string pendingName = g.PendingMuxMode switch
+        {
+            MuxDisplayMode.DiscreteOnly => "独显直连",
+            MuxDisplayMode.IntegratedOnly => "纯核显",
+            _ => "混合输出"
+        };
+        MuxModalTitle.Text = isCancelPending
+            ? "撤销待重启显卡切换"
+            : $"切换至{targetName}模式";
+        string baseBody = isCancelPending
+            ? $"当前已保存重启后切换至「{pendingName}」。确认撤销后，将把主板启动配置恢复为当前正在使用的「{targetName}」，下次开机不再切换。"
+            : toDiscrete
+                ? "确认切换后，系统将在下次开机时由独立显卡直接输出画面，游戏帧率更高、延迟更低。请先保存正在编辑的文档。"
+                : "确认切换后，系统将在下次开机时恢复混合输出模式，日常办公更省电，大型游戏自动调用独立显卡。请先保存正在编辑的文档。";
 
         if (ViewModel.State.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked)
             baseBody += "\n\n提示：当前电脑处于试验性兼容模式，修改显卡输出模式会写入主板启动配置，请先确认原厂控制台支持独显直连后再操作。";
@@ -2323,6 +2495,12 @@ public sealed partial class MainWindow : Window
                     e.Handled = true;
                     return;
                 }
+                if (ExitHandoffFailBackdrop.Visibility == Visibility.Visible)
+                {
+                    ExitHandoffCancel_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                    return;
+                }
                 if (UpdateModalBackdrop.Visibility == Visibility.Visible)
                 {
                     UpdateModalLater_Click(this, new RoutedEventArgs());
@@ -2365,6 +2543,7 @@ public sealed partial class MainWindow : Window
             if (PageContentHost.Content is BluetoothPage btPage && btPage.TryCloseModalOnEscape()) { e.Handled = true; return; }
             if (PageContentHost.Content is AppBindingsPage bindPage && bindPage.TryCloseModalOnEscape()) { e.Handled = true; return; }
             if (DiagPrivilegeBackdrop.Visibility == Visibility.Visible) { DiagPrivilegeDismiss_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
+            if (ExitHandoffFailBackdrop.Visibility == Visibility.Visible) { ExitHandoffCancel_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
             if (CommandPaletteBackdrop.Visibility == Visibility.Visible) CloseCommandPalette();
             if (MuxConfirmBackdrop.Visibility == Visibility.Visible) MuxCancel_Click(this, new RoutedEventArgs());
             if (CloseConfirmBackdrop.Visibility == Visibility.Visible) CloseConfirmCancel_Click(this, new RoutedEventArgs());

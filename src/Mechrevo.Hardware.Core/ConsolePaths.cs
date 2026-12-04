@@ -30,6 +30,8 @@ public static class ConsolePaths
     public static string OemTakeoverSnapshotPath => Path.Combine(GetDataRoot(), "oem-takeover-snapshot.json");
     public static string OemStartupBackupDirectory => Path.Combine(GetDataRoot(), "oem-startup-backup");
     public static string TakeoverLogPath => Path.Combine(LogsDirectory, "takeover.log");
+    public static string RuntimeLogPath => Path.Combine(LogsDirectory, "runtime.log");
+    public static string HandoffStatusPath => Path.Combine(LogsDirectory, "handoff-last.json");
     public static string UiErrorLogPath => Path.Combine(LogsDirectory, "ui-errors.log");
     public static string UpdateLogPath => Path.Combine(LogsDirectory, "update.log");
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
+using System.Text.Json;
 using Mechrevo.Contracts;
 using Microsoft.Win32;
 using Windows.Data.Xml.Dom;
@@ -183,6 +184,7 @@ public static class PrecisionTouchpadBridge
 public static class OemTakeoverManager
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupApprovedRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const string RunValueName = "MechrevoTrayOsd";
     private const string UwpSystemAppDataPath = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
     private static readonly string[] OemProcessNames =
@@ -285,6 +287,54 @@ public static class OemTakeoverManager
             return !string.IsNullOrWhiteSpace(val);
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// Detects whether the user disabled MechrevoTrayOsd via Windows Settings -> Startup Apps / Task Manager
+    /// (which sets an odd leading byte in Explorer\StartupApproved\Run without modifying Windows Service start types).
+    /// </summary>
+    public static bool IsTrayStartupApprovedDisabled()
+    {
+        try
+        {
+            if (!IsAutoStartEnabled()) return false;
+            using var approvedKey = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKeyPath, writable: false);
+            if (approvedKey?.GetValue(RunValueName) is byte[] bytes && bytes.Length > 0)
+                return (bytes[0] & 0x01) == 0x01;
+        }
+        catch { }
+        return false;
+    }
+
+    public static bool TrySetAutoStartRunEntry(bool enable)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
+                            ?? Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
+            if (enable)
+            {
+                string trayPath = ResolveTrayOsdExePath();
+                if (string.IsNullOrEmpty(trayPath))
+                    return false;
+                key.SetValue(RunValueName, $"\"{trayPath}\"");
+                // Clear any disabled flag in StartupApproved\Run so re-enabling inside the app actually launches TrayOsd
+                try
+                {
+                    using var approved = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKeyPath, writable: true);
+                    approved?.DeleteValue(RunValueName, throwOnMissingValue: false);
+                }
+                catch { }
+                return IsAutoStartEnabled();
+            }
+
+            key.DeleteValue(RunValueName, throwOnMissingValue: false);
+            return !IsAutoStartEnabled();
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static void SetOemUwpStartupBlocked(bool block)
@@ -422,21 +472,429 @@ public static class OemTakeoverManager
         }
     }
 
+    public const int CompleteExitIpcTimeoutMs = 15000;
+
+    public sealed record CompleteExitExecutionResult(
+        bool ShouldExitApp,
+        OemHandoffReadiness Readiness,
+        bool ServiceStopped,
+        bool ReadOnlyLocked,
+        string Message,
+        string OperationToken = "");
+
+    private static bool IsReadyForCompleteExit(OemHandoffReadiness readiness) =>
+        readiness is OemHandoffReadiness.NotRequired or OemHandoffReadiness.ListenerDetectedUnverified;
+
     /// <summary>
-    /// Gracefully stops MechrevoConsoleService (exit code 0 so SCM failure recovery will NOT auto-restart it).
-    /// Uses both controlled IPC shutdown (zero UAC) and ServiceController.Stop (zero UAC with service ACL).
+    /// Pure reconciliation logic when a Complete Exit IPC call times out after connecting to the pipe.
+    /// Checks ONLY the outcome of the SAME operation token and live read-only service states —
+    /// NEVER blindly retries or wakes MechrevoConsoleService (which would steal EC back from OEM).
     /// </summary>
-    public static bool StopHardwareServiceGracefully(int waitMs = 3000)
+    public static CompleteExitExecutionResult ReconcileTimedOutCompleteExit(
+        string operationToken,
+        bool forceExit,
+        Func<HandoffTransactionRecord?> readTransaction,
+        Func<ServiceControllerStatus?> getOurServiceStatus,
+        Func<bool> needsOemExitHandoff)
     {
-        bool ipcSent = false;
+        var tx = readTransaction();
+        if (tx is not null &&
+            string.Equals(tx.OperationToken, operationToken, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(tx.Phase, "Completed", StringComparison.OrdinalIgnoreCase))
+        {
+            var ourStatus = getOurServiceStatus();
+            bool stopped = ourStatus == ServiceControllerStatus.Stopped;
+            if (tx.Success && tx.ServiceStopping && IsReadyForCompleteExit(tx.Readiness))
+            {
+                if (stopped)
+                {
+                    return new CompleteExitExecutionResult(
+                        ShouldExitApp: true,
+                        Readiness: tx.Readiness,
+                        ServiceStopped: true,
+                        ReadOnlyLocked: tx.ReadOnlyLocked,
+                        Message: tx.Message,
+                        OperationToken: operationToken);
+                }
+
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: forceExit,
+                    Readiness: forceExit ? tx.Readiness : OemHandoffReadiness.TimedOutUncertain,
+                    ServiceStopped: false,
+                    ReadOnlyLocked: true,
+                    Message: ourStatus is null
+                        ? "原厂交接已完成，但无法读取本软件后台服务状态，未能确认已停机，已阻止静默退出。请稍候重新核验，或选择仅强制退出本软件。"
+                        : "原厂交接已完成，但本软件后台服务尚未停止，已阻止静默退出。请稍候重新核验，或选择仅强制退出本软件。",
+                    OperationToken: operationToken);
+            }
+            return new CompleteExitExecutionResult(
+                ShouldExitApp: forceExit,
+                Readiness: tx.Readiness,
+                ServiceStopped: stopped,
+                ReadOnlyLocked: tx.ReadOnlyLocked,
+                Message: tx.Message,
+                OperationToken: operationToken);
+        }
+
+        var liveOurStatus = getOurServiceStatus();
+        return new CompleteExitExecutionResult(
+            ShouldExitApp: forceExit,
+            Readiness: OemHandoffReadiness.TimedOutUncertain,
+            ServiceStopped: liveOurStatus == ServiceControllerStatus.Stopped,
+            ReadOnlyLocked: true,
+            Message: "等待退出交接响应超时，尚无法确认同一次原厂交接是否完成；为防止误抢占原厂，未自动唤醒本软件服务。请稍候重新核验，或选择仅强制退出本软件。",
+            OperationToken: operationToken);
+    }
+
+    public static bool StopHardwareServiceGracefully(int waitMs = 6000) =>
+        StopHardwareServiceGracefullyDetailed(forceExit: false, waitMs: waitMs).ShouldExitApp;
+
+    /// <summary>
+    /// Gracefully hands off hardware control back to OEM services and stops MechrevoConsoleService
+    /// (exit code 0 so SCM failure recovery will NOT auto-restart it).
+    /// Blocks silent exit if OEM handoff fails or pipe is unreachable while OEM still needs restoration.
+    /// When <paramref name="existingToken"/> is supplied with <paramref name="forceExit"/>=false,
+    /// performs STRICTLY read-only reconciliation of that original operation token (never wakes the service
+    /// and never sends a duplicate shutdown/handoff request).
+    /// </summary>
+    public static CompleteExitExecutionResult StopHardwareServiceGracefullyDetailed(
+        bool forceExit = false,
+        int waitMs = 6000,
+        string? existingToken = null)
+    {
+        return ExecuteCompleteExitCore(
+            forceExit: forceExit,
+            waitMs: waitMs,
+            existingToken: existingToken,
+            autoStartEnabled: IsAutoStartEnabled(),
+            isServiceInstalled: OemServiceHandoff.IsHardwareServiceInstalled,
+            readTransaction: () => OemServiceHandoff.ReadHandoffTransaction(),
+            getOurServiceStatus: GetHardwareServiceStatus,
+            needsOemExitHandoff: () => OemServiceHandoff.NeedsOemExitHandoff(),
+            wakeService: ms => TryEnsureServiceRunning(waitMs: ms),
+            sendShutdownIpc: req =>
+            {
+                try
+                {
+                    var ipc = new ConsoleIpcClient();
+                    return ipc.SendDetailedAsync(
+                        IpcConstants.CmdShutdownService,
+                        req,
+                        connectTimeoutMs: 1200,
+                        totalTimeoutMs: CompleteExitIpcTimeoutMs).GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    return default;
+                }
+            },
+            waitServiceStopped: WaitHardwareServiceStopped,
+            sleepMs: Thread.Sleep,
+            probeOemReadOnlyReadiness: () => OemServiceHandoff.ProbeReadOnlyOemExitReadiness());
+    }
+
+    public static CompleteExitExecutionResult ExecuteCompleteExitCore(
+        bool forceExit,
+        int waitMs,
+        string? existingToken,
+        bool autoStartEnabled,
+        Func<bool> isServiceInstalled,
+        Func<HandoffTransactionRecord?> readTransaction,
+        Func<ServiceControllerStatus?> getOurServiceStatus,
+        Func<bool> needsOemExitHandoff,
+        Func<int, bool> wakeService,
+        Func<CompleteExitRequest, IpcCallResult> sendShutdownIpc,
+        Func<int, bool, bool> waitServiceStopped,
+        Action<int>? sleepMs = null,
+        Func<OemHandoffReadiness>? probeOemReadOnlyReadiness = null)
+    {
+        string token = string.IsNullOrWhiteSpace(existingToken) ? Guid.NewGuid().ToString("N") : existingToken.Trim();
+        var sleep = sleepMs ?? (_ => { });
+
+        if (!isServiceInstalled())
+        {
+            return new CompleteExitExecutionResult(
+                ShouldExitApp: true,
+                Readiness: OemHandoffReadiness.NotRequired,
+                ServiceStopped: true,
+                ReadOnlyLocked: false,
+                Message: "未安装后台硬件服务，可直接退出",
+                OperationToken: token);
+        }
+
+        // Strict read-only re-verification of a previously timed-out transaction token:
+        // NEVER wakes MechrevoConsoleService and NEVER sends another CmdShutdownService request!
+        if (!string.IsNullOrWhiteSpace(existingToken))
+        {
+            var tx = readTransaction();
+            bool txCompletedReady = tx is not null &&
+                string.Equals(tx.OperationToken, token, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(tx.Phase, "Completed", StringComparison.OrdinalIgnoreCase) &&
+                tx.Success &&
+                tx.ServiceStopping &&
+                IsReadyForCompleteExit(tx.Readiness);
+
+            if (txCompletedReady)
+            {
+                bool stopped = waitServiceStopped(waitMs, forceExit);
+                if (stopped || forceExit)
+                {
+                    return new CompleteExitExecutionResult(
+                        ShouldExitApp: true,
+                        Readiness: tx!.Readiness,
+                        ServiceStopped: stopped,
+                        ReadOnlyLocked: tx.ReadOnlyLocked,
+                        Message: tx.Message,
+                        OperationToken: token);
+                }
+
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: false,
+                    Readiness: OemHandoffReadiness.TimedOutUncertain,
+                    ServiceStopped: false,
+                    ReadOnlyLocked: true,
+                    Message: "原厂交接已完成，但在等待时间内未确认本软件后台服务停止，已阻止静默退出。请稍候重新核验，或选择仅强制退出本软件。",
+                    OperationToken: token);
+            }
+
+            var prevCheck = ReconcileTimedOutCompleteExit(
+                token,
+                forceExit: false,
+                readTransaction,
+                getOurServiceStatus,
+                needsOemExitHandoff);
+
+            if (!forceExit)
+            {
+                RuntimeDiagnosticLog.Write(
+                    "HANDOFF",
+                    $"ReVerifyCompleteExit read-only token={token} readiness={prevCheck.Readiness} serviceStopped={prevCheck.ServiceStopped}");
+                return prevCheck;
+            }
+
+            // Explicit ForceExit after a timed-out transaction: stop our service directly without waking or re-running OEM handoff
+            bool forceStopped = waitServiceStopped(waitMs, true);
+            return new CompleteExitExecutionResult(
+                ShouldExitApp: true,
+                Readiness: prevCheck.Readiness,
+                ServiceStopped: forceStopped,
+                ReadOnlyLocked: true,
+                Message: "已按强制退出请求停止本软件服务（未重复触发原厂交接）",
+                OperationToken: token);
+        }
+
+        var preStatus = getOurServiceStatus();
+        if (preStatus == ServiceControllerStatus.Stopped)
+        {
+            var preOemReadiness = probeOemReadOnlyReadiness is not null
+                ? probeOemReadOnlyReadiness()
+                : (needsOemExitHandoff() ? OemHandoffReadiness.Failed : OemHandoffReadiness.NotRequired);
+            if (forceExit || IsReadyForCompleteExit(preOemReadiness))
+            {
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: true,
+                    Readiness: forceExit ? OemHandoffReadiness.NotRequired : preOemReadiness,
+                    ServiceStopped: true,
+                    ReadOnlyLocked: false,
+                    Message: preOemReadiness == OemHandoffReadiness.ListenerDetectedUnverified
+                        ? "后台服务已停止，且已只读确认原厂服务与桥接监听在位（原厂可用性未确认，请以原厂界面实际加载为准）"
+                        : "后台服务已停止且无需恢复原厂服务",
+                    OperationToken: token);
+            }
+
+            // Service was ALREADY Stopped before we called -> wake once (zero UAC) only so it can perform elevated OEM restoration
+            RuntimeDiagnosticLog.Write("HANDOFF", $"CompleteExit waking stopped service to restore OEM token={token}");
+            if (!wakeService(3500))
+            {
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: false,
+                    Readiness: OemHandoffReadiness.Failed,
+                    ServiceStopped: true,
+                    ReadOnlyLocked: false,
+                    Message: "后台独立硬件服务当前未运行且免授权唤醒失败，原厂后台服务尚未恢复，已阻止静默退出。",
+                    OperationToken: token);
+            }
+        }
+
+        var req = new CompleteExitRequest(autoStartEnabled, forceExit, token);
+        var call = sendShutdownIpc(req);
+        RuntimeDiagnosticLog.Write(
+            "HANDOFF",
+            $"StopHardwareServiceGracefullyDetailed token={token} force={forceExit} pipeConnected={call.PipeConnected} hasResp={call.Response is not null} respOk={call.Response?.Success}");
+
+        // Case 1: Service returned a structured response
+        if (call.Response is not null)
+        {
+            CompleteExitHandoffResponse? parsed = null;
+            if (!string.IsNullOrWhiteSpace(call.Response.PayloadJson))
+            {
+                try { parsed = JsonSerializer.Deserialize<CompleteExitHandoffResponse>(call.Response.PayloadJson); }
+                catch { }
+            }
+
+            bool ok = parsed?.Success ?? call.Response.Success;
+            var readiness = parsed?.Readiness ?? (ok ? OemHandoffReadiness.ServiceRunningNoListener : OemHandoffReadiness.Failed);
+            bool readOnlyLocked = parsed?.ReadOnlyLocked ?? false;
+            string msg = parsed?.Message ?? call.Response.Error ?? (ok ? "后台服务已交接并停机" : "原厂交接未能确认成功");
+            bool readyToExit = ok && IsReadyForCompleteExit(readiness);
+
+            if (!readyToExit && !forceExit)
+            {
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: false,
+                    Readiness: readiness,
+                    ServiceStopped: false,
+                    ReadOnlyLocked: readOnlyLocked,
+                    Message: msg,
+                    OperationToken: token);
+            }
+
+            bool stopped = waitServiceStopped(waitMs, forceExit);
+            if (!forceExit && !stopped)
+            {
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: false,
+                    Readiness: OemHandoffReadiness.TimedOutUncertain,
+                    ServiceStopped: false,
+                    ReadOnlyLocked: true,
+                    Message: "原厂交接已完成，但在等待时间内未确认本软件后台服务停止，已阻止静默退出。请稍候重新核验，或选择仅强制退出本软件。",
+                    OperationToken: token);
+            }
+
+            return new CompleteExitExecutionResult(
+                ShouldExitApp: true,
+                Readiness: readiness,
+                ServiceStopped: stopped,
+                ReadOnlyLocked: readOnlyLocked,
+                Message: msg,
+                OperationToken: token);
+        }
+
+        // Case 2: Pipe connected, but response timed out -> reconcile SAME transaction only, NEVER blindly wake/re-takeover!
+        if (call.PipeConnected)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                var tx = readTransaction();
+                if (tx is not null &&
+                    string.Equals(tx.OperationToken, token, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(tx.Phase, "Completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (tx.Success && tx.ServiceStopping && IsReadyForCompleteExit(tx.Readiness))
+                    {
+                        bool stopped = waitServiceStopped(waitMs, forceExit);
+                        if (stopped || forceExit)
+                        {
+                            return new CompleteExitExecutionResult(
+                                ShouldExitApp: true,
+                                Readiness: tx.Readiness,
+                                ServiceStopped: stopped,
+                                ReadOnlyLocked: tx.ReadOnlyLocked,
+                                Message: tx.Message,
+                                OperationToken: token);
+                        }
+
+                        return new CompleteExitExecutionResult(
+                            ShouldExitApp: false,
+                            Readiness: OemHandoffReadiness.TimedOutUncertain,
+                            ServiceStopped: false,
+                            ReadOnlyLocked: true,
+                            Message: "原厂交接已完成，但在等待时间内未确认本软件后台服务停止，已阻止静默退出。请稍候重新核验，或选择仅强制退出本软件。",
+                            OperationToken: token);
+                    }
+
+                    if (!forceExit)
+                    {
+                        var liveStatus = getOurServiceStatus();
+                        return new CompleteExitExecutionResult(
+                            ShouldExitApp: false,
+                            Readiness: tx.Readiness,
+                            ServiceStopped: liveStatus == ServiceControllerStatus.Stopped,
+                            ReadOnlyLocked: tx.ReadOnlyLocked,
+                            Message: tx.Message,
+                            OperationToken: token);
+                    }
+                    break;
+                }
+                sleep(250);
+            }
+
+            if (forceExit)
+            {
+                bool stopped = waitServiceStopped(waitMs, true);
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: true,
+                    Readiness: OemHandoffReadiness.TimedOutUncertain,
+                    ServiceStopped: stopped,
+                    ReadOnlyLocked: true,
+                    Message: "已强制停止本软件服务（交接响应超时，原厂状态未确认）",
+                    OperationToken: token);
+            }
+
+            return ReconcileTimedOutCompleteExit(
+                token,
+                forceExit: false,
+                readTransaction,
+                getOurServiceStatus,
+                needsOemExitHandoff);
+        }
+
+        // Case 3: Pipe unreachable -> MUST still perform read-only verification of managed OEM bridge before allowing normal exit!
+        var readOnlyOemReadiness = probeOemReadOnlyReadiness is not null
+            ? probeOemReadOnlyReadiness()
+            : (needsOemExitHandoff() ? OemHandoffReadiness.Failed : OemHandoffReadiness.NotRequired);
+        if (forceExit || IsReadyForCompleteExit(readOnlyOemReadiness))
+        {
+            bool stopped = waitServiceStopped(waitMs, true);
+            if (!forceExit && !stopped)
+            {
+                return new CompleteExitExecutionResult(
+                    ShouldExitApp: false,
+                    Readiness: OemHandoffReadiness.Failed,
+                    ServiceStopped: false,
+                    ReadOnlyLocked: false,
+                    Message: "无法连接后台服务管道，且未能确认本软件后台服务已停止，已阻止静默退出。",
+                    OperationToken: token);
+            }
+            return new CompleteExitExecutionResult(
+                ShouldExitApp: true,
+                Readiness: forceExit ? OemHandoffReadiness.Failed : readOnlyOemReadiness,
+                ServiceStopped: stopped,
+                ReadOnlyLocked: false,
+                Message: forceExit
+                    ? "已按强制退出请求停止本软件服务（未恢复原厂服务）"
+                    : readOnlyOemReadiness == OemHandoffReadiness.ListenerDetectedUnverified
+                        ? "已只读确认原厂服务及桥接监听在位，并已停止本软件后台服务（原厂可用性未确认，请以原厂界面实际加载为准）"
+                        : "无需恢复原厂服务，已停止本软件后台服务",
+                OperationToken: token);
+        }
+
+        return new CompleteExitExecutionResult(
+            ShouldExitApp: false,
+            Readiness: readOnlyOemReadiness,
+            ServiceStopped: false,
+            ReadOnlyLocked: false,
+            Message: readOnlyOemReadiness == OemHandoffReadiness.ServiceRunningNoListener
+                ? "无法连接后台独立硬件服务管道，原厂服务 GCUBridge 虽在运行但未检测到端口 13688 监听，已阻止静默退出。"
+                : "无法连接后台独立硬件服务管道，原厂后台服务或桥接监听尚未确认恢复，已阻止静默退出。",
+            OperationToken: token);
+    }
+
+    private static ServiceControllerStatus? GetHardwareServiceStatus()
+    {
         try
         {
-            var ipc = new ConsoleIpcClient();
-            var resp = ipc.SendAsync(IpcConstants.CmdShutdownService, null, 700).GetAwaiter().GetResult();
-            ipcSent = resp is { Success: true };
+            using var sc = new ServiceController(HardwareServiceName);
+            return sc.Status;
         }
-        catch { }
+        catch
+        {
+            return null;
+        }
+    }
 
+    private static bool WaitHardwareServiceStopped(int waitMs, bool issueScmStopBackup)
+    {
         try
         {
             using var sc = new ServiceController(HardwareServiceName);
@@ -444,12 +902,12 @@ public static class OemTakeoverManager
             if (st == ServiceControllerStatus.Stopped)
                 return true;
 
-            if (!ipcSent && (st == ServiceControllerStatus.Running || st == ServiceControllerStatus.StartPending))
+            if (issueScmStopBackup && (st == ServiceControllerStatus.Running || st == ServiceControllerStatus.StartPending))
             {
                 try { sc.Stop(); } catch { }
             }
 
-            int deadline = Environment.TickCount + Math.Max(400, waitMs);
+            int deadline = Environment.TickCount + Math.Max(500, waitMs);
             while (Environment.TickCount < deadline)
             {
                 sc.Refresh();
@@ -458,55 +916,41 @@ public static class OemTakeoverManager
                 Thread.Sleep(100);
             }
 
-            // If IPC stop hasn't finalized SCM state yet, issue ServiceController.Stop as backup
-            if (ipcSent && sc.Status == ServiceControllerStatus.Running)
-            {
-                try
-                {
-                    sc.Stop();
-                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromMilliseconds(1000));
-                }
-                catch { }
-            }
-
             sc.Refresh();
             return sc.Status == ServiceControllerStatus.Stopped;
         }
         catch
         {
-            // Service not installed or SCM inaccessible; still wait briefly for any standalone Mechrevo.Service process
-            if (ipcSent)
-            {
-                for (int i = 0; i < 15; i++)
-                {
-                    var svcProcs = Process.GetProcessesByName("Mechrevo.Service");
-                    bool any = svcProcs.Length > 0;
-                    foreach (var p in svcProcs) p.Dispose();
-                    if (!any) return true;
-                    Thread.Sleep(100);
-                }
-            }
             return false;
         }
     }
 
     /// <summary>
-    /// Unified Complete Exit (彻底退出, ADR-0010): cleanly stops MechrevoConsoleService (no SCM auto-restart),
-    /// then terminates all Mechrevo.TrayOsd and Mechrevo.Console processes so zero residual processes remain.
+    /// Unified Complete Exit (彻底退出, ADR-0010 / ADR-0015): locks writes, verifies OEM handoff,
+    /// cleanly stops MechrevoConsoleService, and only then terminates all Mechrevo.TrayOsd and
+    /// Mechrevo.Console processes. When handoff fails (and forceExit=false), returns failure without
+    /// terminating sibling processes so the caller can keep the UI open and prompt the user.
     /// </summary>
-    public static void TerminateAllAppProcesses(bool excludeCurrentProcess = true)
+    public static CompleteExitExecutionResult TerminateAllAppProcessesDetailed(
+        bool excludeCurrentProcess = true,
+        bool forceExit = false,
+        string? existingToken = null)
     {
         int currentPid = excludeCurrentProcess ? Environment.ProcessId : -1;
 
-        // 1. Cleanly stop Session-0 MechrevoConsoleService first
-        try { StopHardwareServiceGracefully(waitMs: 3000); } catch { }
+        var stopResult = StopHardwareServiceGracefullyDetailed(forceExit, waitMs: 6000, existingToken: existingToken);
+        if (!stopResult.ShouldExitApp)
+            return stopResult;
 
-        // 2. Kill all Mechrevo.TrayOsd & Mechrevo.Console instances (other than current caller)
         foreach (string procName in new[] { "Mechrevo.TrayOsd", "Mechrevo.Console" })
         {
             KillProcessesByNameAndWait(procName, currentPid, waitMs: 1200);
         }
+        return stopResult;
     }
+
+    public static void TerminateAllAppProcesses(bool excludeCurrentProcess = true) =>
+        _ = TerminateAllAppProcessesDetailed(excludeCurrentProcess, forceExit: false);
 
     private static void KillProcessesByNameAndWait(string processName, int excludePid, int waitMs)
     {

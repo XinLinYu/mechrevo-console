@@ -346,6 +346,7 @@ public class CompatibilityBluetoothAndBindingTests
             ICpuCoreVoltageOffsetMaximum = 150,
             ICpuCoreVoltageOffsetMinimum = 0,
             ACpuOverClockSupport = 0,
+            APVersionCheck = 25,
             ACRecoverySupport = 1,
             ACRecoveryStatus = 1,
             MemoryOverClockSupport = 1,
@@ -354,10 +355,13 @@ public class CompatibilityBluetoothAndBindingTests
             PowerPhase = 8,
             ICpuCoreVoltageOffsetSupport = 1,
             ICpuCoreVoltageOffsetRangeType = 2,
+            CPUPerformanceAndOverClockMenuSupport = 255,
+            CPUPerformanceAndOverClockMenuSwitch = 1,
             Reserved = new byte[76]
         };
 
         int size = System.Runtime.InteropServices.Marshal.SizeOf<UniwillNvramStruct>();
+        Assert.Equal(188, size);
         byte[] raw = new byte[size];
         IntPtr ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
         try
@@ -367,11 +371,13 @@ public class CompatibilityBluetoothAndBindingTests
         }
         finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr); }
 
-        var parsed = HardwareDiagnosticCollector.ParseUefiCapabilities(raw, size);
+        var parsed = HardwareDiagnosticCollector.ParseUefiCapabilities(raw, size, NativeUefiTransport.OemMagicVarName);
+        Assert.Equal(NativeUefiTransport.OemMagicVarName, parsed.VariableName);
         Assert.Equal(size, parsed.RawSize);
         Assert.Equal(0x1D051558u, parsed.OemBoardSsid);
         Assert.Equal((ushort)0x03A5, parsed.SupportByte);
         Assert.Equal((byte)16, parsed.ProjectId);
+        Assert.Equal((byte)25, parsed.ApVersionCheck);
         Assert.Equal((byte)2, parsed.KeyboardType);
         Assert.Equal((byte)17, parsed.CustomerList);
         Assert.Equal((byte)1, parsed.ColorCalibrationSupport);
@@ -381,13 +387,50 @@ public class CompatibilityBluetoothAndBindingTests
         Assert.Equal((byte)1, parsed.ICpuCoreVoltageOffsetSupport);
         Assert.Equal((ushort)150, parsed.ICpuCoreVoltageOffsetMax);
         Assert.Equal((byte)8, parsed.PowerPhase);
+        Assert.Equal((byte)255, parsed.CpuPerfOcMenuSupport);
+        Assert.Equal((byte)1, parsed.CpuPerfOcMenuSwitch);
 
-        // Truncated 16-byte buffer safely parses header and falls back OemDisplayMode to 0xFF
-        var partial = HardwareDiagnosticCollector.ParseUefiCapabilities(raw[..16], 16);
+        // Truncated 16-byte buffer safely parses header, marks OemDisplayModePresent=false, and NEVER reports "无硬件 MUX (0xFF)"
+        var partial = HardwareDiagnosticCollector.ParseUefiCapabilities(raw[..16], 16, NativeUefiTransport.OemMagicVarName);
         Assert.Equal(16, partial.RawSize);
         Assert.Equal(0x1D051558u, partial.OemBoardSsid);
         Assert.Equal((byte)16, partial.ProjectId);
         Assert.Equal((byte)0xFF, partial.OemDisplayMode);
+        Assert.Equal(false, partial.OemDisplayModePresent);
+
+        var shortReport = OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(
+            new ConsoleFullState(),
+            "v1.3.4",
+            Array.Empty<OemStartupDiagnosticEntry>(),
+            new HardwareDiagnosticSnapshot
+            {
+                UefiStructAvailable = false,
+                UefiVariableName = NativeUefiTransport.OemMagicVarName,
+                UefiRawSize = 16,
+                UefiExpectedSize = size,
+                UefiCapabilities = partial
+            });
+        Assert.Contains("未包含模式字节", shortReport);
+        Assert.DoesNotContain("无硬件 MUX (0xFF)", shortReport);
+
+        // Full-size 188B table with actual 0xFF at offset 98 MUST still report "无硬件 MUX (0xFF)"
+        byte[] noMuxRaw = (byte[])raw.Clone();
+        noMuxRaw[NativeUefiTransport.OemDisplayModeOffset] = 0xFF;
+        var noMuxParsed = HardwareDiagnosticCollector.ParseUefiCapabilities(noMuxRaw, size, NativeUefiTransport.OemMagicVarName);
+        Assert.Equal(true, noMuxParsed.OemDisplayModePresent);
+        var noMuxReport = OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(
+            new ConsoleFullState(),
+            "v1.3.4",
+            Array.Empty<OemStartupDiagnosticEntry>(),
+            new HardwareDiagnosticSnapshot
+            {
+                UefiStructAvailable = true,
+                UefiVariableName = NativeUefiTransport.OemMagicVarName,
+                UefiRawSize = size,
+                UefiExpectedSize = size,
+                UefiCapabilities = noMuxParsed
+            });
+        Assert.Contains("无硬件 MUX (0xFF)", noMuxReport);
     }
 
     [Fact]
@@ -402,7 +445,14 @@ public class CompatibilityBluetoothAndBindingTests
             [EcRegisterMap.SupportByte2] = 0x04,    // SingleZone RGB
             [EcRegisterMap.SupportByte6] = 0x40,    // RamFan 1.5
             [EcRegisterMap.ApBiosControl] = 64,
+            [EcRegisterMap.AcRecoveryEc] = 0x80,
+            [EcRegisterMap.ApOemByte10CustomLight] = 0x04,
+            [EcRegisterMap.ApOemByteB] = 0x01,
             [EcRegisterMap.FanModeControl] = 0x10,  // Turbo
+            [EcRegisterMap.CpuVrmCurrentLimit] = 65,
+            [EcRegisterMap.CpuVrmMaxCurrentLimit] = 120,
+            [EcRegisterMap.EcDefaultMode] = 0x01,
+            [EcRegisterMap.PowerLightLedPwm] = 0x64,
             [EcRegisterMap.OfficePl1Default] = 45,
             [EcRegisterMap.OfficePl2Default] = 55,
             [EcRegisterMap.OfficePl4Default] = 180,
@@ -495,22 +545,29 @@ public class CompatibilityBluetoothAndBindingTests
             NativeAcpiIoctlReady = true,
             BiosWmiEcReady = true,
             UefiStructAvailable = true,
-            UefiRawSize = 186,
-            UefiExpectedSize = 186,
+            UefiVariableName = NativeUefiTransport.OemMagicVarName,
+            UefiRawSize = 188,
+            UefiExpectedSize = 188,
+            SmartApcTableSummary = "PL1=145W, PL2=145W, PL4=174W, DefaultTGP=50W",
             OemGpuDllFound = true,
             NvControlDllReady = true,
             OemRegistryPresent = true,
-            OemMetaValues = new Dictionary<string, string> { ["AppVersion"] = "5.4.12", ["CustomizeTarget"] = "17" },
+            OemMetaValues = new Dictionary<string, string> { ["AppVersion"] = "5.56.60.20", ["CustomizeTarget"] = "56" },
             OemItemSupport = new Dictionary<string, string> { ["RamFan1p5Support"] = "1", ["DGpuDirectConnectionSupport"] = "1" },
-            UefiCapabilities = new UefiCapabilityDiagnostic { RawSize = 186, ExpectedSize = 186, SupportByte = 0x03A5, KeyboardType = 1, OemDisplayMode = 4 },
+            UefiCapabilities = new UefiCapabilityDiagnostic { VariableName = NativeUefiTransport.OemMagicVarName, RawSize = 188, ExpectedSize = 188, SupportByte = 0x03A5, KeyboardType = 1, ApVersionCheck = 25, OemDisplayMode = 4 },
             EcRegisters = ecDiag,
             GpuBounds = gpu,
             HidLightingDevices = new List<string> { hid1 },
             DiscoveredIccFiles = new List<string> { "CSO1620_sRGB.icm" }
         };
 
-        string md = OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(state, "v1.2.0", Array.Empty<OemStartupDiagnosticEntry>(), deep);
+        string md = OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(state, "v1.3.4", Array.Empty<OemStartupDiagnosticEntry>(), deep);
         Assert.Contains("AcpiDriverIoctl", md);
+        Assert.Contains("OemMagicVariable", md);
+        Assert.Contains("APVersionCheck", md);
+        Assert.Contains("SMAPCTable", md);
+        Assert.Contains("CustomLight[1831]=0x04", md);
+        Assert.Contains("VrmLimit[1875..1876]=65/120A", md);
         Assert.Contains("RamFan1p5Support", md);
         Assert.Contains("115W", md);
         Assert.Contains("140W", md);

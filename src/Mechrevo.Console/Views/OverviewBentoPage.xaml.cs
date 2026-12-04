@@ -60,16 +60,18 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         string shortGpu = HardwareCompatibilityEvaluator.FormatShortGpuName(caps.DGpuName);
         CpuModelTitle.Text = shortCpu;
         GpuModelTitle.Text = shortGpu;
-        HeroModeLbl.Text = MainViewModel.GetModeFullTitle(st.Performance.Mode);
+        bool perfUnconfirmed = st.Performance.ReadStatus == HardwareItemStatus.UnavailableRetryable;
+        HeroModeLbl.Text = perfUnconfirmed ? "硬件状态未确认" : MainViewModel.GetModeFullTitle(st.Performance.Mode);
+        HeroModeLbl.Foreground = ThemeBrushHelper.Get(perfUnconfirmed ? "AccentRoseBrush" : "AccentTealBrush", light);
         ModeS_Office.Text = $"{st.Performance.OfficeDefaultPl1Watts}W";
         ModeS_Balanced.Text = $"{st.Performance.BalancedDefaultPl1Watts}W";
         ModeS_Turbo.Text = $"{st.Performance.TurboDefaultPl1Watts}W";
 
         // Flush 4-Mode Strip + Sliding Rail (Case 1)
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, ModeS_Office, st.Performance.Mode == OperatingMode.Office, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, ModeS_Balanced, st.Performance.Mode == OperatingMode.Balanced, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Turbo, ModeT_Turbo, ModeS_Turbo, st.Performance.Mode == OperatingMode.Turbo, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, ModeS_Custom, st.Performance.Mode == OperatingMode.Custom, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, ModeS_Office, !perfUnconfirmed && st.Performance.Mode == OperatingMode.Office, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, ModeS_Balanced, !perfUnconfirmed && st.Performance.Mode == OperatingMode.Balanced, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Turbo, ModeT_Turbo, ModeS_Turbo, !perfUnconfirmed && st.Performance.Mode == OperatingMode.Turbo, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, ModeS_Custom, !perfUnconfirmed && st.Performance.Mode == OperatingMode.Custom, light);
         UpdateModeStripRail(animate: _hasInitialLayout);
 
         // Fan Boost Button (unified Emerald Teal accent)
@@ -134,21 +136,43 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         };
         OvColorLbl.Text = $"{presetCn} · {st.Display.ColorTempKelvin}K";
         OvCalibBadge.Text = st.Display.FactoryCalibrationActive ? "已出厂校色" : "实时色彩";
-        bool muxViewOnly = st.General.MuxStatus == HardwareItemStatus.ViewOnly;
-        OvMuxLbl.Text = st.General.CurrentMuxMode switch
+        string muxOutputText = st.General.CurrentMuxMode switch
         {
-            MuxDisplayMode.DiscreteOnly => muxViewOnly ? "独显直连 · 仅可查看" : "独显直连",
-            MuxDisplayMode.HybridDynamic => muxViewOnly ? "混合输出 · 仅可查看" : "混合输出",
-            _ => st.General.MuxStatus == HardwareItemStatus.Unsupported ? "当前机型不支持" : "暂未获取"
+            MuxDisplayMode.DiscreteOnly => "独显直连",
+            MuxDisplayMode.HybridDynamic => "混合输出",
+            MuxDisplayMode.IntegratedOnly => "纯核显输出",
+            _ => st.Capabilities.ActiveDisplayTopology.Contains("仅集成显卡", StringComparison.Ordinal)
+                ? "纯核显输出"
+                : "暂未获取"
         };
+        string muxPendingText = st.General.PendingMuxMode.HasValue &&
+                                st.General.PendingMuxMode != MuxDisplayMode.Unknown &&
+                                st.General.PendingMuxMode != st.General.CurrentMuxMode
+            ? st.General.PendingMuxMode switch
+            {
+                MuxDisplayMode.DiscreteOnly => " → 重启独显",
+                MuxDisplayMode.IntegratedOnly => " → 重启纯核显",
+                _ => " → 重启混合"
+            }
+            : "";
+        string muxCapSuffix = st.General.MuxSwitchCapability switch
+        {
+            MuxSwitchCapability.ServiceConnecting => " · 服务连接中",
+            MuxSwitchCapability.ChannelNotIntegrated => " · 暂未接入切换",
+            MuxSwitchCapability.Unsupported => st.General.CurrentMuxMode == MuxDisplayMode.Unknown ? "" : " · 不支持切换",
+            _ => ""
+        };
+        OvMuxLbl.Text = st.General.CurrentMuxMode == MuxDisplayMode.Unknown && st.General.MuxSwitchCapability == MuxSwitchCapability.Unsupported
+            ? "当前机型不支持"
+            : $"{muxOutputText}{muxPendingText}{muxCapSuffix}";
 
         // 3x2 Seamless Quick Controls
-        StyleQuickTile(QtBtn_WinKey, QtIco_WinKey, QtVal_WinKey, st.General.WinKeyLocked, "已锁定", "未锁定");
-        StyleQuickTile(QtBtn_Touchpad, QtIco_Touchpad, QtVal_Touchpad, st.General.TouchpadEnabled, "已启用", "已停用");
-        StyleQuickTile(QtBtn_UsbCharge, QtIco_UsbCharge, QtVal_UsbCharge, st.General.UsbSleepChargeEnabled, "已开启", "已关闭");
-        StyleQuickTile(QtBtn_Osd, QtIco_Osd, QtVal_Osd, st.General.OsdEnabled, "已开启", "已关闭");
-        StyleQuickTile(QtBtn_Webcam, QtIco_Webcam, QtVal_Webcam, st.General.WebcamEnabled, "已开启", "已关闭");
-        StyleQuickTile(QtBtn_FnLock, QtIco_FnLock, QtVal_FnLock, st.General.FnKeyLocked, "已锁定", "未锁定");
+        StyleQuickTile(QtBtn_WinKey, QtIco_WinKey, QtVal_WinKey, st.General.WinKeyLocked, "已锁定", "未锁定", st.General.WinKeyStatus);
+        StyleQuickTile(QtBtn_Touchpad, QtIco_Touchpad, QtVal_Touchpad, st.General.TouchpadEnabled, "已启用", "已停用", st.General.TouchpadStatus);
+        StyleQuickTile(QtBtn_UsbCharge, QtIco_UsbCharge, QtVal_UsbCharge, st.General.UsbSleepChargeEnabled, "已开启", "已关闭", st.General.UsbSleepChargeStatus);
+        StyleQuickTile(QtBtn_Osd, QtIco_Osd, QtVal_Osd, st.General.OsdEnabled, "已开启", "已关闭", HardwareItemStatus.Available);
+        StyleQuickTile(QtBtn_Webcam, QtIco_Webcam, QtVal_Webcam, st.General.WebcamEnabled, "已开启", "已关闭", st.General.WebcamStatus);
+        StyleQuickTile(QtBtn_FnLock, QtIco_FnLock, QtVal_FnLock, st.General.FnKeyLocked, "已锁定", "未锁定", st.General.FnKeyStatus);
 
         RefreshTelemetry(st.Telemetry);
     }
@@ -210,13 +234,15 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
 
     private void UpdateModeStripRail(bool animate)
     {
-        int idx = _vm.State.Performance.Mode switch
-        {
-            OperatingMode.Office => 0,
-            OperatingMode.Turbo => 2,
-            OperatingMode.Custom => 3,
-            _ => 1
-        };
+        int idx = _vm.State.Performance.ReadStatus == HardwareItemStatus.UnavailableRetryable
+            ? -1
+            : _vm.State.Performance.Mode switch
+            {
+                OperatingMode.Office => 0,
+                OperatingMode.Turbo => 2,
+                OperatingMode.Custom => 3,
+                _ => 1
+            };
         FlushStripHelper.UpdateSlidingIndicator(OvModeStrip, OvModeRail, idx, 4, animate);
     }
 
@@ -234,9 +260,33 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         FlushStripHelper.UpdateSlidingIndicator(OvBatStrip, OvBatRail, idx, 3, animate);
     }
 
-    private void StyleQuickTile(Button btn, LucideIcon ico, TextBlock val, bool on, string onText, string offText)
+    private void StyleQuickTile(Button btn, LucideIcon ico, TextBlock val, bool on, string onText, string offText, HardwareItemStatus status = HardwareItemStatus.Available)
     {
         bool light = _vm.IsLightTheme;
+        if (status == HardwareItemStatus.UnavailableRetryable)
+        {
+            btn.IsEnabled = true;
+            btn.Opacity = 1.0;
+            val.Text = "暂未获取 · 重试";
+            btn.Background = new SolidColorBrush(Colors.Transparent);
+            ico.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+            val.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+            val.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            return;
+        }
+        if (status == HardwareItemStatus.Unsupported)
+        {
+            btn.IsEnabled = false;
+            btn.Opacity = 0.55;
+            val.Text = "不支持";
+            btn.Background = new SolidColorBrush(Colors.Transparent);
+            ico.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+            val.Foreground = ThemeBrushHelper.Get("TextMutedBrush", light);
+            val.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            return;
+        }
+        btn.IsEnabled = true;
+        btn.Opacity = 1.0;
         val.Text = on ? onText : offText;
         btn.Background = on ? ThemeBrushHelper.Get("AccentTealWashBrush", light) : new SolidColorBrush(Colors.Transparent);
         ico.Foreground = ThemeBrushHelper.Get(on ? "AccentTealBrush" : "TextSecondaryBrush", light);
@@ -337,7 +387,15 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
 
     private async void QuickMuxSwitch_Click(object sender, RoutedEventArgs e)
     {
-        var target = _vm.State.General.CurrentMuxMode == MuxDisplayMode.DiscreteOnly
+        var g = _vm.State.General;
+        if (g.PendingMuxMode is MuxDisplayMode.DiscreteOnly or MuxDisplayMode.HybridDynamic or MuxDisplayMode.IntegratedOnly &&
+            g.PendingMuxMode.Value != g.CurrentMuxMode &&
+            g.CurrentMuxMode is MuxDisplayMode.DiscreteOnly or MuxDisplayMode.HybridDynamic or MuxDisplayMode.IntegratedOnly)
+        {
+            await _showMuxDialog(g.CurrentMuxMode);
+            return;
+        }
+        var target = g.CurrentMuxMode == MuxDisplayMode.DiscreteOnly
             ? MuxDisplayMode.HybridDynamic
             : MuxDisplayMode.DiscreteOnly;
         await _showMuxDialog(target);
@@ -360,20 +418,39 @@ public sealed partial class OverviewBentoPage : UserControl, IConsoleModuleView
         BezierMotionSystem.TriggerIconImpulse(ico, scalePeak: 1.18f);
 
         var g = _vm.State.General;
-        (GeneralSettings next, HardwareOsdEvent osd) = id switch
+        HardwareItemStatus itemStatus = id switch
         {
-            "WinKey" => (g with { WinKeyLocked = !g.WinKeyLocked }, new HardwareOsdEvent { Title = "Win 键锁定", Subtitle = !g.WinKeyLocked ? "已切换为：已锁定" : "已切换为：未锁定" }),
-            "Touchpad" => (g with { TouchpadEnabled = !g.TouchpadEnabled }, new HardwareOsdEvent { Title = "触控板", Subtitle = !g.TouchpadEnabled ? "已切换为：已启用" : "已切换为：已停用" }),
-            "UsbCharge" => (g with { UsbSleepChargeEnabled = !g.UsbSleepChargeEnabled }, new HardwareOsdEvent { Title = "关机 USB 供电", Subtitle = !g.UsbSleepChargeEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
-            "Osd" => (g with { OsdEnabled = !g.OsdEnabled }, new HardwareOsdEvent { Title = "快捷键提示", Subtitle = !g.OsdEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
-            "Webcam" => (g with { WebcamEnabled = !g.WebcamEnabled }, new HardwareOsdEvent { Title = "摄像头", Subtitle = !g.WebcamEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
-            _ => (g with { FnKeyLocked = !g.FnKeyLocked }, new HardwareOsdEvent { Title = "Fn 功能锁定", Subtitle = !g.FnKeyLocked ? "已切换为：已锁定" : "已切换为：未锁定" })
+            "WinKey" => g.WinKeyStatus,
+            "Touchpad" => g.TouchpadStatus,
+            "UsbCharge" => g.UsbSleepChargeStatus,
+            "Osd" => HardwareItemStatus.Available,
+            "Webcam" => g.WebcamStatus,
+            _ => g.FnKeyStatus
+        };
+        if (itemStatus == HardwareItemStatus.UnavailableRetryable)
+        {
+            await UiAsyncHelper.RunBusyControlsAsync(
+                DispatcherQueue,
+                new Control[] { tileBtn },
+                () => _vm.RetrySyncHardwareAsync(),
+                iconToSpin: ico);
+            return;
+        }
+
+        (GeneralSettingsPatch patch, HardwareOsdEvent osd) = id switch
+        {
+            "WinKey" => (new GeneralSettingsPatch { WinKeyLocked = !g.WinKeyLocked }, new HardwareOsdEvent { Title = "Win 键锁定", Subtitle = !g.WinKeyLocked ? "已切换为：已锁定" : "已切换为：未锁定" }),
+            "Touchpad" => (new GeneralSettingsPatch { TouchpadEnabled = !g.TouchpadEnabled }, new HardwareOsdEvent { Title = "触控板", Subtitle = !g.TouchpadEnabled ? "已切换为：已启用" : "已切换为：已停用" }),
+            "UsbCharge" => (new GeneralSettingsPatch { UsbSleepChargeEnabled = !g.UsbSleepChargeEnabled }, new HardwareOsdEvent { Title = "关机 USB 供电", Subtitle = !g.UsbSleepChargeEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
+            "Osd" => (new GeneralSettingsPatch { OsdEnabled = !g.OsdEnabled }, new HardwareOsdEvent { Title = "快捷键提示", Subtitle = !g.OsdEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
+            "Webcam" => (new GeneralSettingsPatch { WebcamEnabled = !g.WebcamEnabled }, new HardwareOsdEvent { Title = "摄像头", Subtitle = !g.WebcamEnabled ? "已切换为：已开启" : "已切换为：已关闭" }),
+            _ => (new GeneralSettingsPatch { FnKeyLocked = !g.FnKeyLocked }, new HardwareOsdEvent { Title = "Fn 功能锁定", Subtitle = !g.FnKeyLocked ? "已切换为：已锁定" : "已切换为：未锁定" })
         };
 
         await UiAsyncHelper.RunBusyControlsAsync(
             DispatcherQueue,
             new Control[] { tileBtn },
-            () => _vm.UpdateGeneralAsync(next, osd),
+            () => _vm.PatchGeneralAsync(patch, osd),
             iconToSpin: ico);
     }
 }

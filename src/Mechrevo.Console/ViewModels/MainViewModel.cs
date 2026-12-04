@@ -36,6 +36,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly AppBindingEvaluator _localBindingEvaluator = new();
     private readonly SystemPowerSuspendWatcher _suspendWatcher = new();
     private readonly GitHubReleaseUpdater _updater = new();
+    private readonly List<GeneralSettingsPatch> _inFlightGeneralPatches = new();
     private bool _isWindowMinimized;
     private bool _pollingBusy;
     private bool _guardianBusy;
@@ -103,6 +104,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _suspendWatcher.SuspendStateChanged += OnSystemSuspendChanged;
         _updater.StateChanged += snap => _dispatcher.TryEnqueue(() => UpdateStateChanged?.Invoke(snap));
+    }
+
+    public void NotifyDisplayTopologyChanged()
+    {
+        if (SandboxRuntime.IsSandbox) return;
+        _backend.InvalidateDisplayTopologyCache();
+        _dispatcher.TryEnqueue(() => _ = RefreshFullStateSilentAsync());
     }
 
     public async Task<UpdateStateSnapshot> CheckForUpdatesAsync(bool isManual = false, CancellationToken ct = default)
@@ -213,23 +221,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public string BuildDiagnosticReport() =>
         OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(State, AppVersionDisplay);
 
-    public async Task<string> BuildDiagnosticReportAsync()
+    public async Task<string> BuildDiagnosticReportAsync() =>
+        (await BuildDiagnosticReportDetailedAsync()).Report;
+
+    public async Task<(string Report, DiagnosticCopyOutcome Outcome)> BuildDiagnosticReportDetailedAsync()
     {
+        bool expectedElevatedService = _backend.ConnectedToElevatedService;
         HardwareDiagnosticSnapshot? deep = null;
         try
         {
             deep = await _backend.GetDeepDiagnosticsAsync();
         }
         catch { }
-        if (SandboxRuntime.IsSandbox)
-        {
-            return OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(
+
+        string report = SandboxRuntime.IsSandbox
+            ? OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(
                 State,
                 AppVersionDisplay,
                 oemEntries: Array.Empty<OemStartupDiagnosticEntry>(),
-                deep: deep);
-        }
-        return OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(State, AppVersionDisplay, deep: deep);
+                deep: deep)
+            : OemEnvironmentDiscovery.BuildSanitizedDiagnosticReport(State, AppVersionDisplay, deep: deep);
+
+        return (report, HardwareDiagnosticCollector.EvaluateCopyOutcome(deep, expectedElevatedService));
     }
 
     public async Task RefreshFullStateSilentAsync()
@@ -388,6 +401,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnSystemSuspendChanged(bool suspending)
     {
+        if (!suspending && !SandboxRuntime.IsSandbox)
+        {
+            // Re-verify built-in panel active display path after sleep/hibernate resume
+            _backend.InvalidateDisplayTopologyCache();
+            _dispatcher.TryEnqueue(() => _ = RefreshFullStateSilentAsync());
+        }
         if (SandboxRuntime.IsSandbox || IsHardwareLocked || !State.Preferences.SleepAutoOffBacklightEnabled) return;
         if (OemTakeoverManager.IsTrayOsdRunning()) return;
         _ = _backend.SetKeyboardTempSleepAsync(suspending);
@@ -450,6 +469,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         HardwareLockStateChanged?.Invoke(nextLocked);
     }
 
+    private static bool IsSaveOnlyFailure(string message) =>
+        !string.IsNullOrWhiteSpace(message) &&
+        message.Contains("未保存", StringComparison.Ordinal) &&
+        message.Contains("本次已生效", StringComparison.Ordinal);
+
+    private static bool IsPersistenceFailure(string message) =>
+        !string.IsNullOrWhiteSpace(message) &&
+        message.Contains("未保存", StringComparison.Ordinal);
+
+    private void TriggerPersistenceOrFailureOsd(string fallbackFailureTitle, string msg)
+    {
+        bool saveOnly = IsSaveOnlyFailure(msg);
+        string title = saveOnly
+            ? "本次已生效，但配置未保存"
+            : IsPersistenceFailure(msg) ? "配置未保存" : fallbackFailureTitle;
+        TriggerOsd(new HardwareOsdEvent
+        {
+            Title = title,
+            Subtitle = msg,
+            AccentHex = saveOnly ? "#F59E0B" : "#F43F5E"
+        });
+    }
+
     public async Task SetOperatingModeAsync(OperatingMode mode)
     {
         _localBindingEvaluator.NotifyManualOverride();
@@ -477,11 +519,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 OperatingMode.Custom => ("已切换至自定义模式", "应用您的自定义功耗与风扇曲线", "#14B8A6"),
                 _                    => ("已切换至智能均衡", "性能与温控自动平衡，日常推荐", "#14B8A6")
             };
-            TriggerOsd(new HardwareOsdEvent { Title = t, Subtitle = s, AccentHex = hex });
+            bool whisperNote = msg.Contains("WhisperMode", StringComparison.Ordinal);
+            TriggerOsd(new HardwareOsdEvent { Title = t, Subtitle = whisperNote ? msg : s, AccentHex = hex });
         }
-        else
+        if (!ok)
         {
-            TriggerOsd(new HardwareOsdEvent { Title = "模式切换受保护", Subtitle = msg, AccentHex = "#F43F5E" });
+            if (IsSaveOnlyFailure(msg))
+            {
+                TriggerPersistenceOrFailureOsd("模式切换未生效", msg);
+                return;
+            }
+            bool isBatteryGuard = msg.Contains("离电", StringComparison.Ordinal) ||
+                                  msg.Contains("电池", StringComparison.Ordinal) ||
+                                  msg.Contains("电源", StringComparison.Ordinal);
+            string failTitle = st.Performance.ReadStatus == HardwareItemStatus.UnavailableRetryable
+                ? "硬件状态未确认"
+                : isBatteryGuard ? "模式切换受保护" : "模式切换未生效";
+            TriggerOsd(new HardwareOsdEvent { Title = failTitle, Subtitle = msg, AccentHex = "#F43F5E" });
         }
     }
 
@@ -491,6 +545,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         bool next = explicitState ?? !State.Performance.FanBoostEnabled;
         var (ok, msg, st) = await _backend.SetFanBoostAsync(next);
         ApplyState(st);
+        if (!ok && IsSaveOnlyFailure(msg))
+        {
+            TriggerPersistenceOrFailureOsd("一键强冷切换失败", msg);
+            return;
+        }
         TriggerOsd(new HardwareOsdEvent
         {
             Title = ok ? (next ? "一键强冷已开启" : "一键强冷已关闭") : "一键强冷切换失败",
@@ -505,43 +564,71 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ApplyState(st);
         if (!ok && !string.IsNullOrWhiteSpace(msg))
         {
+            if (IsSaveOnlyFailure(msg))
+            {
+                TriggerPersistenceOrFailureOsd("性能参数未能生效", msg);
+                return (ok, msg);
+            }
+            bool isBatteryGuard = msg.Contains("离电", StringComparison.Ordinal) ||
+                                  msg.Contains("电池", StringComparison.Ordinal) ||
+                                  msg.Contains("电源", StringComparison.Ordinal);
+            string title = st.Performance.ReadStatus == HardwareItemStatus.UnavailableRetryable
+                ? "硬件状态未确认"
+                : isBatteryGuard ? "当前使用电池供电" : "性能参数未能生效";
             TriggerOsd(new HardwareOsdEvent
             {
-                Title = "风扇曲线未能生效",
+                Title = title,
                 Subtitle = msg,
-                AccentHex = "#F43F5E"
+                AccentHex = isBatteryGuard ? "#14B8A6" : "#F43F5E"
             });
         }
         return (ok, msg);
     }
 
-    public async Task<bool> UpdateGeneralAsync(GeneralSettings updated, HardwareOsdEvent? osd = null)
+    public Task<bool> UpdateGeneralAsync(GeneralSettings updated, HardwareOsdEvent? osd = null) =>
+        PatchGeneralAsync(GeneralSettingsPatch.Diff(State.General, updated), osd);
+
+    public async Task<bool> PatchGeneralAsync(GeneralSettingsPatch patch, HardwareOsdEvent? osd = null)
     {
-        var prev = State.General;
-        var (ok, msg, st) = await _backend.UpdateGeneralAsync(updated, prev);
-        ApplyState(st);
-        if (!ok)
+        _inFlightGeneralPatches.Add(patch);
+        (bool ok, string msg, ConsoleFullState st) result;
+        try
+        {
+            result = await _backend.PatchGeneralAsync(patch);
+        }
+        finally
+        {
+            _inFlightGeneralPatches.Remove(patch);
+        }
+
+        var displayState = result.st;
+        if (_inFlightGeneralPatches.Count > 0)
+        {
+            var projectedGeneral = displayState.General;
+            foreach (var pending in _inFlightGeneralPatches)
+                projectedGeneral = pending.ApplyTo(projectedGeneral);
+            displayState = displayState with { General = projectedGeneral };
+        }
+        ApplyState(displayState);
+
+        if (!result.ok)
         {
             bool needsPriv = !IsConnectedToElevatedService &&
-                             (msg.Contains("管理员权限", StringComparison.Ordinal) ||
-                              msg.Contains("硬件服务权限", StringComparison.Ordinal) ||
-                              msg.Contains("后台独立硬件服务", StringComparison.Ordinal));
+                             !IsPersistenceFailure(result.msg) &&
+                             (result.msg.Contains("管理员权限", StringComparison.Ordinal) ||
+                              result.msg.Contains("硬件服务权限", StringComparison.Ordinal) ||
+                              result.msg.Contains("后台独立硬件服务", StringComparison.Ordinal));
             if (needsPriv)
             {
                 RequestPrivilegeElevation(new PrivilegeElevationRequest(
                     PrivilegeElevationReason.GeneralToggle,
                     "需要管理员或硬件服务权限",
                     "当前硬件开关需要更高系统权限才能生效",
-                    $"{msg}是否自动开启独立接管（推荐）并继续执行该操作，或仅本次以管理员身份重启？",
-                    ContinueAfterTakeoverAsync: async () => await UpdateGeneralAsync(updated, osd)));
+                    $"{result.msg}是否自动开启独立接管（推荐）并继续执行该操作，或仅本次以管理员身份重启？",
+                    ContinueAfterTakeoverAsync: async () => await PatchGeneralAsync(patch, osd)));
                 return false;
             }
-            TriggerOsd(new HardwareOsdEvent
-            {
-                Title = "操作未能生效",
-                Subtitle = msg,
-                AccentHex = "#F43F5E"
-            });
+            TriggerPersistenceOrFailureOsd("操作未能生效", result.msg);
             return false;
         }
         if (osd is not null && State.General.OsdEnabled)
@@ -557,10 +644,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (res.Success)
         {
+            bool cancelledPending = State.General.PendingMuxMode is null && State.General.CurrentMuxMode == target;
+            string modeLabel = target switch
+            {
+                MuxDisplayMode.DiscreteOnly => "独显直连",
+                MuxDisplayMode.IntegratedOnly => "纯核显",
+                _ => "混合输出"
+            };
             TriggerOsd(new HardwareOsdEvent
             {
-                Title = "显卡输出模式已保存",
-                Subtitle = "重新启动电脑后即可切换生效",
+                Title = cancelledPending ? "已撤销待重启切换" : "显卡输出模式已保存",
+                Subtitle = cancelledPending
+                    ? $"主板配置已恢复为当前{modeLabel}，下次开机不再切换"
+                    : "重新启动电脑后即可切换生效",
                 AccentHex = "#14B8A6"
             });
             return (true, res.Message);
@@ -594,8 +690,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task UpdateLightingAsync(KeyboardLightingSettings updated)
     {
-        var st = await _backend.UpdateLightingAsync(updated);
+        var (ok, msg, st) = await _backend.UpdateLightingDetailedAsync(updated);
         ApplyState(st);
+        if (!ok)
+            TriggerPersistenceOrFailureOsd("键盘背光未能生效", msg);
     }
 
     public async Task UpdateBatteryAsync(BatterySettings updated)
@@ -604,7 +702,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ApplyState(st);
         if (!ok)
         {
-            TriggerOsd(new HardwareOsdEvent { Title = "电池上限写入失败", Subtitle = msg, AccentHex = "#F43F5E" });
+            TriggerPersistenceOrFailureOsd("电池上限写入失败", msg);
             return;
         }
         string sub = updated.HealthMode switch
@@ -619,26 +717,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task UpdateDisplayAsync(DisplaySettings updated)
     {
-        var st = await _backend.UpdateDisplayAsync(updated);
+        var (ok, msg, st) = await _backend.UpdateDisplayDetailedAsync(updated);
         ApplyState(st);
+        if (!ok)
+            TriggerPersistenceOrFailureOsd("显示色彩未能生效", msg);
     }
 
     public async Task ApplyIccProfileAsync(string fileName)
     {
-        var (ok, st) = await _backend.ApplyIccProfileAsync(fileName);
+        var (ok, msg, st) = await _backend.ApplyIccProfileDetailedAsync(fileName);
         ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("校色方案加载失败", msg);
+            return;
+        }
         TriggerOsd(new HardwareOsdEvent
         {
-            Title = ok ? "出厂校色方案已启用" : "校色方案加载失败",
-            Subtitle = ok ? "屏幕色彩已校准至出厂专业色准" : "未找到对应的出厂校色文件或系统拒绝写入",
-            AccentHex = ok ? "#14B8A6" : "#F43F5E"
+            Title = "出厂校色方案已启用",
+            Subtitle = "屏幕色彩已校准至出厂专业色准",
+            AccentHex = "#14B8A6"
         });
     }
 
     public async Task ResetDisplayColorAsync()
     {
-        var st = await _backend.ResetDisplayColorAsync();
+        var (ok, msg, st) = await _backend.ResetDisplayColorDetailedAsync();
         ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("恢复默认色彩失败", msg);
+            return;
+        }
         TriggerOsd(new HardwareOsdEvent { Title = "已恢复默认色彩", Subtitle = "屏幕色温与色彩参数已重置", AccentHex = "#14B8A6" });
     }
 
@@ -661,8 +771,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task SetStartupModeAsync(bool applyOnBoot, OperatingMode mode)
     {
-        var st = await _backend.SetStartupModeAsync(applyOnBoot, mode);
+        var (ok, msg, st) = await _backend.SetStartupModeDetailedAsync(applyOnBoot, mode);
         ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("开机默认模式未保存", msg);
+            return;
+        }
         TriggerOsd(new HardwareOsdEvent
         {
             Title = "开机默认性能模式已保存",
@@ -687,27 +802,89 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public async Task UpdatePreferencesAsync(AppPreferences prefs, HardwareOsdEvent? toast = null)
     {
         ThemePreference = prefs.Theme;
-        var st = await _backend.UpdatePreferencesAsync(prefs);
+        var (ok, msg, st) = await _backend.UpdatePreferencesDetailedAsync(prefs);
         ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("偏好设置未保存", msg);
+            return;
+        }
+        if (toast is not null) TriggerOsd(toast);
+    }
+
+    public async Task PatchPreferencesAsync(AppPreferencesPatch patch, HardwareOsdEvent? toast = null)
+    {
+        if (patch.Theme.HasValue)
+            ThemePreference = patch.Theme.Value;
+        var (ok, msg, st) = await _backend.PatchPreferencesDetailedAsync(patch);
+        ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("偏好设置未保存", msg);
+            return;
+        }
+        if (toast is not null) TriggerOsd(toast);
+    }
+
+    public async Task PatchTaskbarBluetoothSettingsAsync(TaskbarBluetoothSettingsPatch patch, HardwareOsdEvent? toast = null)
+    {
+        var (ok, msg, st) = await _backend.PatchPreferencesDetailedAsync(new AppPreferencesPatch { TaskbarBluetoothPatch = patch });
+        ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("任务栏外设电量设置未保存", msg);
+            return;
+        }
+
+        bool effectiveEnabled = (st.Preferences.TaskbarBluetooth ?? new TaskbarBluetoothSettings()).Enabled;
+        if (SandboxRuntime.IsWirelessLive)
+        {
+            if (effectiveEnabled)
+                _ = Task.Run(SandboxRuntime.EnsureWirelessSandboxTrayRunning);
+            if (toast is not null) TriggerOsd(toast);
+            return;
+        }
+
+        if (!SandboxRuntime.IsSandbox && effectiveEnabled && !IsHardwareLocked && !ForceCompatibleOverride)
+            _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
+
         if (toast is not null) TriggerOsd(toast);
     }
 
     public async Task UpdateTaskbarBluetoothSettingsAsync(TaskbarBluetoothSettings updated, HardwareOsdEvent? toast = null)
     {
         var normalized = updated.Normalized();
-        var nextPrefs = (State.Preferences ?? new AppPreferences()) with { TaskbarBluetooth = normalized };
-        var st = await _backend.UpdatePreferencesAsync(nextPrefs);
+        var current = (State.Preferences.TaskbarBluetooth ?? new TaskbarBluetoothSettings()).Normalized();
+        var diff = TaskbarBluetoothSettingsPatch.Diff(current, normalized);
+        var prefPatch = diff.HasAnyChange
+            ? new AppPreferencesPatch
+            {
+                TaskbarBluetoothPatch = diff,
+                ExpectedTaskbarBluetoothRevision = State.Preferences.TaskbarBluetoothRevision
+            }
+            : new AppPreferencesPatch
+            {
+                TaskbarBluetooth = normalized,
+                ExpectedTaskbarBluetoothRevision = State.Preferences.TaskbarBluetoothRevision
+            };
+        var (ok, msg, st) = await _backend.PatchPreferencesDetailedAsync(prefPatch);
         ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("任务栏外设电量设置未保存", msg);
+            return;
+        }
 
+        bool effectiveEnabled = (st.Preferences.TaskbarBluetooth ?? new TaskbarBluetoothSettings()).Enabled;
         if (SandboxRuntime.IsWirelessLive)
         {
-            if (normalized.Enabled)
+            if (effectiveEnabled)
                 _ = Task.Run(SandboxRuntime.EnsureWirelessSandboxTrayRunning);
             if (toast is not null) TriggerOsd(toast);
             return;
         }
 
-        if (!SandboxRuntime.IsSandbox && normalized.Enabled && !IsHardwareLocked && !ForceCompatibleOverride)
+        if (!SandboxRuntime.IsSandbox && effectiveEnabled && !IsHardwareLocked && !ForceCompatibleOverride)
             _ = Task.Run(OemTakeoverManager.EnsureTrayOsdRunning);
 
         if (toast is not null) TriggerOsd(toast);
@@ -716,17 +893,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public async Task UpdateWirelessUsbOverridesAsync(WirelessUsbOverrideSettings updated, HardwareOsdEvent? toast = null)
     {
         var normalized = updated.Normalized();
-        var nextPrefs = (State.Preferences ?? new AppPreferences()) with { WirelessUsbOverrides = normalized };
-        var st = await _backend.UpdatePreferencesAsync(nextPrefs);
-        ApplyState(st);
-        if (toast is not null) TriggerOsd(toast);
+        await PatchPreferencesAsync(new AppPreferencesPatch { WirelessUsbOverrides = normalized }, toast);
     }
 
     public async Task UpdateAppBindingsAsync(AppBindingConfig config, HardwareOsdEvent? toast = null)
     {
-        var st = await _backend.UpdateAppBindingsAsync(config);
+        var (ok, msg, st) = await _backend.UpdateAppBindingsDetailedAsync(config);
         ApplyState(st);
+        if (!ok)
+        {
+            TriggerPersistenceOrFailureOsd("应用绑定未保存", msg);
+            return;
+        }
         if (toast is not null) TriggerOsd(toast);
+    }
+
+    public async Task<(bool Success, string Summary)> AcquireOemTakeoverSilentAsync()
+    {
+        if (SandboxRuntime.IsSandbox) return (false, "");
+        bool autoStart = OemTakeoverManager.IsAutoStartEnabled();
+        var (ok, summary) = await _backend.AcquireOemTakeoverAsync(autoStart);
+        if (ok)
+        {
+            await RefreshFullStateSilentAsync();
+        }
+        return (ok, summary);
     }
 
     public async Task<(bool Success, string Message)> SetAutoStartAsync(bool enable)
@@ -744,6 +935,109 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return (true, "ok");
         }
 
+        bool prevAutoStart = OemTakeoverManager.IsAutoStartEnabled();
+        if (enable && string.IsNullOrEmpty(OemTakeoverManager.ResolveTrayOsdExePath()))
+        {
+            ApplyState(State with { Preferences = State.Preferences with { AutoStartEnabled = prevAutoStart } });
+            TriggerOsd(new HardwareOsdEvent { Title = "开机自启设置失败", Subtitle = "未找到托盘守护程序 Mechrevo.TrayOsd.exe", AccentHex = "#F43F5E" });
+            return (false, "未找到托盘守护程序");
+        }
+
+        bool serviceInstalled = OemServiceHandoff.IsHardwareServiceInstalled();
+        if (serviceInstalled)
+        {
+            // Ensure elevated service pipe is connected so BOTH Windows services can be synced atomically
+            if (!_backend.ConnectedToElevatedService)
+            {
+                await ReconnectBackendAsync();
+            }
+
+            if (!_backend.ConnectedToElevatedService)
+            {
+                ApplyState(State with { Preferences = State.Preferences with { AutoStartEnabled = prevAutoStart } });
+                const string errMsg = "未连接后台独立硬件服务，未能同步本软件服务与原厂服务自启配置；请在「我的设备」确认服务已运行后重试。";
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "开机自启同步失败",
+                    Subtitle = errMsg,
+                    AccentHex = "#F43F5E"
+                });
+                return (false, errMsg);
+            }
+
+            // 1. Sync BOTH Windows services first (with read-back verification + rollback inside service)
+            var (svcOk, svcDetail) = await _backend.SetAutoStartModeAsync(enable);
+            if (!svcOk)
+            {
+                RuntimeDiagnosticLog.Write("HANDOFF", $"SetAutoStartModeAsync({enable}) FAILED: {svcDetail}");
+                ApplyState(State with { Preferences = State.Preferences with { AutoStartEnabled = prevAutoStart } });
+                string errText = string.IsNullOrWhiteSpace(svcDetail)
+                    ? "未能同步本软件与原厂后台服务启动类型，已取消本次修改"
+                    : svcDetail;
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "开机自启同步失败",
+                    Subtitle = errText,
+                    AccentHex = "#F43F5E"
+                });
+                return (false, errText);
+            }
+
+            // 2. Sync Session-1 HKCU Run entry; if writing Run fails, roll back BOTH Windows services!
+            bool runOk = OemTakeoverManager.TrySetAutoStartRunEntry(enable);
+            if (!runOk)
+            {
+                var (rbOk, rbDetail) = await _backend.SetAutoStartModeAsync(prevAutoStart);
+                RuntimeDiagnosticLog.Write("HANDOFF", $"Run entry write failed after service sync; service rollback ok={rbOk} detail={rbDetail}");
+                ApplyState(State with { Preferences = State.Preferences with { AutoStartEnabled = prevAutoStart } });
+                string runErr = rbOk
+                    ? "写入登录托盘启动项被拒绝，已自动回滚两套后台服务配置"
+                    : $"写入登录托盘启动项失败，且后台服务回滚未确认：{rbDetail}";
+                TriggerOsd(new HardwareOsdEvent
+                {
+                    Title = "开机自启设置失败",
+                    Subtitle = runErr,
+                    AccentHex = "#F43F5E"
+                });
+                return (false, runErr);
+            }
+
+            if (enable)
+            {
+                OemTakeoverManager.SetOemUwpStartupBlocked(true);
+                if (OemTakeoverManager.IsOemServiceAutoStart() || OemTakeoverManager.DetectConflictingOem().HasConflict)
+                {
+                    await _backend.AcquireOemTakeoverAsync(autoStartEnabled: true);
+                }
+            }
+
+            var (_, _, syncedState) = await _backend.PatchPreferencesDetailedAsync(new AppPreferencesPatch { AutoStartEnabled = enable });
+            ApplyState(syncedState);
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = enable ? "已开启开机自启" : "已关闭开机自启",
+                Subtitle = enable
+                    ? "已同步开启本软件后台服务并屏蔽原厂服务冲突（请始终在本软件内管理自启）"
+                    : "已核验两套后台服务启动类型，重启后本软件不再驻留且原厂服务将自动就绪",
+                AccentHex = "#14B8A6"
+            });
+            return (true, "ok");
+        }
+
+        // Portable/non-takeover fallback (MechrevoConsoleService is NOT installed)
+        if (!enable && OemServiceHandoff.NeedsOemExitHandoff())
+        {
+            ApplyState(State with { Preferences = State.Preferences with { AutoStartEnabled = prevAutoStart } });
+            const string oemDisabledErr = "检测到本软件后台服务未安装但原厂后台服务仍处于禁用态，请使用「我的设备 → 恢复原厂控制台」还原原厂服务。";
+            TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "原厂服务仍处于禁用态",
+                Subtitle = oemDisabledErr,
+                AccentHex = "#F43F5E"
+            });
+            return (false, oemDisabledErr);
+        }
+
         var (ok, needsElevation) = OemTakeoverManager.SetAutoStart(enable);
         if (!ok)
         {
@@ -757,9 +1051,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var (tkOk, tkMsg) = await OemTakeoverManager.RunElevatedTakeoverAsync(registerAutoStart: true);
             if (!tkOk)
             {
-                // Revert autostart if user cancelled blocking OEM autostart so two consoles don't fight on boot
-                OemTakeoverManager.SetAutoStart(false);
-                var stRevert = await _backend.UpdatePreferencesAsync(State.Preferences with { AutoStartEnabled = false });
+                OemTakeoverManager.TrySetAutoStartRunEntry(false);
+                var (_, _, stRevert) = await _backend.PatchPreferencesDetailedAsync(new AppPreferencesPatch { AutoStartEnabled = false });
                 ApplyState(stRevert);
                 TriggerOsd(new HardwareOsdEvent
                 {
@@ -772,12 +1065,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             await ReconnectBackendAsync();
         }
 
-        var updated = await _backend.UpdatePreferencesAsync(State.Preferences with { AutoStartEnabled = enable });
+        var (_, _, updated) = await _backend.PatchPreferencesDetailedAsync(new AppPreferencesPatch { AutoStartEnabled = enable });
         ApplyState(updated);
         TriggerOsd(new HardwareOsdEvent
         {
             Title = enable ? "已开启开机自启" : "已关闭开机自启",
-            Subtitle = enable ? "开机将自动启动本控制台后台守护，并已阻止原厂控制台自启" : "已取消开机自动启动",
+            Subtitle = enable
+                ? "开机将自动启动本控制台后台服务与托盘守护"
+                : "已取消托盘登录开机自启",
             AccentHex = "#14B8A6"
         });
         return (true, "ok");
@@ -843,7 +1138,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             new("mode-bal", "切换至：智能均衡", "日常推荐，自动平衡性能与温控", "快捷操作", LucideGlyph.Gauge, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Balanced)),
             new("mode-turbo", "切换至：狂暴性能", "游戏满血释放，强劲性能输出", "快捷操作", LucideGlyph.Zap, "performance", () => _ = SetOperatingModeAsync(OperatingMode.Turbo)),
             new("fan-boost", "切换一键强冷散热", "双风扇全速运转快速降温", "快捷操作", LucideGlyph.Wind, "performance", () => _ = ToggleFanBoostAsync()),
-            new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = UpdateGeneralAsync(State.General with { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
+            new("win-lock", "切换 Win 键锁定", "游戏时防止误触弹出开始菜单", "快捷操作", LucideGlyph.Lock, "general", () => _ = PatchGeneralAsync(new GeneralSettingsPatch { WinKeyLocked = !State.General.WinKeyLocked }, new HardwareOsdEvent { Title = !State.General.WinKeyLocked ? "Win 键已锁定" : "Win 键已解锁", Subtitle = "游戏防误触状态已更新" })),
             new("bat-80", "开启电池 80% 均衡养护", "插电使用更护电芯，延长电池寿命", "快捷操作", LucideGlyph.Battery, "battery", () => _ = UpdateBatteryAsync(new BatterySettings { HealthMode = BatteryHealthMode.Balanced80, ChargeUpLimitPercent = 80, ChargeDownLimitPercent = 70 })),
             new("disp-off", "立即熄灭屏幕", "移动鼠标或轻按任意键即可唤醒", "快捷操作", LucideGlyph.Moon, "general", () => _ = _backend.TriggerDisplayOffAsync()),
             new("copy-diag", "复制机型适配诊断信息", "导出去敏硬件诊断报告，协助反馈与适配", "诊断", LucideGlyph.Activity, "device", () => CopyDiagnosticsRequested?.Invoke()),

@@ -251,7 +251,7 @@ public sealed partial class LightingPage : UserControl, IConsoleModuleView
         await UiAsyncHelper.RunBusyControlsAsync(
             DispatcherQueue,
             new Control[] { SleepAutoOffSwitch },
-            () => _vm.UpdatePreferencesAsync(_vm.State.Preferences with { SleepAutoOffBacklightEnabled = on }, new HardwareOsdEvent
+            () => _vm.PatchPreferencesAsync(new AppPreferencesPatch { SleepAutoOffBacklightEnabled = on }, new HardwareOsdEvent
             {
                 Title = on ? "合盖自动熄灯已开启" : "合盖自动熄灯已关闭",
                 Subtitle = on ? "睡眠或合盖时将自动关闭键盘背光" : "睡眠期间保持当前键盘灯光状态"

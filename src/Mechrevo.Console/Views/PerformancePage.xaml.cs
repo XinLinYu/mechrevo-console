@@ -19,6 +19,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
     private FanCurveTable? _pendingFanCurve;
     private bool _suppress = true;
     private bool _hasShown;
+    private bool _headerSyncBusy;
 
     public PerformancePage(MainViewModel vm, Action<string> navigate)
     {
@@ -47,6 +48,11 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         // Commit fan curve cleanly on pointer release through serialized latest-value coalescing queue
         FanCurveEditor.CurveCommitted += (pts, isGpu) =>
         {
+            if (IsBatteryCustomLocked)
+            {
+                ShowBatteryLockedToast();
+                return;
+            }
             var fc = _pendingFanCurve ?? _vm.State.Performance.FanCurve;
             // Editing GPU curve automatically enables IndependentControl so EC won't overwrite GPU with CPU
             _pendingFanCurve = isGpu
@@ -54,6 +60,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
                 : (fc.IndependentControl ? fc with { CpuPoints = pts } : fc with { CpuPoints = pts, GpuPoints = pts });
             _fanCurveCommitter.CommitImmediately();
         };
+        FanCurveEditor.LockedInteractionAttempted += ShowBatteryLockedToast;
 
         Loaded += (_, _) =>
         {
@@ -65,17 +72,38 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
     private void SetHeaderSyncBusy(bool busy, string label)
     {
+        _headerSyncBusy = busy;
         if (busy)
         {
+            var teal = ThemeBrushHelper.Get("AccentTealBrush", _vm.IsLightTheme);
+            PerfModeSyncSpin.Glyph = Controls.LucideGlyph.Loader;
+            PerfModeSyncSpin.Foreground = teal;
+            PerfModeSyncText.Foreground = teal;
             PerfModeSyncText.Text = label;
             PerfModeSyncBadge.Visibility = Visibility.Visible;
             BezierMotionSystem.StartSpinnerRotation(PerfModeSyncSpin);
+            return;
         }
-        else
+        UpdatePerfUnconfirmedBadge(_vm.State);
+    }
+
+    private void UpdatePerfUnconfirmedBadge(ConsoleFullState st)
+    {
+        if (_headerSyncBusy) return;
+        bool light = _vm.IsLightTheme;
+        if (st.Performance.ReadStatus == HardwareItemStatus.UnavailableRetryable)
         {
             BezierMotionSystem.StopSpinnerRotation(PerfModeSyncSpin);
-            PerfModeSyncBadge.Visibility = Visibility.Collapsed;
+            var rose = ThemeBrushHelper.Get("AccentRoseBrush", light);
+            PerfModeSyncSpin.Glyph = Controls.LucideGlyph.AlertTriangle;
+            PerfModeSyncSpin.Foreground = rose;
+            PerfModeSyncText.Foreground = rose;
+            PerfModeSyncText.Text = "硬件状态未确认";
+            PerfModeSyncBadge.Visibility = Visibility.Visible;
+            return;
         }
+        BezierMotionSystem.StopSpinnerRotation(PerfModeSyncSpin);
+        PerfModeSyncBadge.Visibility = Visibility.Collapsed;
     }
 
     private void SetFanCurveSyncBusy(bool busy)
@@ -103,11 +131,13 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         ModeW_Balanced.Text = $"{p.BalancedDefaultPl1Watts}W";
         ModeW_Turbo.Text = $"{p.TurboDefaultPl1Watts}W";
 
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, null, p.Mode == OperatingMode.Office, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, null, p.Mode == OperatingMode.Balanced, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Turbo, ModeT_Turbo, null, p.Mode == OperatingMode.Turbo, light);
-        FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, null, p.Mode == OperatingMode.Custom, light);
+        bool perfUnconfirmed = p.ReadStatus == HardwareItemStatus.UnavailableRetryable;
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Office, ModeT_Office, null, !perfUnconfirmed && p.Mode == OperatingMode.Office, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Balanced, ModeT_Balanced, null, !perfUnconfirmed && p.Mode == OperatingMode.Balanced, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Turbo, ModeT_Turbo, null, !perfUnconfirmed && p.Mode == OperatingMode.Turbo, light);
+        FlushStripHelper.StyleFlushSegment(ModeBtn_Custom, ModeT_Custom, null, !perfUnconfirmed && p.Mode == OperatingMode.Custom, light);
         UpdateModeRail(animate: _hasShown);
+        UpdatePerfUnconfirmedBadge(st);
 
         // Unified Emerald Teal accent for FanBoost active state
         bool boost = p.FanBoostEnabled;
@@ -139,8 +169,13 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
             GpuCoreValText.Text = $"+{p.GpuCoreClockOffsetMhz} MHz";
             GpuMemSlider.Value = Math.Clamp(p.GpuMemClockOffsetMhz, 0, 500);
             GpuMemValText.Text = $"+{p.GpuMemClockOffsetMhz} MHz";
-            GpuDbSlider.Value = Math.Clamp(p.GpuDynamicBoostWatts, 0, 25);
-            GpuDbValText.Text = $"总上限 {p.GpuConfigurableTgpWatts + p.GpuDynamicBoostWatts} W";
+            int maxDbSlider = ComputeMaxDynamicBoostSlider(p);
+            GpuDbSlider.Maximum = maxDbSlider;
+            int clampedDb = Math.Clamp(p.GpuDynamicBoostWatts, 0, maxDbSlider);
+            GpuDbSlider.Value = clampedDb;
+            GpuDbValText.Text = HasProbedGpuBounds(p)
+                ? $"总上限 {ComputeEffectiveGpuLimitWatts(p, clampedDb)} W"
+                : "未探测";
         }
 
         WhisperSwitch.IsLightTheme = light;
@@ -148,18 +183,24 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         WhisperFpsBtn.Content = $"{(p.WhisperTargetFps is 30 or 40 ? p.WhisperTargetFps : 60)} 帧";
         StyleActiveFlatBtn(WhisperFpsBtn, p.WhisperModeEnabled);
 
-        bool allowOc = !_vm.EffectiveOnBattery || !st.Preferences.BatteryAutoSaveEnabled;
+        bool allowOc = !IsBatteryCustomLocked;
         Pl1Slider.IsEnabled = allowOc;
         Pl2Slider.IsEnabled = allowOc;
+        TccSlider.IsEnabled = allowOc;
         VoltSlider.IsEnabled = allowOc && supportsVoltage;
         VoltSliderRow.Opacity = supportsVoltage ? 1.0 : 0.48;
         VoltValText.Foreground = ThemeBrushHelper.Get(supportsVoltage ? "AccentTealBrush" : "TextMutedBrush", light);
         GpuCoreSlider.IsEnabled = allowOc;
         GpuMemSlider.IsEnabled = allowOc;
-        GpuDbSlider.IsEnabled = allowOc;
+        GpuDbSlider.IsEnabled = allowOc && ComputeMaxDynamicBoostSlider(p) > 0;
 
         FanCurveEditor.IsLightTheme = light;
         FanCurveEditor.SafetyFloorEnabled = p.FanCurve.SafetyFloorEnabled;
+        FanCurveEditor.IsInteractionLocked = !allowOc;
+        FanIndependentBtn.IsEnabled = allowOc;
+        FanPresetQuiet.IsEnabled = allowOc;
+        FanPresetBal.IsEnabled = allowOc;
+        FanPresetCool.IsEnabled = allowOc;
         if (!_fanCurveCommitter.IsEditingOrSyncing)
             FanCurveEditor.SetCurves(p.FanCurve.CpuPoints, p.FanCurve.GpuPoints);
         FanIndependentBtn.Content = p.FanCurve.IndependentControl ? "独立温控" : "双风扇联动";
@@ -193,13 +234,15 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
     private void UpdateModeRail(bool animate)
     {
-        int idx = _vm.State.Performance.Mode switch
-        {
-            OperatingMode.Office => 0,
-            OperatingMode.Turbo => 2,
-            OperatingMode.Custom => 3,
-            _ => 1
-        };
+        int idx = _vm.State.Performance.ReadStatus == HardwareItemStatus.UnavailableRetryable
+            ? -1
+            : _vm.State.Performance.Mode switch
+            {
+                OperatingMode.Office => 0,
+                OperatingMode.Turbo => 2,
+                OperatingMode.Custom => 3,
+                _ => 1
+            };
         FlushStripHelper.UpdateSlidingIndicator(PerfModeStrip, PerfModeRail, idx, 4, animate);
     }
 
@@ -254,13 +297,54 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
             VoltValText.Text = $"{(int)VoltSlider.Value} mV";
         GpuCoreValText.Text = $"+{(int)GpuCoreSlider.Value} MHz";
         GpuMemValText.Text = $"+{(int)GpuMemSlider.Value} MHz";
-        GpuDbValText.Text = $"总上限 {_vm.State.Performance.GpuConfigurableTgpWatts + (int)GpuDbSlider.Value} W";
+        GpuDbValText.Text = HasProbedGpuBounds(_vm.State.Performance)
+            ? $"总上限 {ComputeEffectiveGpuLimitWatts(_vm.State.Performance, (int)GpuDbSlider.Value)} W"
+            : "未探测";
 
         _sliderCommitter.Schedule();
     }
 
+    private static bool HasProbedGpuBounds(PerformanceSettings p) =>
+        p.GpuBaseTgpWatts is >= 35 and <= 200 && p.GpuMaxTgpWatts >= p.GpuBaseTgpWatts;
+
+    private static int ComputeMaxDynamicBoostSlider(PerformanceSettings p)
+    {
+        if (HasProbedGpuBounds(p))
+        {
+            return Math.Clamp(p.GpuMaxTgpWatts - p.GpuConfigurableTgpWatts, 0, 25);
+        }
+        return 0;
+    }
+
+    private static int ComputeEffectiveGpuLimitWatts(PerformanceSettings p, int dbWatts)
+    {
+        int total = p.GpuConfigurableTgpWatts + dbWatts;
+        return p.GpuMaxTgpWatts >= p.GpuBaseTgpWatts && p.GpuMaxTgpWatts > 0
+            ? Math.Min(p.GpuMaxTgpWatts, total)
+            : total;
+    }
+
+    private bool IsBatteryCustomLocked =>
+        _vm.EffectiveOnBattery && _vm.State.Preferences.BatteryAutoSaveEnabled;
+
+    private void ShowBatteryLockedToast()
+    {
+        _vm.TriggerOsd(new HardwareOsdEvent
+        {
+            Title = "当前使用电池供电",
+            Subtitle = "已开启离电自动节能保护，接入电源或在「我的设备」关闭离电保护后可调节自定义参数与风扇曲线",
+            AccentHex = "#14B8A6"
+        });
+    }
+
     private async Task CommitSlidersAsync()
     {
+        if (IsBatteryCustomLocked)
+        {
+            ShowBatteryLockedToast();
+            RefreshFromState(_vm.State);
+            return;
+        }
         int pl1 = (int)Pl1Slider.Value;
         int pl2 = Math.Max(pl1, (int)Pl2Slider.Value);
         var updated = _vm.State.Performance with
@@ -282,6 +366,12 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         var curve = _pendingFanCurve;
         if (curve is null) return;
         _pendingFanCurve = null;
+        if (IsBatteryCustomLocked)
+        {
+            ShowBatteryLockedToast();
+            RefreshFromState(_vm.State);
+            return;
+        }
         await _vm.UpdatePerformanceAsync(_vm.State.Performance with { Mode = OperatingMode.Custom, FanCurve = curve });
     }
 
@@ -314,6 +404,11 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
     private async void FanIndependent_Click(object sender, RoutedEventArgs e)
     {
+        if (IsBatteryCustomLocked)
+        {
+            ShowBatteryLockedToast();
+            return;
+        }
         var fc = _vm.State.Performance.FanCurve;
         bool nextInd = !fc.IndependentControl;
         var nextFc = nextInd
@@ -323,7 +418,7 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
         await UiAsyncHelper.RunBusyControlsAsync(
             DispatcherQueue,
             new Control[] { FanIndependentBtn, FanPresetQuiet, FanPresetBal, FanPresetCool },
-            () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { FanCurve = nextFc }),
+            () => _vm.UpdatePerformanceAsync(_vm.State.Performance with { Mode = OperatingMode.Custom, FanCurve = nextFc }),
             onDelayedBusyStart: () => SetFanCurveSyncBusy(true),
             onDelayedBusyEnd: () => SetFanCurveSyncBusy(false));
     }
@@ -341,6 +436,11 @@ public sealed partial class PerformancePage : UserControl, IConsoleModuleView
 
     private async void FanCurvePreset_Click(object sender, RoutedEventArgs e)
     {
+        if (IsBatteryCustomLocked)
+        {
+            ShowBatteryLockedToast();
+            return;
+        }
         if (sender is Button { Tag: string s } && Enum.TryParse<OperatingMode>(s, out var mode))
         {
             _fanCurveCommitter.CancelPending();

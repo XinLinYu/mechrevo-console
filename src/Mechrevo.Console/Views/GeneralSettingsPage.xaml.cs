@@ -48,14 +48,16 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
     {
         if (busy)
         {
+            EcFlagsRetryPanel.Visibility = Visibility.Collapsed;
             GenLeftSyncBadge.Visibility = Visibility.Visible;
             BezierMotionSystem.StartSpinnerRotation(GenLeftSyncSpin);
+            return;
         }
-        else
-        {
-            BezierMotionSystem.StopSpinnerRotation(GenLeftSyncSpin);
-            GenLeftSyncBadge.Visibility = Visibility.Collapsed;
-        }
+        BezierMotionSystem.StopSpinnerRotation(GenLeftSyncSpin);
+        GenLeftSyncBadge.Visibility = Visibility.Collapsed;
+        EcFlagsRetryPanel.Visibility = _vm.State.General.EcFlagsStatus == HardwareItemStatus.UnavailableRetryable
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void SetRightSyncBusy(bool busy)
@@ -77,12 +79,16 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         _suppress = true;
         bool light = _vm.IsLightTheme;
         var g = st.General;
-        bool hasKnownMode = g.CurrentMuxMode is MuxDisplayMode.DiscreteOnly or MuxDisplayMode.HybridDynamic;
         bool isDiscrete = g.CurrentMuxMode == MuxDisplayMode.DiscreteOnly;
         bool isHybrid = g.CurrentMuxMode == MuxDisplayMode.HybridDynamic;
-        bool isViewOnly = g.MuxStatus == HardwareItemStatus.ViewOnly;
-        bool isUnsupported = g.MuxStatus == HardwareItemStatus.Unsupported;
-        bool isRetryable = g.MuxStatus == HardwareItemStatus.UnavailableRetryable;
+        bool isIgpuOnly = g.CurrentMuxMode == MuxDisplayMode.IntegratedOnly;
+        bool hasKnownMode = isDiscrete || isHybrid || isIgpuOnly;
+        var cap = g.MuxSwitchCapability;
+        bool isConnecting = cap == MuxSwitchCapability.ServiceConnecting;
+        bool isNeedsPriv = cap == MuxSwitchCapability.NeedsPrivilege;
+        bool isChannelMissing = cap == MuxSwitchCapability.ChannelNotIntegrated || g.MuxStatus == HardwareItemStatus.ViewOnly;
+        bool isUnsupported = cap == MuxSwitchCapability.Unsupported || g.MuxStatus == HardwareItemStatus.Unsupported;
+        bool isSwitchable = cap == MuxSwitchCapability.Available && !isChannelMissing && !isUnsupported;
 
         var actBg = ThemeBrushHelper.Get("AccentTealWashBrush", light);
         var actStrongBg = ThemeBrushHelper.Get("AccentTealWashStrongBrush", light);
@@ -94,23 +100,50 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         var hairlineStrong = ThemeBrushHelper.Get("HairlineStrongBrush", light);
         var transparent = new SolidColorBrush(Colors.Transparent);
 
-        string baseModeName = isDiscrete ? "独显直连" : (isHybrid ? "混合输出" : "暂未获取");
-        GenMuxStatus.Text = g.MuxStatus switch
+        // Explicit 3-part presentation: Current Output | Pending Reboot Target | Software Switch Capability
+        bool isIgpuOnlyTopology = !hasKnownMode &&
+                                  st.Capabilities.ActiveDisplayTopology.Contains("仅集成显卡", StringComparison.Ordinal);
+        string outputLabel = isDiscrete
+            ? "内屏当前：独显直连"
+            : isHybrid
+                ? "内屏当前：混合输出"
+                : isIgpuOnly
+                    ? "内屏当前：纯核显输出"
+                    : isIgpuOnlyTopology
+                        ? "内屏当前：仅检测到核显"
+                        : "内屏当前：暂未获取";
+        bool hasPendingSwitch = g.PendingMuxMode.HasValue &&
+                                g.PendingMuxMode != MuxDisplayMode.Unknown &&
+                                g.PendingMuxMode != g.CurrentMuxMode;
+        string pendingLabel = hasPendingSwitch
+            ? g.PendingMuxMode switch
+            {
+                MuxDisplayMode.DiscreteOnly => " · 待重启：独显直连",
+                MuxDisplayMode.IntegratedOnly => " · 待重启：纯核显",
+                _ => " · 待重启：混合输出"
+            }
+            : "";
+        string capabilityLabel = cap switch
         {
-            HardwareItemStatus.ViewOnly => hasKnownMode ? $"{baseModeName} · 仅可查看" : "仅可查看",
-            HardwareItemStatus.Unsupported => "当前机型不支持",
-            HardwareItemStatus.UnavailableRetryable => hasKnownMode ? $"{baseModeName} · 暂未获取切换权限" : "暂未获取",
-            _ => baseModeName
+            MuxSwitchCapability.Available => "可软件切换",
+            MuxSwitchCapability.ServiceConnecting => "后台服务连接中…",
+            MuxSwitchCapability.NeedsPrivilege => "需服务/管理员权限切换",
+            MuxSwitchCapability.ChannelNotIntegrated => "本软件暂未接入切换通道",
+            _ => "当前机型不支持"
         };
-        GenMuxStatus.Foreground = isUnsupported || isRetryable ? mutedFg : actFg;
+        GenMuxStatus.Text = $"{outputLabel}{pendingLabel} · {capabilityLabel}";
+        GenMuxStatus.Foreground = isUnsupported || isConnecting || isNeedsPriv ? mutedFg : actFg;
 
-        MuxRetryBtn.Visibility = isRetryable ? Visibility.Visible : Visibility.Collapsed;
-        MuxRetryText.Text = st.Capabilities.IsElevatedBackend ? "重试" : "授权读取";
+        MuxCancelPendingBtn.Visibility = isSwitchable && hasPendingSwitch && hasKnownMode
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        MuxRetryBtn.Visibility = isNeedsPriv || isConnecting ? Visibility.Visible : Visibility.Collapsed;
+        MuxRetryText.Text = isConnecting ? "重试连接" : (st.Capabilities.IsElevatedBackend ? "重试" : "授权读取");
 
-        MuxHybridBtn.IsEnabled = !isUnsupported;
-        MuxDiscreteBtn.IsEnabled = !isUnsupported;
-        MuxHybridBtn.Opacity = isUnsupported ? 0.55 : (isViewOnly && !isHybrid ? 0.72 : 1.0);
-        MuxDiscreteBtn.Opacity = isUnsupported ? 0.55 : (isViewOnly && !isDiscrete ? 0.72 : 1.0);
+        MuxHybridBtn.IsEnabled = !isUnsupported && !isConnecting;
+        MuxDiscreteBtn.IsEnabled = !isUnsupported && !isConnecting;
+        MuxHybridBtn.Opacity = isUnsupported ? 0.55 : (!isSwitchable && !isHybrid ? 0.72 : 1.0);
+        MuxDiscreteBtn.Opacity = isUnsupported ? 0.55 : (!isSwitchable && !isDiscrete ? 0.72 : 1.0);
 
         MuxHybridBtn.Background = isHybrid ? actBg : transparent;
         MuxHybridTitle.Foreground = isHybrid ? actFg : normFg;
@@ -128,47 +161,59 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
 
         MuxHybridSub.Text = isUnsupported
             ? "当前机型不支持"
-            : isViewOnly && !isHybrid
-                ? "暂不支持软件切换（可前往 BIOS 调整）"
-                : g.PendingMuxMode == MuxDisplayMode.HybridDynamic && !isHybrid
-                    ? "iGPU + dGPU · 重启后生效"
-                    : "iGPU + dGPU";
+            : isConnecting && !isHybrid
+                ? "正在连接后台硬件服务…"
+                : isChannelMissing && !isHybrid
+                    ? "本软件暂未接入切换通道（可前往原厂控制台或 BIOS）"
+                    : hasPendingSwitch && isHybrid
+                        ? "iGPU + dGPU · 点击可撤销待重启切换"
+                        : g.PendingMuxMode == MuxDisplayMode.HybridDynamic && !isHybrid
+                            ? "iGPU + dGPU · 待重启生效"
+                            : "iGPU + dGPU";
 
         MuxDiscreteSub.Text = isUnsupported
             ? "当前机型不支持"
-            : isViewOnly && !isDiscrete
-                ? "暂不支持软件切换（可前往 BIOS 调整）"
-                : isViewOnly && isDiscrete
-                    ? "dGPU → 内屏"
-                    : g.PendingMuxMode == MuxDisplayMode.DiscreteOnly && !isDiscrete
-                        ? "dGPU → 内屏 · 重启后生效"
-                        : "dGPU → 内屏 · 重启生效";
+            : isConnecting && !isDiscrete
+                ? "正在连接后台硬件服务…"
+                : isChannelMissing && !isDiscrete
+                    ? "本软件暂未接入切换通道（可前往原厂控制台或 BIOS）"
+                    : isChannelMissing && isDiscrete
+                        ? "dGPU → 内屏"
+                        : hasPendingSwitch && isDiscrete
+                            ? "dGPU → 内屏 · 点击可撤销待重启切换"
+                            : g.PendingMuxMode == MuxDisplayMode.DiscreteOnly && !isDiscrete
+                                ? "dGPU → 内屏 · 待重启生效"
+                                : "dGPU → 内屏 · 重启生效";
 
         UpdateMuxRail(animate: _hasShown);
 
-        EcFlagsRetryPanel.Visibility = g.EcFlagsStatus == HardwareItemStatus.UnavailableRetryable
+        EcFlagsRetryPanel.Visibility = GenLeftSyncBadge.Visibility == Visibility.Collapsed &&
+                                       g.EcFlagsStatus == HardwareItemStatus.UnavailableRetryable
             ? Visibility.Visible
             : Visibility.Collapsed;
 
         FluidPillSwitch[] allSw = { TglWinKey, TglTouchpad, TglUsbCharge, TglFnLock, TglAcRecovery, TglOsd, TglWifi, TglBluetooth, TglWebcam };
         foreach (var s in allSw) s.IsLightTheme = light;
 
-        TglWinKey.SetStateSilently(g.WinKeyLocked);
-        TglTouchpad.SetStateSilently(g.TouchpadEnabled);
-        TglUsbCharge.SetStateSilently(g.UsbSleepChargeEnabled);
-        TglFnLock.SetStateSilently(g.FnKeyLocked);
-        TglAcRecovery.SetStateSilently(g.AcRecoveryEnabled);
+        ApplyHardwareToggleState(TglWinKey, WinKeyRetryPanel, g.WinKeyLocked, g.WinKeyStatus);
+        ApplyHardwareToggleState(TglTouchpad, TouchpadRetryPanel, g.TouchpadEnabled, g.TouchpadStatus);
+        ApplyHardwareToggleState(TglUsbCharge, UsbChargeRetryPanel, g.UsbSleepChargeEnabled, g.UsbSleepChargeStatus);
+        ApplyHardwareToggleState(TglFnLock, FnLockRetryPanel, g.FnKeyLocked, g.FnKeyStatus);
+        ApplyHardwareToggleState(TglAcRecovery, AcRecoveryRetryPanel, g.AcRecoveryEnabled, g.AcRecoveryStatus);
         TglOsd.SetStateSilently(g.OsdEnabled);
         TglWifi.SetStateSilently(g.WifiEnabled);
         TglBluetooth.SetStateSilently(g.BluetoothEnabled);
-        TglWebcam.SetStateSilently(g.WebcamEnabled);
 
         bool camUnsupported = g.WebcamStatus == HardwareItemStatus.Unsupported;
         bool camRetryable = g.WebcamStatus == HardwareItemStatus.UnavailableRetryable;
+        WebcamRetryPanel.Visibility = camRetryable ? Visibility.Visible : Visibility.Collapsed;
+        TglWebcam.Visibility = camRetryable ? Visibility.Collapsed : Visibility.Visible;
         TglWebcam.IsEnabled = !camUnsupported;
         TglWebcam.Opacity = camUnsupported ? 0.45 : 1.0;
-        WebcamStatusText.Visibility = camUnsupported || camRetryable ? Visibility.Visible : Visibility.Collapsed;
-        WebcamStatusText.Text = camUnsupported ? "当前机型不支持" : (camRetryable ? "暂未获取" : "");
+        if (!camRetryable)
+            TglWebcam.SetStateSilently(g.WebcamEnabled);
+        WebcamStatusText.Visibility = camUnsupported ? Visibility.Visible : Visibility.Collapsed;
+        WebcamStatusText.Text = camUnsupported ? "当前机型不支持" : "";
 
         bool brightUnsupported = g.BrightnessStatus == HardwareItemStatus.Unsupported;
         bool brightRetryable = g.BrightnessStatus == HardwareItemStatus.UnavailableRetryable;
@@ -203,6 +248,15 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         FlushStripHelper.UpdateSlidingIndicator(MuxStrip, MuxTopRail, idx, 2, animate);
     }
 
+    private async void MuxCancelPendingBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var currentMode = _vm.State.General.CurrentMuxMode;
+        if (currentMode is MuxDisplayMode.HybridDynamic or MuxDisplayMode.DiscreteOnly or MuxDisplayMode.IntegratedOnly)
+        {
+            await _showMuxDialog(currentMode);
+        }
+    }
+
     private async void MuxRetryBtn_Click(object sender, RoutedEventArgs e)
     {
         if (!_vm.State.Capabilities.IsElevatedBackend && !_vm.IsConnectedToElevatedService)
@@ -227,28 +281,39 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
     private async void SelectHybridMux_Click(object sender, RoutedEventArgs e) => await _showMuxDialog(MuxDisplayMode.HybridDynamic);
     private async void SelectDiscreteMux_Click(object sender, RoutedEventArgs e) => await _showMuxDialog(MuxDisplayMode.DiscreteOnly);
 
+    private static void ApplyHardwareToggleState(FluidPillSwitch toggle, StackPanel retryPanel, bool isOn, HardwareItemStatus status)
+    {
+        bool retryable = status == HardwareItemStatus.UnavailableRetryable;
+        retryPanel.Visibility = retryable ? Visibility.Visible : Visibility.Collapsed;
+        toggle.Visibility = retryable ? Visibility.Collapsed : Visibility.Visible;
+        if (!retryable)
+            toggle.SetStateSilently(isOn);
+    }
+
     private async void GeneralToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppress) return;
         bool isRightCol = ReferenceEquals(sender, TglWifi) || ReferenceEquals(sender, TglBluetooth) || ReferenceEquals(sender, TglWebcam);
-        var next = _vm.State.General with
+        GeneralSettingsPatch? patch = sender switch
         {
-            WinKeyLocked = TglWinKey.IsOn,
-            TouchpadEnabled = TglTouchpad.IsOn,
-            UsbSleepChargeEnabled = TglUsbCharge.IsOn,
-            FnKeyLocked = TglFnLock.IsOn,
-            AcRecoveryEnabled = TglAcRecovery.IsOn,
-            OsdEnabled = TglOsd.IsOn,
-            WifiEnabled = TglWifi.IsOn,
-            BluetoothEnabled = TglBluetooth.IsOn,
-            WebcamEnabled = TglWebcam.IsOn
+            _ when ReferenceEquals(sender, TglWinKey) => new() { WinKeyLocked = TglWinKey.IsOn },
+            _ when ReferenceEquals(sender, TglTouchpad) => new() { TouchpadEnabled = TglTouchpad.IsOn },
+            _ when ReferenceEquals(sender, TglUsbCharge) => new() { UsbSleepChargeEnabled = TglUsbCharge.IsOn },
+            _ when ReferenceEquals(sender, TglFnLock) => new() { FnKeyLocked = TglFnLock.IsOn },
+            _ when ReferenceEquals(sender, TglAcRecovery) => new() { AcRecoveryEnabled = TglAcRecovery.IsOn },
+            _ when ReferenceEquals(sender, TglOsd) => new() { OsdEnabled = TglOsd.IsOn },
+            _ when ReferenceEquals(sender, TglWifi) => new() { WifiEnabled = TglWifi.IsOn },
+            _ when ReferenceEquals(sender, TglBluetooth) => new() { BluetoothEnabled = TglBluetooth.IsOn },
+            _ when ReferenceEquals(sender, TglWebcam) => new() { WebcamEnabled = TglWebcam.IsOn },
+            _ => null
         };
+        if (patch is null) return;
 
         Control[] locked = sender is Control c ? new[] { c } : Array.Empty<Control>();
         await UiAsyncHelper.RunBusyControlsAsync(
             DispatcherQueue,
             locked,
-            () => _vm.UpdateGeneralAsync(next, new HardwareOsdEvent { Title = "设置已生效", Subtitle = "硬件快捷状态已实时同步" }),
+            () => _vm.PatchGeneralAsync(patch, new HardwareOsdEvent { Title = "设置已生效", Subtitle = "硬件快捷状态已实时同步" }),
             onDelayedBusyStart: () => { if (isRightCol) SetRightSyncBusy(true); else SetLeftSyncBusy(true); },
             onDelayedBusyEnd: () => { if (isRightCol) SetRightSyncBusy(false); else SetLeftSyncBusy(false); });
     }
@@ -264,7 +329,7 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
     private async Task CommitBrightnessAsync()
     {
         int val = (int)BrightnessSlider.Value;
-        await _vm.UpdateGeneralAsync(_vm.State.General with { ScreenBrightnessPercent = val });
+        await _vm.PatchGeneralAsync(new GeneralSettingsPatch { ScreenBrightnessPercent = val });
     }
 
     private async void KbSleepCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -274,8 +339,8 @@ public sealed partial class GeneralSettingsPage : UserControl, IConsoleModuleVie
         await UiAsyncHelper.RunBusyControlsAsync(
             DispatcherQueue,
             new Control[] { KbSleepCombo },
-            () => _vm.UpdateGeneralAsync(
-                _vm.State.General with { KeyboardSleepMinutes = mins },
+            () => _vm.PatchGeneralAsync(
+                new GeneralSettingsPatch { KeyboardSleepMinutes = mins },
                 new HardwareOsdEvent { Title = "键盘自动熄灯已更新", Subtitle = mins == 0 ? "键盘背光将保持常亮" : $"无操作 {mins} 分钟后自动关闭键盘背光" }),
             onDelayedBusyStart: () => SetRightSyncBusy(true),
             onDelayedBusyEnd: () => SetRightSyncBusy(false));

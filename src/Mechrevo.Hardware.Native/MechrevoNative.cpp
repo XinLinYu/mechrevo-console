@@ -20,8 +20,9 @@ namespace {
     constexpr uint8_t kSmrwRead       = 0xBB;
     constexpr uint8_t kSmrwWrite      = 0xAA;
 
-    constexpr const wchar_t* kUniwillVarName = L"UniWillVariable";
-    constexpr const wchar_t* kUniwillVarGuid = L"{9f33f85c-13ca-4fd1-9c4a-96217722c593}";
+    constexpr const wchar_t* kOemMagicVarName = L"OemMagicVariable";
+    constexpr const wchar_t* kUniwillVarName  = L"UniWillVariable";
+    constexpr const wchar_t* kUniwillVarGuid  = L"{9f33f85c-13ca-4fd1-9c4a-96217722c593}";
     // GUID_DEVICE_BATTERY {72631E54-78A4-11D0-BCF7-00AA00B7B32A}
     constexpr GUID kGuidDeviceBattery = { 0x72631e54, 0x78a4, 0x11d0, { 0xbc, 0xf7, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a } };
 
@@ -205,6 +206,16 @@ MAPI int32_t __stdcall McUefiReadVariableByGuid(const wchar_t* name, const wchar
 }
 
 MAPI int32_t __stdcall McUefiReadUniwillVarEx(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError) {
+    // Exact OEM 5.56 UEFI_Firmware.dll ReadUefi parity: try OemMagicVariable first, fall back to UniWillVariable when missing.
+    uint32_t magicErr = ERROR_SUCCESS;
+    if (McUefiReadVariableByGuid(kOemMagicVarName, kUniwillVarGuid, buffer, bufferSize, outBytesRead, &magicErr) == 1) {
+        if (outLastError) *outLastError = ERROR_SUCCESS;
+        return 1;
+    }
+    if (magicErr != ERROR_ENVVAR_NOT_FOUND && magicErr != ERROR_FILE_NOT_FOUND) {
+        if (outLastError) *outLastError = magicErr;
+        return 0;
+    }
     return McUefiReadVariableByGuid(kUniwillVarName, kUniwillVarGuid, buffer, bufferSize, outBytesRead, outLastError);
 }
 
@@ -213,17 +224,40 @@ MAPI int32_t __stdcall McUefiReadUniwillVar(uint8_t* buffer, int32_t bufferSize,
     return McUefiReadUniwillVarEx(buffer, bufferSize, outBytesRead, &ignoredErr);
 }
 
+MAPI int32_t __stdcall McUefiWriteVariableByGuid(const wchar_t* name, const wchar_t* guid, const uint8_t* buffer, int32_t bufferSize) {
+    if (!name || !name[0] || !guid || !guid[0] || !buffer || bufferSize <= 0 || bufferSize > 4096) return 0;
+    std::lock_guard<std::mutex> lock(g_uefiMutex);
+    if (!McUefiEnablePrivilege()) return 0;
+    // Guardrail: verify existing variable exists and its exact byte size matches before writing.
+    std::vector<uint8_t> existing(4096);
+    DWORD existingLen = GetFirmwareEnvironmentVariableW(name, guid, existing.data(), static_cast<DWORD>(existing.size()));
+    if (existingLen == 0 || static_cast<int32_t>(existingLen) != bufferSize) {
+        return 0;
+    }
+    BOOL ok = SetFirmwareEnvironmentVariableW(name, guid, const_cast<uint8_t*>(buffer), static_cast<DWORD>(bufferSize));
+    return ok ? 1 : 0;
+}
+
 MAPI int32_t __stdcall McUefiWriteUniwillVar(const uint8_t* buffer, int32_t bufferSize) {
     if (!buffer || bufferSize <= 0 || bufferSize > 4096) return 0;
     std::lock_guard<std::mutex> lock(g_uefiMutex);
     if (!McUefiEnablePrivilege()) return 0;
-    // Guardrail: verify existing variable size matches before writing
+    // Exact OEM 5.56 UEFI_Firmware.dll WriteUefi parity: probe OemMagicVariable first, then UniWillVariable.
     std::vector<uint8_t> existing(4096);
-    DWORD existingLen = GetFirmwareEnvironmentVariableW(kUniwillVarName, kUniwillVarGuid, existing.data(), static_cast<DWORD>(existing.size()));
+    const wchar_t* targetName = kOemMagicVarName;
+    DWORD existingLen = GetFirmwareEnvironmentVariableW(kOemMagicVarName, kUniwillVarGuid, existing.data(), static_cast<DWORD>(existing.size()));
+    if (existingLen == 0) {
+        DWORD err = GetLastError();
+        if (err != ERROR_ENVVAR_NOT_FOUND && err != ERROR_FILE_NOT_FOUND) {
+            return 0;
+        }
+        targetName = kUniwillVarName;
+        existingLen = GetFirmwareEnvironmentVariableW(kUniwillVarName, kUniwillVarGuid, existing.data(), static_cast<DWORD>(existing.size()));
+    }
     if (existingLen == 0 || static_cast<int32_t>(existingLen) != bufferSize) {
         return 0;
     }
-    BOOL ok = SetFirmwareEnvironmentVariableW(kUniwillVarName, kUniwillVarGuid, const_cast<uint8_t*>(buffer), static_cast<DWORD>(bufferSize));
+    BOOL ok = SetFirmwareEnvironmentVariableW(targetName, kUniwillVarGuid, const_cast<uint8_t*>(buffer), static_cast<DWORD>(bufferSize));
     return ok ? 1 : 0;
 }
 
@@ -389,20 +423,77 @@ MAPI int32_t __stdcall McNvSetThermalLimit(int32_t tempC) {
     return pSetThermalPolicy(0, &val) ? 1 : 0;
 }
 
-MAPI int32_t __stdcall McNvSetWhisperMode(int32_t enabled, int32_t setting, int32_t minFps) {
+MAPI int32_t __stdcall McNvGetThermalLimit(int32_t* outCurrentTempC) {
+    if (!outCurrentTempC) return 0;
+    *outCurrentTempC = 0;
     std::lock_guard<std::mutex> lock(g_nvMutex);
-    if (!pSetWmStatus || !pGetNVGpuCount) return 0;
+    if (!pGetThermalLimit || !pGetNVGpuCount) return 0;
     uint32_t count = 0;
     if (!pGetNVGpuCount(&count) || count == 0) return 0;
-    if (pGetWmSupport && !pGetWmSupport()) return 0;
-    bool ok = pSetWmStatus(enabled != 0);
-    if (enabled && pSetWmSetting) {
+    uint32_t defT = 0, maxT = 0, minT = 0, curT = 0;
+    if (!pGetThermalLimit(0, &defT, &maxT, &minT, &curT) || curT == 0) return 0;
+    *outCurrentTempC = static_cast<int32_t>(curT);
+    return 1;
+}
+
+namespace {
+    int32_t ApplyWhisperModeLocked(
+        int32_t enabled,
+        int32_t setting,
+        int32_t minFps,
+        int32_t prevEnabled,
+        int32_t prevSetting,
+        int32_t prevMinFps)
+    {
+        if (!pSetWmStatus || !pGetNVGpuCount) return 0;
+        uint32_t count = 0;
+        if (!pGetNVGpuCount(&count) || count == 0) return 0;
+        if (pGetWmSupport && !pGetWmSupport()) return 0;
+        if (enabled != 0) {
+            if (!pSetWmSetting || !pSetWmMinFps || setting < 0 || setting > 2 || minFps < 30 || minFps > 120) return 0;
+        }
+
+        if (!pSetWmStatus(enabled != 0)) return 0;
+        if (enabled == 0) return 1;
+
         int32_t s = setting;
-        pSetWmSetting(&s);
-    }
-    if (enabled && pSetWmMinFps && minFps >= 30 && minFps <= 120) {
         int32_t fps = minFps;
-        pSetWmMinFps(&fps);
+        if (pSetWmSetting(&s) && pSetWmMinFps(&fps)) {
+            return 1;
+        }
+
+        // Setting/FPS failed AFTER pSetWmStatus(true) succeeded.
+        // If previously disabled, roll back pSetWmStatus(false) so the driver is never silently left enabled.
+        // Return 0 if cleanly rolled back to disabled, or -1 if the driver remains enabled.
+        if (prevEnabled == 0) {
+            return pSetWmStatus(false) ? 0 : -1;
+        }
+
+        if (prevSetting >= 0 && prevSetting <= 2) {
+            int32_t restoreS = prevSetting;
+            pSetWmSetting(&restoreS);
+        }
+        if (prevMinFps >= 30 && prevMinFps <= 120) {
+            int32_t restoreFps = prevMinFps;
+            pSetWmMinFps(&restoreFps);
+        }
+        return -1;
     }
-    return ok ? 1 : 0;
+}
+
+MAPI int32_t __stdcall McNvSetWhisperMode(int32_t enabled, int32_t setting, int32_t minFps) {
+    std::lock_guard<std::mutex> lock(g_nvMutex);
+    return ApplyWhisperModeLocked(enabled, setting, minFps, 0, 2, 60);
+}
+
+MAPI int32_t __stdcall McNvSetWhisperModeEx(
+    int32_t enabled,
+    int32_t setting,
+    int32_t minFps,
+    int32_t prevEnabled,
+    int32_t prevSetting,
+    int32_t prevMinFps)
+{
+    std::lock_guard<std::mutex> lock(g_nvMutex);
+    return ApplyWhisperModeLocked(enabled, setting, minFps, prevEnabled, prevSetting, prevMinFps);
 }

@@ -549,6 +549,60 @@
         </Border>
       </Grid>
 
+      <!-- 6b. Complete Exit OEM Handoff Failure Modal (ADR-0015) -->
+      <Grid x:Name="ExitHandoffFailBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
+            Background="{ThemeResource OverlayBackdropBrush}">
+        <Border x:Name="ExitHandoffFailPanel" Width="500" VerticalAlignment="Center"
+                Background="{ThemeResource SurfaceBrush}" BorderBrush="{ThemeResource AccentRoseBrush}" BorderThickness="1">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="46" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Padding="20,16" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,0,1">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <ctrl:LucideIcon Glyph="AlertTriangle" IconSize="20" Foreground="{ThemeResource AccentRoseBrush}" />
+                <StackPanel Spacing="1" VerticalAlignment="Center">
+                  <TextBlock x:Name="ExitHandoffFailTitle" Text="原厂运行权交接未确认成功" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                  <TextBlock Text="已阻止静默退出，避免原厂控制台无法使用" FontSize="12" Foreground="{ThemeResource TextMutedBrush}" />
+                </StackPanel>
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Padding="20,16" Spacing="10">
+              <TextBlock x:Name="ExitHandoffFailBody" FontSize="12.5" LineHeight="20" Foreground="{ThemeResource TextSecondaryBrush}" TextWrapping="Wrap"
+                         Text="未能确认原厂后台服务已恢复运行。您可以重试交接，或仅强制退出本软件（原厂可能暂不可用）。" />
+              <Border Background="{ThemeResource SurfaceSubtleBrush}" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="1" Padding="12,9">
+                <TextBlock x:Name="ExitHandoffFailDetail" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                           Foreground="{ThemeResource AccentRoseBrush}" TextWrapping="Wrap" Text="" />
+              </Border>
+            </StackPanel>
+
+            <Grid Grid.Row="2" BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,1,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="0.8*" />
+                <ColumnDefinition Width="1.2*" />
+                <ColumnDefinition Width="1.15*" />
+              </Grid.ColumnDefinitions>
+              <Button x:Name="ExitHandoffCancelBtn" Grid.Column="0" Click="ExitHandoffCancel_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+                <TextBlock Text="留在界面" FontSize="12.5" FontWeight="Medium" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button x:Name="ExitHandoffForceBtn" Grid.Column="1" Click="ExitHandoffForce_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      BorderBrush="{ThemeResource HairlineBrush}" BorderThickness="0,0,1,0">
+                <TextBlock Text="仅强制退出（不恢复原厂）" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentRoseBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+              <Button x:Name="ExitHandoffRetryBtn" Grid.Column="2" Click="ExitHandoffRetry_Click" Style="{StaticResource FlushCellButtonStyle}"
+                      Background="{ThemeResource AccentTealWashBrush}">
+                <TextBlock x:Name="ExitHandoffRetryText" Text="重试交接并退出" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AccentTealBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+
       <!-- 7. Startup OEM Console Conflict Modal (Q3 & Q11) -->
       <Grid x:Name="OemConflictBackdrop" Grid.RowSpan="3" Visibility="Collapsed"
             Background="{ThemeResource OverlayBackdropBrush}">

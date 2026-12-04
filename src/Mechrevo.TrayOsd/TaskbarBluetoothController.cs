@@ -33,6 +33,7 @@ internal sealed class TaskbarBluetoothController : IDisposable
     private ConsoleFullState _latestState = new();
     private bool _hasSyncedState;
     private TaskbarBluetoothSettings _settings = new();
+    private long _appliedTaskbarRevision;
     private WirelessUsbOverrideSettings _usbOverrides = new();
     private BluetoothSnapshot _snapshot = new();
     private TaskbarEnvironmentSnapshot? _lastEnv;
@@ -45,6 +46,7 @@ internal sealed class TaskbarBluetoothController : IDisposable
     private bool _pendingRefresh;
     private bool _pendingAllowBleGatt;
     private bool _pendingForceFullUsbProbe;
+    private int _pendingPatchCount;
     private bool _disposed;
 
     public TaskbarBluetoothController(
@@ -62,10 +64,10 @@ internal sealed class TaskbarBluetoothController : IDisposable
         _flyoutForm = new TaskbarBluetoothFlyoutForm();
 
         _widgetForm.ChipLeftClicked += OnChipLeftClicked;
-        _widgetForm.StyleSelected += style => _ = ApplySettingsChangeAsync(_settings with { Style = style });
+        _widgetForm.StyleSelected += style => _ = ApplySettingsPatchAsync(new TaskbarBluetoothSettingsPatch { Style = style });
         _widgetForm.RefreshRequested += () => _ = RefreshBluetoothAsync(allowBleGatt: true);
         _widgetForm.OpenBluetoothPageRequested += () => _openConsolePage("bluetooth");
-        _widgetForm.HideWidgetRequested += () => _ = ApplySettingsChangeAsync(_settings with { Enabled = false });
+        _widgetForm.HideWidgetRequested += () => _ = ApplySettingsPatchAsync(new TaskbarBluetoothSettingsPatch { Enabled = false });
 
         _flyoutForm.RefreshRequested += () => _ = RefreshBluetoothAsync(allowBleGatt: true);
         _flyoutForm.StyleMenuRequested += pt => _widgetForm.ShowQuickStyleContextMenu(pt);
@@ -135,12 +137,36 @@ internal sealed class TaskbarBluetoothController : IDisposable
         _ = RefreshBluetoothAsync(allowBleGatt: true);
     }
 
-    public void SyncFullState(ConsoleFullState state)
+    public void SyncFullState(ConsoleFullState state, bool forceAdoptTaskbar = false)
     {
         if (_disposed) return;
-        _latestState = state;
+        _invokeUi(() => ApplySyncedFullStateOnUi(state, forceAdoptTaskbar));
+    }
+
+    private void ApplySyncedFullStateOnUi(ConsoleFullState state, bool forceAdoptTaskbar)
+    {
+        if (_disposed) return;
+        long incomingRev = state.Preferences.TaskbarBluetoothRevision;
+        bool staleTaskbarSnapshot = !forceAdoptTaskbar && (_pendingPatchCount > 0 || incomingRev < _appliedTaskbarRevision);
+
+        _latestState = staleTaskbarSnapshot
+            ? state with
+            {
+                Preferences = state.Preferences with
+                {
+                    TaskbarBluetooth = _settings,
+                    TaskbarBluetoothRevision = _appliedTaskbarRevision
+                }
+            }
+            : state;
         _hasSyncedState = true;
-        var next = (state.Preferences.TaskbarBluetooth ?? new TaskbarBluetoothSettings()).Normalized();
+
+        var next = staleTaskbarSnapshot
+            ? _settings
+            : (state.Preferences.TaskbarBluetooth ?? new TaskbarBluetoothSettings()).Normalized();
+        if (!staleTaskbarSnapshot)
+            _appliedTaskbarRevision = incomingRev;
+
         var nextOverrides = (state.Preferences.WirelessUsbOverrides ?? new WirelessUsbOverrideSettings()).Normalized();
         bool overridesChanged =
             !nextOverrides.IncludedHardwareKeys.SequenceEqual(_usbOverrides.IncludedHardwareKeys, StringComparer.OrdinalIgnoreCase) ||
@@ -153,14 +179,11 @@ internal sealed class TaskbarBluetoothController : IDisposable
         {
             bool turnedOn = !_settings.Enabled && next.Enabled;
             _settings = next;
-            _invokeUi(() =>
-            {
-                if (!_settings.Enabled && _flyoutForm.Visible)
-                    _flyoutForm.Hide();
-                UpdateLayoutAndVisibility();
-                if (turnedOn || (overridesChanged && _settings.Enabled))
-                    _ = RefreshBluetoothAsync(allowBleGatt: true);
-            });
+            if (!_settings.Enabled && _flyoutForm.Visible)
+                _flyoutForm.Hide();
+            UpdateLayoutAndVisibility();
+            if (turnedOn || (overridesChanged && _settings.Enabled))
+                _ = RefreshBluetoothAsync(allowBleGatt: true);
         }
     }
 
@@ -197,13 +220,14 @@ internal sealed class TaskbarBluetoothController : IDisposable
     {
         var st = ConsoleStateStore.TryReadSnapshot(ConsolePaths.StateFilePath);
         if (st is not null)
-            SyncFullState(st);
+            ApplySyncedFullStateOnUi(st, forceAdoptTaskbar: false);
     }
 
-    private async Task ApplySettingsChangeAsync(TaskbarBluetoothSettings updated)
+    private async Task ApplySettingsPatchAsync(TaskbarBluetoothSettingsPatch taskbarPatch)
     {
-        var normalized = updated.Normalized();
+        var normalized = taskbarPatch.ApplyTo(_settings);
         _settings = normalized;
+        _pendingPatchCount++;
 
         if (!_hasSyncedState)
         {
@@ -215,9 +239,6 @@ internal sealed class TaskbarBluetoothController : IDisposable
             }
         }
 
-        var nextPrefs = (_latestState.Preferences ?? new AppPreferences()) with { TaskbarBluetooth = normalized };
-        _latestState = _latestState with { Preferences = nextPrefs };
-
         _invokeUi(() =>
         {
             if (!_settings.Enabled && _flyoutForm.Visible)
@@ -225,24 +246,32 @@ internal sealed class TaskbarBluetoothController : IDisposable
             UpdateLayoutAndVisibility();
         });
 
-        // Persist through elevated service IPC only after a valid state sync; otherwise use narrow atomic update
-        if (!_sandboxWirelessOnly && _hasSyncedState)
+        TaskbarPatchPersistenceResult result;
+        try
         {
-            try
-            {
-                var resp = await _ipc.SendAsync(IpcConstants.CmdUpdatePreferences, nextPrefs, 900);
-                if (resp is { Success: true })
-                    return;
-            }
-            catch { }
+            result = await TaskbarBluetoothPersistence.PersistPatchAsync(
+                taskbarPatch,
+                ConsolePaths.StateFilePath,
+                offlineOnly: _sandboxWirelessOnly,
+                sendPatchAsync: patch => _ipc.SendDetailedAsync(IpcConstants.CmdPatchPreferences, patch, connectTimeoutMs: 450, totalTimeoutMs: 1500),
+                queryStateAsync: () => _ipc.SendDetailedAsync(IpcConstants.CmdGetFullState, null, connectTimeoutMs: 450, totalTimeoutMs: 1500));
+        }
+        finally
+        {
+            _pendingPatchCount = Math.Max(0, _pendingPatchCount - 1);
         }
 
-        await Task.Run(() => ConsoleStateStore.TryUpdateAtomic(
-            ConsolePaths.StateFilePath,
-            existing => existing with
-            {
-                Preferences = (existing.Preferences ?? new AppPreferences()) with { TaskbarBluetooth = normalized }
-            }));
+        if (_pendingPatchCount > 0)
+            return;
+
+        if (result.AuthoritativeState is { } authState)
+        {
+            SyncFullState(authState, forceAdoptTaskbar: true);
+            return;
+        }
+
+        if (result.Outcome != TaskbarPatchPersistenceOutcome.AppliedByService)
+            ReloadSettingsFromDisk();
     }
 
     private void StartBluetoothWatchers()

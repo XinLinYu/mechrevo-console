@@ -115,11 +115,8 @@ internal static class Program
         return true;
     }
 
-    private static string ReadPersistedExperimentalFingerprint()
-    {
-        var st = ConsoleStateStore.TryReadSnapshot(ConsolePaths.StateFilePath);
-        return st?.Preferences?.ExperimentalCompatibilityFingerprint ?? "";
-    }
+    private static string ReadPersistedExperimentalFingerprint() =>
+        ConsoleStateStore.TryReadAuthoritativeExperimentalFingerprint(ConsolePaths.StateFilePath);
 
     private static void ExportTaskbarPreviewSheets(string outDir)
     {
@@ -297,8 +294,21 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
                 ConsoleFullState? st = null;
                 if (stResp is { Success: true, PayloadJson: not null })
                     st = JsonSerializer.Deserialize<ConsoleFullState>(stResp.PayloadJson);
-                else
+                if (st is null)
+                {
                     st = ConsoleStateStore.TryReadSnapshot(_configPath);
+                    if (st is not null &&
+                        st.Capabilities.IsCompatibilityEvaluated &&
+                        st.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked)
+                    {
+                        string authFp = ConsoleStateStore.TryReadAuthoritativeExperimentalFingerprint(_configPath);
+                        if (string.IsNullOrWhiteSpace(authFp))
+                        {
+                            InvokeUi(ExitThread);
+                            break;
+                        }
+                    }
+                }
 
                 if (st is not null)
                 {
@@ -559,20 +569,9 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
         if (_completeExiting) return;
         _completeExiting = true;
 
-        try
-        {
-            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-            _cts.Cancel();
-            _sandboxExitEvent?.Dispose();
-            _taskbarBtController.Dispose();
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-            _osdForm.Dispose();
-        }
-        catch { }
-
         if (_sandboxWirelessOnly)
         {
+            DisposeTrayResourcesForExit();
             string expectedConsole = ResolveSandboxSiblingConsoleExePath();
             _ = Task.Run(() =>
             {
@@ -603,12 +602,49 @@ internal sealed class TrayOsdApplicationContext : ApplicationContext
             return;
         }
 
-        // Unified Complete Exit (ADR-0010): cleanly stop MechrevoConsoleService + kill all Console & sibling TrayOsd instances, then hard-exit self.
+        // ADR-0015 hard gate: verify OEM handoff BEFORE hiding tray or terminating processes.
         _ = Task.Run(() =>
         {
-            try { OemTakeoverManager.TerminateAllAppProcesses(excludeCurrentProcess: true); } catch { }
+            var res = OemTakeoverManager.TerminateAllAppProcessesDetailed(excludeCurrentProcess: true, forceExit: false);
+            if (!res.ShouldExitApp)
+            {
+                _completeExiting = false;
+                string errDetail = string.IsNullOrWhiteSpace(res.Message)
+                    ? "原厂后台服务未能确认恢复，已阻止静默退出；请打开主界面重试或强制退出。"
+                    : res.Message;
+                WindowsToastNotifier.ShowNotification("彻底退出已拦截", errDetail, "complete-exit");
+                ShowOsdOnUi(new HardwareOsdEvent
+                {
+                    Title = "彻底退出未能确认原厂交接",
+                    Subtitle = errDetail,
+                    AccentHex = "#F43F5E"
+                });
+                return;
+            }
+
+            if (res.Readiness is OemHandoffReadiness.ServiceRunningNoListener or OemHandoffReadiness.ListenerDetectedUnverified)
+            {
+                WindowsToastNotifier.ShowNotification("机械革命控制台已彻底退出", res.Message, "complete-exit");
+            }
+
+            InvokeUi(DisposeTrayResourcesForExit);
             Environment.Exit(0);
         });
+    }
+
+    private void DisposeTrayResourcesForExit()
+    {
+        try
+        {
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            _cts.Cancel();
+            _sandboxExitEvent?.Dispose();
+            _taskbarBtController.Dispose();
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _osdForm.Dispose();
+        }
+        catch { }
     }
 
     protected override void ExitThreadCore()

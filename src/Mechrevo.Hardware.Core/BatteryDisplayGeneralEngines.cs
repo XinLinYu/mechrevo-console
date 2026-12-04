@@ -3,9 +3,17 @@ using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
 using Mechrevo.Contracts;
+using Microsoft.Win32;
 using Windows.Devices.Radios;
 
 namespace Mechrevo.Hardware.Core;
+
+public enum LivePowerSourceState
+{
+    AcOnline = 0,
+    OnBattery = 1,
+    Unknown = 2
+}
 
 public sealed class BatteryEngine
 {
@@ -131,6 +139,24 @@ public sealed class BatteryEngine
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+    /// <summary>
+    /// Fast, zero-privilege, non-cached OS power source query via Win32 GetSystemPowerStatus.
+    /// Returns Unknown (never silently AcOnline) when the API fails or reports ACLineStatus == 255.
+    /// </summary>
+    public static LivePowerSourceState ReadLivePowerSource()
+    {
+        try
+        {
+            if (GetSystemPowerStatus(out var sps))
+            {
+                if (sps.ACLineStatus == 1) return LivePowerSourceState.AcOnline;
+                if (sps.ACLineStatus == 0) return LivePowerSourceState.OnBattery;
+            }
+        }
+        catch { }
+        return LivePowerSourceState.Unknown;
+    }
 
     public (int Percent, bool AcOnline, double Watts, double VoltageV, double TempC, double DesignWh, double FullWh, double HealthPct, int Cycles, bool Abnormal) ReadTelemetry()
     {
@@ -704,6 +730,11 @@ public sealed class DisplayColorEngine
     }
 }
 
+public sealed record ActiveDisplayPathInfo(
+    bool IsInternalPanel,
+    string AdapterName,
+    string OutputTechnologyLabel);
+
 public sealed record DisplayGpuTopologyInfo(
     MuxDisplayMode InferredMuxMode,
     string Summary,
@@ -714,19 +745,67 @@ public sealed record DisplayGpuTopologyInfo(
 public sealed record MuxStateReadResult(
     MuxDisplayMode Mode,
     HardwareItemStatus Status,
+    MuxSwitchCapability SwitchCapability,
     string Reason,
     byte? RawCode,
-    UefiReadResult UefiResult);
+    UefiReadResult UefiResult,
+    MuxDisplayMode? PendingRebootMode = null);
+
+public enum MuxSelectionAction
+{
+    SwitchToTarget = 0,
+    CancelPendingSwitch = 1,
+    AlreadyActive = 2,
+    AlreadyPending = 3
+}
 
 public sealed record MuxOperationResult(
     bool Success,
     MuxFailureKind FailureKind,
     string Message);
 
+public enum HardwareSwitchWriteOutcome
+{
+    AlreadyMatched = 0,
+    AppliedAndVerified = 1,
+    ReadFailed = 2,
+    WriteFailed = 3,
+    ReadbackMismatch = 4
+}
+
+public readonly record struct HardwareSwitchWriteResult(
+    HardwareSwitchWriteOutcome Outcome,
+    bool? ObservedValue = null)
+{
+    public bool Succeeded => Outcome is HardwareSwitchWriteOutcome.AlreadyMatched or HardwareSwitchWriteOutcome.AppliedAndVerified;
+}
+
+public sealed record EcFlagsReadResult(
+    bool? WinKeyLocked,
+    bool? UsbSleepChargeEnabled,
+    bool? FnKeyLocked,
+    bool? AcRecoveryEnabled,
+    bool? TouchpadEnabled)
+{
+    public bool AllCoreFlagsRead =>
+        WinKeyLocked.HasValue &&
+        UsbSleepChargeEnabled.HasValue &&
+        FnKeyLocked.HasValue &&
+        AcRecoveryEnabled.HasValue;
+}
+
 public sealed class GeneralDevicesEngine
 {
     private readonly IEcTransport _ec;
     private readonly IUefiTransport _uefi;
+
+    private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+    private const uint DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
+    private const uint DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME = 4;
+    private const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS = 6;
+    private const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED = 11;
+    private const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED = 13;
+    private const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL = 0x80000000;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DISPLAY_DEVICE_INFO
@@ -739,8 +818,89 @@ public sealed class GeneralDevicesEngine
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_RATIONAL
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_TARGET_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DISPLAYCONFIG_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+        public int targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_INFO
+    {
+        public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+        public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_MODE_INFO
+    {
+        public uint infoType;
+        public uint id;
+        public LUID adapterId;
+        public ulong payload0;
+        public ulong payload1;
+        public ulong payload2;
+        public ulong payload3;
+        public ulong payload4;
+        public ulong payload5;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+    {
+        public uint type;
+        public uint size;
+        public LUID adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAYCONFIG_ADAPTER_NAME
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string adapterDevicePath;
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICE_INFO lpDisplayDevice, uint dwFlags);
+    [DllImport("user32.dll")] private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+    [DllImport("user32.dll")] private static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+    [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_ADAPTER_NAME requestPacket);
+
+    private bool _amdPureIgpuObservedOnCurrentBoot;
 
     public GeneralDevicesEngine(IEcTransport ec, IUefiTransport uefi)
     {
@@ -760,14 +920,28 @@ public sealed class GeneralDevicesEngine
         return false;
     }
 
-    public bool SetUsbSleepCharge(bool enabled)
+    public bool SetUsbSleepCharge(bool enabled) => SetUsbSleepChargeVerified(enabled).Succeeded;
+
+    public HardwareSwitchWriteResult SetUsbSleepChargeVerified(bool enabled)
     {
-        if (_ec.TryReadByte(EcRegisterMap.TriggerByte, out byte trig))
-        {
-            trig = enabled ? (byte)(trig | 0x10) : (byte)(trig & 0xEF);
-            return _ec.TryWriteByte(EcRegisterMap.TriggerByte, trig);
-        }
-        return false;
+        if (!_ec.IsAvailable || !_ec.TryReadByte(EcRegisterMap.TriggerByte, out byte trig))
+            return new HardwareSwitchWriteResult(HardwareSwitchWriteOutcome.ReadFailed);
+
+        bool current = (trig & 0x10) != 0;
+        if (current == enabled)
+            return new HardwareSwitchWriteResult(HardwareSwitchWriteOutcome.AlreadyMatched, current);
+
+        byte target = enabled ? (byte)(trig | 0x10) : (byte)(trig & 0xEF);
+        if (!_ec.TryWriteByte(EcRegisterMap.TriggerByte, target))
+            return new HardwareSwitchWriteResult(HardwareSwitchWriteOutcome.WriteFailed, current);
+
+        if (!_ec.TryReadByte(EcRegisterMap.TriggerByte, out byte readBack))
+            return new HardwareSwitchWriteResult(HardwareSwitchWriteOutcome.ReadbackMismatch);
+
+        bool actual = (readBack & 0x10) != 0;
+        return actual == enabled
+            ? new HardwareSwitchWriteResult(HardwareSwitchWriteOutcome.AppliedAndVerified, actual)
+            : new HardwareSwitchWriteResult(HardwareSwitchWriteOutcome.ReadbackMismatch, actual);
     }
 
     public bool SetTouchpadEcFlag(bool enabled)
@@ -837,33 +1011,149 @@ public sealed class GeneralDevicesEngine
         return (false, false, "当前机型固件未开放接通电源自动开机通道。");
     }
 
-    public bool TryReadEcFlags(out bool winKeyLocked, out bool usbSleepCharge, out bool fnKeyLocked, out bool acRecovery)
+    public EcFlagsReadResult ReadEcFlagsDetailed()
     {
-        winKeyLocked = false;
-        usbSleepCharge = false;
-        fnKeyLocked = false;
-        acRecovery = false;
-        if (!_ec.IsAvailable) return false;
-        if (_ec.TryReadByte(EcRegisterMap.StatusByte, out byte st)) winKeyLocked = (st & 0x01) != 0;
-        if (_ec.TryReadByte(EcRegisterMap.TriggerByte, out byte tr)) usbSleepCharge = (tr & 0x10) != 0;
-        if (_ec.TryReadByte(EcRegisterMap.BiosOemByte, out byte b1870)) fnKeyLocked = (b1870 & 0x10) != 0;
+        bool? winKeyLocked = null;
+        bool? usbSleepCharge = null;
+        bool? fnKeyLocked = null;
+        bool? acRecovery = null;
+        bool? touchpadEnabled = null;
+
+        if (_ec.IsAvailable)
+        {
+            if (_ec.TryReadByte(EcRegisterMap.StatusByte, out byte st))
+                winKeyLocked = (st & 0x01) != 0;
+            if (_ec.TryReadByte(EcRegisterMap.TriggerByte, out byte tr))
+                usbSleepCharge = (tr & 0x10) != 0;
+            if (_ec.TryReadByte(EcRegisterMap.BiosOemByte, out byte b1870))
+                fnKeyLocked = (b1870 & 0x10) != 0;
+            if (TryReadTouchpadEcEnabled(out bool tp))
+                touchpadEnabled = tp;
+        }
+
         if (_uefi.TryReadStruct(out var nvram, out _) && nvram.ACRecoverySupport == 1)
         {
             acRecovery = nvram.ACRecoveryStatus == 1;
-            return true;
         }
-        if (_ec.TryReadByte(EcRegisterMap.AcRecoveryEc, out byte b1830)) acRecovery = (b1830 & 0x08) != 0;
-        return true;
+        if (!acRecovery.HasValue && _ec.IsAvailable && _ec.TryReadByte(EcRegisterMap.AcRecoveryEc, out byte b1830))
+        {
+            acRecovery = (b1830 & 0x08) != 0;
+        }
+
+        return new EcFlagsReadResult(winKeyLocked, usbSleepCharge, fnKeyLocked, acRecovery, touchpadEnabled);
+    }
+
+    public bool TryReadEcFlags(out bool winKeyLocked, out bool usbSleepCharge, out bool fnKeyLocked, out bool acRecovery)
+    {
+        var res = ReadEcFlagsDetailed();
+        winKeyLocked = res.WinKeyLocked ?? false;
+        usbSleepCharge = res.UsbSleepChargeEnabled ?? false;
+        fnKeyLocked = res.FnKeyLocked ?? false;
+        acRecovery = res.AcRecoveryEnabled ?? false;
+        return res.AllCoreFlagsRead;
     }
 
     public const byte MuxCodeAmdHybrid = 0x00;
     public const byte MuxCodeAmdDiscrete = 0x01;
+    public const byte MuxCodeAmdIgpuOnly = 0x02;
     public const byte MuxCodeMsHybrid = 0x01;
     public const byte MuxCodeDiscreteOnly = 0x02;
     public const byte MuxCodeIntelDynamic = 0x04;
 
     public static bool IsKnownHybridMuxCode(byte rawMode) =>
         rawMode is MuxCodeMsHybrid or MuxCodeIntelDynamic;
+
+    public static bool IsKnownMuxCode(byte rawMode, bool isAmdPlatform)
+    {
+        if (rawMode == 0xFF) return false;
+        if (isAmdPlatform)
+        {
+            return rawMode is MuxCodeAmdHybrid or MuxCodeAmdDiscrete or MuxCodeAmdIgpuOnly;
+        }
+        return rawMode is MuxCodeMsHybrid or MuxCodeDiscreteOnly or MuxCodeIntelDynamic;
+    }
+
+    public static MuxSelectionAction ResolveMuxSelectionAction(
+        MuxDisplayMode currentMode,
+        MuxDisplayMode? pendingMode,
+        MuxDisplayMode targetMode)
+    {
+        if (targetMode == MuxDisplayMode.Unknown)
+            return MuxSelectionAction.AlreadyActive;
+
+        bool hasPendingSwitch =
+            pendingMode is MuxDisplayMode.DiscreteOnly or MuxDisplayMode.HybridDynamic or MuxDisplayMode.IntegratedOnly &&
+            pendingMode.Value != currentMode;
+
+        if (hasPendingSwitch && pendingMode!.Value == targetMode)
+            return MuxSelectionAction.AlreadyPending;
+
+        if (currentMode == targetMode)
+            return hasPendingSwitch
+                ? MuxSelectionAction.CancelPendingSwitch
+                : MuxSelectionAction.AlreadyActive;
+
+        return MuxSelectionAction.SwitchToTarget;
+    }
+
+    public static MuxDisplayMode ResolveSessionDisplayMuxMode(
+        bool isAmdPlatform,
+        MuxDisplayMode backendMode,
+        MuxDisplayMode? backendPendingMode,
+        MuxSwitchCapability capability,
+        DisplayGpuTopologyInfo sessionTopology)
+    {
+        if (sessionTopology.InferredMuxMode != MuxDisplayMode.Unknown)
+            return sessionTopology.InferredMuxMode;
+
+        bool backendConfirmedAmdIgpuOnly =
+            backendMode == MuxDisplayMode.IntegratedOnly ||
+            backendPendingMode == MuxDisplayMode.IntegratedOnly;
+        bool sessionConfirmsAmdIgpuOnly =
+            isAmdPlatform &&
+            backendConfirmedAmdIgpuOnly &&
+            sessionTopology.Summary.Contains("仅集成显卡", StringComparison.Ordinal) &&
+            capability is MuxSwitchCapability.Available or MuxSwitchCapability.NeedsPrivilege;
+        return sessionConfirmsAmdIgpuOnly
+            ? MuxDisplayMode.IntegratedOnly
+            : MuxDisplayMode.Unknown;
+    }
+
+    public static bool IsVerifiedMuxPayload(in UniwillNvramStruct nvram, int rawSize, bool isAmdPlatform, int ecProjectId, string variableName = "")
+    {
+        if (rawSize < NativeUefiTransport.MinimumPayloadSize || rawSize > 4096) return false;
+        bool knownVarName =
+            variableName.Equals(NativeUefiTransport.OemMagicVarName, StringComparison.OrdinalIgnoreCase) ||
+            variableName.Equals(NativeUefiTransport.UniwillVarName, StringComparison.OrdinalIgnoreCase);
+        if (!knownVarName) return false;
+
+        if (nvram.OemBoardSsid == 0xFFFFFFFFu ||
+            nvram.SupportByte == 0xFFFF ||
+            nvram.ProjectID == 0 ||
+            nvram.ProjectID == 0xFF ||
+            nvram.APVersionCheck == 0xFF)
+        {
+            return false;
+        }
+
+        if (ecProjectId > 0 && nvram.ProjectID != ecProjectId)
+        {
+            return false;
+        }
+
+        // Reject empty / zeroed / unpopulated NVRAM tables (e.g. 112B tables missing ProjectID or board headers).
+        int headerSignals =
+            (nvram.OemBoardSsid != 0 ? 1 : 0) +
+            (nvram.SupportByte != 0 ? 1 : 0) +
+            (nvram.APVersionCheck != 0 ? 1 : 0);
+        int requiredHeaderSignals = ecProjectId > 0 ? 1 : 2;
+        if (headerSignals < requiredHeaderSignals)
+        {
+            return false;
+        }
+
+        return IsKnownMuxCode(nvram.OemDisplayMode, isAmdPlatform);
+    }
 
     public static bool IsVirtualDisplayAdapter(string name) =>
         name.Contains("Microsoft Basic Display", StringComparison.OrdinalIgnoreCase) ||
@@ -896,18 +1186,142 @@ public sealed class GeneralDevicesEngine
                name.Contains("AMD", StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool IsInternalOutputTechnology(uint outputTechnology) =>
+        outputTechnology is DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+            or DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+            or DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+            or DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED;
+
+    public static string ExtractPnpInstanceIdFromAdapterDevicePath(string adapterDevicePath)
+    {
+        if (string.IsNullOrWhiteSpace(adapterDevicePath)) return "";
+        string s = adapterDevicePath.Trim();
+        if (s.StartsWith(@"\\?\", StringComparison.Ordinal))
+            s = s[4..];
+        int guidIdx = s.IndexOf("#{", StringComparison.Ordinal);
+        if (guidIdx > 0)
+            s = s[..guidIdx];
+        return s.Replace('#', '\\').Trim();
+    }
+
+    private static string ResolveAdapterProductName(
+        string adapterDevicePath,
+        IReadOnlyDictionary<string, string> wmiPnpToName)
+    {
+        string pnpId = ExtractPnpInstanceIdFromAdapterDevicePath(adapterDevicePath);
+        if (string.IsNullOrEmpty(pnpId)) return "";
+
+        if (wmiPnpToName.TryGetValue(pnpId, out string? exactName) && !string.IsNullOrWhiteSpace(exactName))
+            return exactName;
+
+        // Match exact PCI device+subsys prefix (never vendor-only VEN_1002 / VEN_8086!)
+        int secondSlash = pnpId.IndexOf('\\', pnpId.IndexOf('\\') + 1);
+        string hwPrefix = secondSlash > 0 ? pnpId[..secondSlash] : pnpId;
+        if (hwPrefix.Contains("DEV_", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var kv in wmiPnpToName)
+            {
+                if (kv.Key.StartsWith(hwPrefix, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value))
+                    return kv.Value;
+            }
+        }
+
+        // Fallback: query Windows PnP Enum registry FriendlyName / DeviceDesc for this exact instance
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{pnpId}", writable: false);
+            string raw = key?.GetValue("FriendlyName")?.ToString()
+                         ?? key?.GetValue("DeviceDesc")?.ToString()
+                         ?? "";
+            int semi = raw.LastIndexOf(';');
+            string clean = (semi >= 0 && semi + 1 < raw.Length ? raw[(semi + 1)..] : raw).Trim();
+            if (!string.IsNullOrWhiteSpace(clean))
+                return clean;
+        }
+        catch { }
+
+        return "";
+    }
+
+    private static string FormatOutputTechnology(uint tech) => tech switch
+    {
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL => "INTERNAL",
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED => "eDP",
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS => "LVDS",
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED => "UDI_EMBEDDED",
+        5 => "HDMI",
+        10 => "DP_EXTERNAL",
+        4 => "DVI",
+        15 => "MIRACAST",
+        16 => "INDIRECT_WIRED",
+        17 => "INDIRECT_VIRTUAL",
+        _ => $"TECH_0x{tech:X}"
+    };
+
+    private static List<ActiveDisplayPathInfo> QueryActiveDisplayPaths(
+        IReadOnlyDictionary<string, string> wmiPnpToName,
+        List<string> diagnosticLines)
+    {
+        var results = new List<ActiveDisplayPathInfo>();
+        try
+        {
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount) != 0 || pathCount == 0)
+                return results;
+
+            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+                return results;
+
+            for (int i = 0; i < pathCount; i++)
+            {
+                var p = paths[i];
+                if ((p.flags & DISPLAYCONFIG_PATH_ACTIVE) == 0) continue;
+
+                bool isInternal = IsInternalOutputTechnology(p.targetInfo.outputTechnology);
+                string techLabel = FormatOutputTechnology(p.targetInfo.outputTechnology);
+                string devicePath = "";
+                var adapterReq = new DISPLAYCONFIG_ADAPTER_NAME
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_ADAPTER_NAME>(),
+                        adapterId = p.sourceInfo.adapterId,
+                        id = 0
+                    }
+                };
+                if (DisplayConfigGetDeviceInfo(ref adapterReq) == 0)
+                {
+                    devicePath = adapterReq.adapterDevicePath?.Trim() ?? "";
+                }
+
+                string adapterName = ResolveAdapterProductName(devicePath, wmiPnpToName);
+                results.Add(new ActiveDisplayPathInfo(isInternal, adapterName, techLabel));
+                diagnosticLines.Add($"Path[{i}]=Internal:{isInternal} | Tech={techLabel} | Adapter={(string.IsNullOrEmpty(adapterName) ? "(unresolved)" : adapterName)}");
+            }
+        }
+        catch { }
+        return results;
+    }
+
     public static DisplayGpuTopologyInfo ProbeOsDisplayGpuTopology()
     {
         var lines = new List<string>();
         var activeDiscrete = new List<string>();
         var activeIntegrated = new List<string>();
+        var wmiPnpToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
-            using var gpu = new ManagementObjectSearcher("SELECT Name, ConfigManagerErrorCode, Status FROM Win32_VideoController");
+            using var gpu = new ManagementObjectSearcher("SELECT Name, PNPDeviceID, ConfigManagerErrorCode, Status FROM Win32_VideoController");
             foreach (ManagementObject o in gpu.Get())
             {
                 string name = o["Name"]?.ToString()?.Trim() ?? "";
+                string pnpId = o["PNPDeviceID"]?.ToString()?.Trim() ?? "";
+                if (!string.IsNullOrWhiteSpace(pnpId) && !string.IsNullOrWhiteSpace(name))
+                    wmiPnpToName[pnpId] = name;
+
                 if (string.IsNullOrWhiteSpace(name) || IsVirtualDisplayAdapter(name)) continue;
                 int errCode = o["ConfigManagerErrorCode"] is null ? 0 : Convert.ToInt32(o["ConfigManagerErrorCode"]);
                 string status = o["Status"]?.ToString()?.Trim() ?? "";
@@ -920,6 +1334,9 @@ public sealed class GeneralDevicesEngine
             }
         }
         catch { }
+
+        // Primary authoritative path: QueryDisplayConfig active paths (locks onto built-in internal panel!)
+        var activePaths = QueryActiveDisplayPaths(wmiPnpToName, lines);
 
         string primaryAdapterString = "";
         try
@@ -942,21 +1359,89 @@ public sealed class GeneralDevicesEngine
 
         string dGpu = activeDiscrete.FirstOrDefault() ?? "";
         string iGpu = activeIntegrated.FirstOrDefault() ?? "";
+        var (inferred, summary) = InferMuxFromInternalDisplayPaths(activeDiscrete, activeIntegrated, activePaths, primaryAdapterString);
+        return new DisplayGpuTopologyInfo(inferred, summary, iGpu, dGpu, lines);
+    }
 
-        if (!string.IsNullOrEmpty(dGpu) && string.IsNullOrEmpty(iGpu))
+    /// <summary>
+    /// Authoritative internal-panel active-path MUX inference:
+    /// 1. When active internal panel path(s) exist (eDP/LVDS/INTERNAL), classifies ONLY from the resolved
+    ///    full adapter product name (never vendor ID VEN_1002/VEN_8086 alone, never external primary monitor).
+    /// 2. When no active internal panel path is available (QueryDisplayConfig failed/empty, lid closed,
+    ///    external-only display, or Session 0) and both GPUs exist, ALWAYS returns Unknown — NEVER substitutes
+    ///    the primary monitor (legacyPrimaryAdapterString) for the built-in panel.
+    /// 3. Single-dGPU hardware with iGPU physically absent (hasDiscrete && !hasIntegrated) returns DiscreteOnly.
+    /// 4. Virtual or unrecognized adapters (e.g. Microsoft Basic Display Adapter) ALWAYS return Unknown.
+    /// </summary>
+    public static (MuxDisplayMode Mode, string Summary) InferMuxFromInternalDisplayPaths(
+        IReadOnlyList<string> activeDiscreteGpus,
+        IReadOnlyList<string> activeIntegratedGpus,
+        IReadOnlyList<ActiveDisplayPathInfo> activePaths,
+        string legacyPrimaryAdapterString = "")
+    {
+        bool hasDiscrete = activeDiscreteGpus.Count > 0;
+        bool hasIntegrated = activeIntegratedGpus.Count > 0;
+
+        if (activePaths.Count > 0)
         {
-            return new DisplayGpuTopologyInfo(MuxDisplayMode.DiscreteOnly, "独立显卡直连输出", "", dGpu, lines);
+            var internalPaths = activePaths.Where(p => p.IsInternalPanel).ToList();
+            if (internalPaths.Count > 0)
+            {
+                foreach (var path in internalPaths)
+                {
+                    if (string.IsNullOrWhiteSpace(path.AdapterName) || IsVirtualDisplayAdapter(path.AdapterName))
+                        continue;
+                    if (IsDiscreteGpuName(path.AdapterName))
+                        return (MuxDisplayMode.DiscreteOnly, "独立显卡直连内屏");
+                    if (IsIntegratedGpuName(path.AdapterName))
+                        return hasDiscrete
+                            ? (MuxDisplayMode.HybridDynamic, "核显驱动内屏 · 混合输出")
+                            : (MuxDisplayMode.Unknown, "仅集成显卡");
+                }
+                // Internal panel active, but adapter is virtual/basic or unresolved model name -> NEVER guess Hybrid!
+                return (MuxDisplayMode.Unknown, "");
+            }
         }
 
-        if (!string.IsNullOrEmpty(dGpu) && !string.IsNullOrEmpty(iGpu))
+        // No active internal panel path available (QueryDisplayConfig failed/empty, lid closed, or external-only):
+        // never use legacyPrimaryAdapterString (which may be an external primary monitor) to infer internal MUX.
+        if (hasDiscrete && !hasIntegrated)
+            return (MuxDisplayMode.DiscreteOnly, "仅独立显卡在位 · 独显直连");
+
+        if (!hasDiscrete && hasIntegrated)
+            return (MuxDisplayMode.Unknown, "仅集成显卡");
+
+        return (MuxDisplayMode.Unknown, "");
+    }
+
+    /// <summary>
+    /// Fallback topology inference when QueryDisplayConfig has no paths (e.g. headless Session 0).
+    /// Returns HybridDynamic ONLY when primaryAdapterString explicitly matches IsIntegratedGpuName;
+    /// empty, virtual (Microsoft Basic Display Adapter), or unrecognized strings return Unknown.
+    /// </summary>
+    public static (MuxDisplayMode Mode, string Summary) InferMuxFromTopology(
+        string dGpuName,
+        string iGpuName,
+        string primaryAdapterString)
+    {
+        if (!string.IsNullOrEmpty(dGpuName) && string.IsNullOrEmpty(iGpuName))
+            return (MuxDisplayMode.DiscreteOnly, "独立显卡直连输出");
+
+        if (!string.IsNullOrEmpty(dGpuName) && !string.IsNullOrEmpty(iGpuName))
         {
-            bool primaryOnDiscrete = !string.IsNullOrEmpty(primaryAdapterString) && IsDiscreteGpuName(primaryAdapterString);
-            return primaryOnDiscrete
-                ? new DisplayGpuTopologyInfo(MuxDisplayMode.DiscreteOnly, "独立显卡直连主屏", iGpu, dGpu, lines)
-                : new DisplayGpuTopologyInfo(MuxDisplayMode.HybridDynamic, "核显与独显混合输出", iGpu, dGpu, lines);
+            if (string.IsNullOrWhiteSpace(primaryAdapterString) || IsVirtualDisplayAdapter(primaryAdapterString))
+                return (MuxDisplayMode.Unknown, "");
+
+            if (IsDiscreteGpuName(primaryAdapterString))
+                return (MuxDisplayMode.DiscreteOnly, "独立显卡直连主屏");
+
+            if (IsIntegratedGpuName(primaryAdapterString))
+                return (MuxDisplayMode.HybridDynamic, "核显与独显混合输出");
+
+            return (MuxDisplayMode.Unknown, "");
         }
 
-        return new DisplayGpuTopologyInfo(MuxDisplayMode.Unknown, string.IsNullOrEmpty(iGpu) ? "" : "仅集成显卡", iGpu, dGpu, lines);
+        return (MuxDisplayMode.Unknown, string.IsNullOrEmpty(iGpuName) ? "" : "仅集成显卡");
     }
 
     public static MuxDisplayMode DecodeMuxCode(byte rawMode, bool isAmdPlatform)
@@ -968,6 +1453,7 @@ public sealed class GeneralDevicesEngine
             {
                 MuxCodeAmdHybrid => MuxDisplayMode.HybridDynamic,
                 MuxCodeAmdDiscrete => MuxDisplayMode.DiscreteOnly,
+                MuxCodeAmdIgpuOnly => MuxDisplayMode.IntegratedOnly,
                 _ => MuxDisplayMode.Unknown
             };
         }
@@ -997,24 +1483,149 @@ public sealed class GeneralDevicesEngine
     public MuxStateReadResult ReadMuxState(
         bool isAmdPlatform,
         bool isElevatedContext,
-        DisplayGpuTopologyInfo? topologyOverride = null)
+        DisplayGpuTopologyInfo? topologyOverride = null,
+        bool isMuxWriteChannelVerified = false,
+        bool verifyPayload = false,
+        int ecProjectId = 0)
     {
-        if (_uefi.TryReadStruct(out var nvram, out int rawSize))
+        // Dimension 1 (Current Active Output): ALWAYS authoritative from built-in internal panel active path!
+        // UEFI NVRAM OemDisplayMode is a boot-time configuration value and MUST NEVER overwrite actual internal output.
+        var topology = topologyOverride ?? ProbeOsDisplayGpuTopology();
+        var currentOutput = topology.InferredMuxMode;
+
+        var rawRes = _uefi.TryReadRawBytesDetailed(out byte[] rawBytes);
+        bool hasRawPayload = rawRes.Success &&
+                             rawBytes.Length >= NativeUefiTransport.MinimumPayloadSize &&
+                             rawBytes.Length == rawRes.RawSize;
+        UniwillNvramStruct nvram = default;
+        int rawSize = 0;
+        bool uefiStructOk = false;
+        string activeVarName = string.IsNullOrWhiteSpace(rawRes.VariableName)
+            ? _uefi.ActiveVariableName
+            : rawRes.VariableName;
+        if (hasRawPayload)
         {
-            var decoded = DecodeMuxCode(nvram.OemDisplayMode, isAmdPlatform);
-            if (nvram.OemDisplayMode != 0xFF && decoded != MuxDisplayMode.Unknown)
-            {
-                return new MuxStateReadResult(
-                    decoded,
-                    HardwareItemStatus.Available,
-                    "",
-                    nvram.OemDisplayMode,
-                    new UefiReadResult(true, rawSize, 0, UefiFailureKind.None, rawSize));
-            }
+            rawSize = rawBytes.Length;
+            uefiStructOk = NativeUefiTransport.TryDecodeStruct(rawBytes, out nvram);
+        }
+        if (!hasRawPayload && !verifyPayload)
+        {
+            uefiStructOk = _uefi.TryReadStruct(out nvram, out rawSize);
+            activeVarName = string.IsNullOrWhiteSpace(activeVarName) ? _uefi.ActiveVariableName : activeVarName;
+        }
+        UefiReadResult uefiRes = uefiStructOk
+            ? new UefiReadResult(true, rawSize, 0, UefiFailureKind.None, rawSize, activeVarName)
+            : (rawRes.Success && rawRes.RawSize < NativeUefiTransport.MinimumPayloadSize
+                ? rawRes with { Success = false, FailureKind = UefiFailureKind.TooSmallPayload }
+                : rawRes);
+
+        bool effectiveWriteVerified = isMuxWriteChannelVerified &&
+                                      (!verifyPayload ||
+                                       (uefiStructOk &&
+                                        IsVerifiedMuxPayload(nvram, rawSize, isAmdPlatform, ecProjectId, activeVarName)));
+
+        byte? rawCode = uefiStructOk && nvram.OemDisplayMode != 0xFF ? nvram.OemDisplayMode : null;
+        bool hasKnownRawCode = rawCode.HasValue && IsKnownMuxCode(rawCode.Value, isAmdPlatform);
+        MuxDisplayMode uefiDecoded = rawCode.HasValue
+            ? DecodeMuxCode(rawCode.Value, isAmdPlatform)
+            : MuxDisplayMode.Unknown;
+
+        if (currentOutput is MuxDisplayMode.HybridDynamic or MuxDisplayMode.DiscreteOnly)
+        {
+            _amdPureIgpuObservedOnCurrentBoot = false;
         }
 
-        var uefiRes = _uefi.TryReadRawBytesDetailed(out _);
-        var topology = topologyOverride ?? ProbeOsDisplayGpuTopology();
+        bool uefiConfirmsAmdIgpuOnly = isAmdPlatform && uefiStructOk && rawCode == MuxCodeAmdIgpuOnly;
+        if (uefiConfirmsAmdIgpuOnly &&
+            effectiveWriteVerified &&
+            currentOutput == MuxDisplayMode.Unknown &&
+            topology.Summary.Contains("仅集成显卡", StringComparison.Ordinal))
+        {
+            _amdPureIgpuObservedOnCurrentBoot = true;
+        }
+
+        // AMD Pure iGPU active state: require UEFI 0x02 (either currently or previously observed in this boot session)
+        // in addition to iGPU-only OS enumeration. Never infer Pure iGPU in Hybrid mode when dGPU simply failed to enumerate.
+        bool isAmdPureIgpuActive =
+            isAmdPlatform &&
+            effectiveWriteVerified &&
+            currentOutput == MuxDisplayMode.Unknown &&
+            topology.Summary.Contains("仅集成显卡", StringComparison.Ordinal) &&
+            uefiStructOk &&
+            hasKnownRawCode &&
+            (uefiConfirmsAmdIgpuOnly || _amdPureIgpuObservedOnCurrentBoot);
+        if (isAmdPureIgpuActive)
+        {
+            currentOutput = MuxDisplayMode.IntegratedOnly;
+        }
+
+        // Dimension 2 (Pending Reboot Target): Only trusted when this platform's UEFI MUX write channel is verified.
+        MuxDisplayMode? pendingRebootMode = effectiveWriteVerified &&
+                                            uefiDecoded != MuxDisplayMode.Unknown &&
+                                            uefiDecoded != currentOutput
+            ? uefiDecoded
+            : null;
+
+        // Dimension 3 (Software Switch Capability): "UEFI readable" alone NEVER implies "switchable"!
+        // Requires BOTH verified hardware write channel AND elevated write privilege.
+        if (uefiStructOk && hasKnownRawCode)
+        {
+            byte knownCode = rawCode!.Value;
+            bool isAmdIgpuOnly = isAmdPlatform && knownCode == MuxCodeAmdIgpuOnly;
+            if (effectiveWriteVerified && isElevatedContext)
+            {
+                string igpuNote = isAmdIgpuOnly
+                    ? "当前主板启动配置为纯核显（0x02），可切换为混合输出或独显直连（重启生效）"
+                    : "";
+                RuntimeDiagnosticLog.Write(
+                    "MUX",
+                    $"ReadMuxState actualOutput={currentOutput} pendingUefi={uefiDecoded} isAmd={isAmdPlatform} elevated=True writeVerified=True var={activeVarName} rawSize={rawSize} rawCode=0x{knownCode:X2} pid={nvram.ProjectID} ssid=0x{nvram.OemBoardSsid:X8} sup=0x{nvram.SupportByte:X4} apv={nvram.APVersionCheck} -> capability=Available");
+                return new MuxStateReadResult(
+                    currentOutput,
+                    HardwareItemStatus.Available,
+                    MuxSwitchCapability.Available,
+                    igpuNote,
+                    rawCode,
+                    uefiRes,
+                    pendingRebootMode);
+            }
+
+            if (effectiveWriteVerified && !isElevatedContext)
+            {
+                const string privReason = "已读取主板显卡配置，但写入切换需要后台独立硬件服务或管理员权限。";
+                RuntimeDiagnosticLog.Write(
+                    "MUX",
+                    $"ReadMuxState actualOutput={currentOutput} pendingUefi={uefiDecoded} elevated=False writeVerified=True rawCode=0x{knownCode:X2} -> capability=NeedsPrivilege");
+                return new MuxStateReadResult(
+                    currentOutput,
+                    HardwareItemStatus.UnavailableRetryable,
+                    MuxSwitchCapability.NeedsPrivilege,
+                    privReason,
+                    rawCode,
+                    uefiRes,
+                    pendingRebootMode);
+            }
+
+            const string unverifiedWriteReason = "本机型软件显卡切换写入通道尚未验证接入（当前仅可读内屏状态，可前往原厂控制台或 BIOS 调整）";
+            RuntimeDiagnosticLog.Write(
+                "MUX",
+                $"ReadMuxState actualOutput={currentOutput} uefiReadableRaw=0x{knownCode:X2} isAmd={isAmdPlatform} elevated={isElevatedContext} writeVerified=False -> capability=ChannelNotIntegrated");
+            return new MuxStateReadResult(
+                currentOutput,
+                currentOutput != MuxDisplayMode.Unknown ? HardwareItemStatus.ViewOnly : HardwareItemStatus.Unsupported,
+                MuxSwitchCapability.ChannelNotIntegrated,
+                unverifiedWriteReason,
+                rawCode,
+                uefiRes,
+                PendingRebootMode: null);
+        }
+
+        if (uefiStructOk)
+        {
+            RuntimeDiagnosticLog.Write(
+                "MUX",
+                $"ReadMuxState uefiStructRead=True rawSize={rawSize} rawCode=0x{nvram.OemDisplayMode:X2} decoded={uefiDecoded} isAmd={isAmdPlatform} actualOutput={currentOutput}");
+        }
 
         bool isPrivilegeBlocked =
             uefiRes.FailureKind == UefiFailureKind.PrivilegeDenied ||
@@ -1024,33 +1635,49 @@ public sealed class GeneralDevicesEngine
 
         if (isPrivilegeBlocked)
         {
-            string privReason = topology.InferredMuxMode != MuxDisplayMode.Unknown
-                ? "已识别本机显卡输出，但读取固件切换通道需要管理员或独立硬件服务权限。"
-                : "需要管理员或独立硬件服务权限以读取当前显卡输出模式。";
+            string privReason = currentOutput != MuxDisplayMode.Unknown
+                ? "已识别内屏当前输出，但探测/写入软件切换通道需要后台独立硬件服务或管理员权限。"
+                : "需要后台独立硬件服务或管理员权限以读取当前显卡切换通道。";
+            RuntimeDiagnosticLog.Write(
+                "MUX",
+                $"ReadMuxState source=PrivilegeBlocked isAmd={isAmdPlatform} elevated={isElevatedContext} uefiErr={uefiRes.Win32Error} failKind={uefiRes.FailureKind} rawSize={uefiRes.RawSize} actualOutput={currentOutput} -> capability=NeedsPrivilege");
             return new MuxStateReadResult(
-                topology.InferredMuxMode,
+                currentOutput,
                 HardwareItemStatus.UnavailableRetryable,
+                MuxSwitchCapability.NeedsPrivilege,
                 privReason,
                 null,
-                uefiRes);
+                uefiRes,
+                PendingRebootMode: null);
         }
 
-        if (topology.InferredMuxMode != MuxDisplayMode.Unknown)
+        if (currentOutput != MuxDisplayMode.Unknown)
         {
+            const string channelNotIntegratedReason = "本软件暂未接入此机型切换通道（可前往原厂控制台或 BIOS 调整）";
+            RuntimeDiagnosticLog.Write(
+                "MUX",
+                $"ReadMuxState source=InternalPathOnly isAmd={isAmdPlatform} elevated={isElevatedContext} uefiErr={uefiRes.Win32Error} failKind={uefiRes.FailureKind} rawSize={uefiRes.RawSize} actualOutput={currentOutput} topoSummary=\"{topology.Summary}\" -> capability=ChannelNotIntegrated");
             return new MuxStateReadResult(
-                topology.InferredMuxMode,
+                currentOutput,
                 HardwareItemStatus.ViewOnly,
-                "暂不支持软件切换（可前往 BIOS 调整）",
+                MuxSwitchCapability.ChannelNotIntegrated,
+                channelNotIntegratedReason,
                 null,
-                uefiRes);
+                uefiRes,
+                PendingRebootMode: null);
         }
 
+        RuntimeDiagnosticLog.Write(
+            "MUX",
+            $"ReadMuxState source=Unavailable isAmd={isAmdPlatform} elevated={isElevatedContext} uefiErr={uefiRes.Win32Error} failKind={uefiRes.FailureKind} rawSize={uefiRes.RawSize} dGpu=\"{topology.DGpuName}\" iGpu=\"{topology.IGpuName}\" -> capability=Unsupported");
         return new MuxStateReadResult(
             MuxDisplayMode.Unknown,
             HardwareItemStatus.Unsupported,
-            "当前机型暂不支持显卡直连识别与切换。",
+            MuxSwitchCapability.Unsupported,
+            "当前未能识别内屏输出或本机暂不支持软件显卡切换。",
             null,
-            uefiRes);
+            uefiRes,
+            PendingRebootMode: null);
     }
 
     public (bool Success, string Message) SetMuxMode(
@@ -1058,9 +1685,10 @@ public sealed class GeneralDevicesEngine
         byte preferredHybridCode = 0,
         bool allowDefaultIntelDynamicFallback = false,
         bool isAmdPlatform = false,
-        bool isElevatedContext = true)
+        bool isElevatedContext = true,
+        bool isMuxWriteChannelVerified = true)
     {
-        var res = SetMuxModeDetailed(target, isAmdPlatform, isElevatedContext, preferredHybridCode, allowDefaultIntelDynamicFallback);
+        var res = SetMuxModeDetailed(target, isAmdPlatform, isElevatedContext, preferredHybridCode, allowDefaultIntelDynamicFallback, isMuxWriteChannelVerified);
         return (res.Success, res.Message);
     }
 
@@ -1069,14 +1697,49 @@ public sealed class GeneralDevicesEngine
         bool isAmdPlatform,
         bool isElevatedContext,
         byte preferredHybridCode = 0,
-        bool allowDefaultIntelDynamicFallback = false)
+        bool allowDefaultIntelDynamicFallback = false,
+        bool isMuxWriteChannelVerified = true,
+        bool enforcePayloadVerification = false,
+        int ecProjectId = 0)
     {
-        if (target != MuxDisplayMode.HybridDynamic && target != MuxDisplayMode.DiscreteOnly)
+        bool validTarget = target is MuxDisplayMode.HybridDynamic or MuxDisplayMode.DiscreteOnly ||
+                           (isAmdPlatform && target == MuxDisplayMode.IntegratedOnly);
+        if (!validTarget)
             return new MuxOperationResult(false, MuxFailureKind.WriteRejected, "无效的显卡输出形态参数。");
 
-        if (!_uefi.TryReadStruct(out var nvram, out int rawSize))
+        if (!isMuxWriteChannelVerified)
         {
-            var uefiRes = _uefi.TryReadRawBytesDetailed(out _);
+            RuntimeDiagnosticLog.Write("MUX", $"SetMuxMode target={target} isAmd={isAmdPlatform} elevated={isElevatedContext} -> WriteChannelUnverified");
+            return new MuxOperationResult(
+                false,
+                MuxFailureKind.FirmwareUnsupported,
+                "本机型软件显卡切换写入通道尚未验证接入，已拒绝写入以避免误改固件配置；请前往原厂控制台或 BIOS 调整。");
+        }
+
+        // Single authoritative read: validate and patch the EXACT UEFI buffer and variable name we will write.
+        var uefiRes = _uefi.TryReadRawBytesDetailed(out byte[] rawBytes);
+        bool hasRawPayload = uefiRes.Success &&
+                             rawBytes.Length >= NativeUefiTransport.MinimumPayloadSize &&
+                             rawBytes.Length == uefiRes.RawSize;
+        UniwillNvramStruct nvram = default;
+        int rawSize = 0;
+        bool uefiStructOk = false;
+        string varName = string.IsNullOrWhiteSpace(uefiRes.VariableName)
+            ? _uefi.ActiveVariableName
+            : uefiRes.VariableName;
+        if (hasRawPayload)
+        {
+            rawSize = rawBytes.Length;
+            uefiStructOk = NativeUefiTransport.TryDecodeStruct(rawBytes, out nvram);
+        }
+        if (!hasRawPayload && !enforcePayloadVerification)
+        {
+            uefiStructOk = _uefi.TryReadStruct(out nvram, out rawSize);
+            varName = string.IsNullOrWhiteSpace(varName) ? _uefi.ActiveVariableName : varName;
+        }
+
+        if (!uefiStructOk)
+        {
             bool isPriv =
                 uefiRes.FailureKind == UefiFailureKind.PrivilegeDenied ||
                 (!isElevatedContext &&
@@ -1085,6 +1748,7 @@ public sealed class GeneralDevicesEngine
 
             if (isPriv)
             {
+                RuntimeDiagnosticLog.Write("MUX", $"SetMuxMode target={target} isAmd={isAmdPlatform} elevated={isElevatedContext} uefiErr={uefiRes.Win32Error} failKind={uefiRes.FailureKind} -> NeedsPrivilege");
                 return new MuxOperationResult(
                     false,
                     MuxFailureKind.NeedsPrivilege,
@@ -1092,17 +1756,51 @@ public sealed class GeneralDevicesEngine
             }
 
             string errHint = uefiRes.Win32Error != 0 ? $"（错误码 {uefiRes.Win32Error}）" : "";
+            RuntimeDiagnosticLog.Write("MUX", $"SetMuxMode target={target} isAmd={isAmdPlatform} elevated={isElevatedContext} uefiErr={uefiRes.Win32Error} failKind={uefiRes.FailureKind} rawSize={uefiRes.RawSize} -> FirmwareUnsupported");
             return new MuxOperationResult(
                 false,
                 MuxFailureKind.FirmwareUnsupported,
-                $"当前机型固件暂未开放软件切换独显直连通道{errHint}，可前往 BIOS 调整。");
+                $"本软件暂未接入此机型显卡切换通道{errHint}，可前往原厂控制台或 BIOS 调整。");
         }
 
-        if (nvram.OemDisplayMode == 0xFF)
-            return new MuxOperationResult(false, MuxFailureKind.FirmwareUnsupported, "当前 BIOS 未开放独显直连硬件通道，可前往 BIOS 调整。");
+        if (enforcePayloadVerification &&
+            !IsVerifiedMuxPayload(nvram, rawSize, isAmdPlatform, ecProjectId, varName))
+        {
+            RuntimeDiagnosticLog.Write(
+                "MUX",
+                $"SetMuxMode target={target} isAmd={isAmdPlatform} var={varName} rawSize={rawSize} pid={nvram.ProjectID} ecPid={ecProjectId} rawCode=0x{nvram.OemDisplayMode:X2} -> PayloadVerificationFailed");
+            return new MuxOperationResult(
+                false,
+                MuxFailureKind.FirmwareUnsupported,
+                "本机型软件显卡切换写入通道尚未通过完整固件头校验，已拒绝写入以避免误改固件配置；请前往原厂控制台或 BIOS 调整。");
+        }
+
+        if (!IsKnownMuxCode(nvram.OemDisplayMode, isAmdPlatform))
+        {
+            RuntimeDiagnosticLog.Write("MUX", $"SetMuxMode target={target} rawCode=0x{nvram.OemDisplayMode:X2} isAmd={isAmdPlatform} -> FirmwareUnsupported");
+            return new MuxOperationResult(false, MuxFailureKind.FirmwareUnsupported, "当前 BIOS 未开放独显直连硬件通道或模式编码未知，可前往 BIOS 调整。");
+        }
+
+        byte beforeCode = nvram.OemDisplayMode;
+        if (isAmdPlatform &&
+            target == MuxDisplayMode.IntegratedOnly &&
+            beforeCode != MuxCodeAmdIgpuOnly &&
+            !_amdPureIgpuObservedOnCurrentBoot)
+        {
+            RuntimeDiagnosticLog.Write("MUX", $"SetMuxMode target=IntegratedOnly before=0x{beforeCode:X2} observedPureIgpu=False -> WriteRejected");
+            return new MuxOperationResult(
+                false,
+                MuxFailureKind.WriteRejected,
+                "当前未确认本机处于 AMD 纯核显启动状态，已拒绝写入纯核显模式（0x02）。");
+        }
 
         byte targetCode = isAmdPlatform
-            ? (target == MuxDisplayMode.DiscreteOnly ? MuxCodeAmdDiscrete : MuxCodeAmdHybrid)
+            ? target switch
+            {
+                MuxDisplayMode.DiscreteOnly => MuxCodeAmdDiscrete,
+                MuxDisplayMode.IntegratedOnly => MuxCodeAmdIgpuOnly,
+                _ => MuxCodeAmdHybrid
+            }
             : MuxCodeDiscreteOnly;
 
         if (!isAmdPlatform && target == MuxDisplayMode.HybridDynamic)
@@ -1115,6 +1813,7 @@ public sealed class GeneralDevicesEngine
 
             if (targetCode == 0)
             {
+                RuntimeDiagnosticLog.Write("MUX", $"SetMuxMode target={target} currentRaw=0x{beforeCode:X2} preferredHybrid=0x{preferredHybridCode:X2} -> ObservedHybridRequired");
                 return new MuxOperationResult(
                     false,
                     MuxFailureKind.ObservedHybridRequired,
@@ -1122,18 +1821,46 @@ public sealed class GeneralDevicesEngine
             }
         }
 
-        nvram.OemDisplayMode = targetCode;
-        bool ok = _uefi.TryWriteStruct(nvram, rawSize);
+        int muxOffset = NativeUefiTransport.OemDisplayModeOffset;
+        byte readBackCode = 0xFF;
+        bool ok = false;
+        if (hasRawPayload)
+        {
+            byte[] patched = (byte[])rawBytes.Clone();
+            patched[muxOffset] = targetCode;
+            ok = _uefi.TryWriteVerifiedRawBytes(varName, rawBytes, patched, muxOffset, targetCode, out readBackCode);
+        }
+        if (!hasRawPayload && !enforcePayloadVerification)
+        {
+            ok = _uefi.TryWriteByteField(muxOffset, targetCode, rawSize, out readBackCode);
+        }
+
+        string varLabel = string.IsNullOrWhiteSpace(varName)
+            ? NativeUefiTransport.UniwillVarName
+            : varName;
+        RuntimeDiagnosticLog.Write(
+            "MUX",
+            $"SetMuxMode target={target} isAmd={isAmdPlatform} var={varLabel} rawSize={rawSize} offset={muxOffset} before=0x{beforeCode:X2} write=0x{targetCode:X2} readback=0x{readBackCode:X2} ok={ok}");
         if (ok)
         {
+            if (isAmdPlatform && beforeCode == MuxCodeAmdIgpuOnly && targetCode != MuxCodeAmdIgpuOnly)
+            {
+                _amdPureIgpuObservedOnCurrentBoot = true;
+            }
+            string targetLabel = target switch
+            {
+                MuxDisplayMode.DiscreteOnly => "独显直连",
+                MuxDisplayMode.IntegratedOnly => "纯核显",
+                _ => "混合输出"
+            };
             return new MuxOperationResult(
                 true,
                 MuxFailureKind.None,
-                $"UEFI NVRAM (UniWillVariable, {rawSize}B, OemDisplayMode=0x{targetCode:X2}) 写入校验通过，重启后切换至 {(target == MuxDisplayMode.DiscreteOnly ? "独显直连" : "混合输出")}。");
+                $"UEFI NVRAM ({varLabel}, {rawSize}B, OemDisplayMode=0x{targetCode:X2}) 写入并回读校验通过，重启后切换至 {targetLabel}。");
         }
 
         return isElevatedContext
-            ? new MuxOperationResult(false, MuxFailureKind.WriteRejected, "UEFI NVRAM 写入被固件安全策略拒绝，可前往 BIOS 调整。")
+            ? new MuxOperationResult(false, MuxFailureKind.WriteRejected, "UEFI NVRAM 写入或写后回读校验未通过，可前往 BIOS 调整。")
             : new MuxOperationResult(false, MuxFailureKind.NeedsPrivilege, "写入独显直连配置需要管理员权限或后台独立硬件服务。");
     }
 

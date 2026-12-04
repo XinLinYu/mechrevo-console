@@ -518,7 +518,7 @@ public sealed partial class DisplayPage : UserControl, IConsoleModuleView
     private async Task CommitBrightnessAsync()
     {
         int val = (int)DispBrightnessSlider.Value;
-        await _vm.UpdateGeneralAsync(_vm.State.General with { ScreenBrightnessPercent = val });
+        await _vm.PatchGeneralAsync(new GeneralSettingsPatch { ScreenBrightnessPercent = val });
     }
 
     private async void ResetColor_Click(object sender, RoutedEventArgs e)

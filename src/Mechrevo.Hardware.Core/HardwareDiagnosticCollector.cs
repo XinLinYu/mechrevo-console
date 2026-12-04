@@ -10,6 +10,12 @@ using Microsoft.Win32;
 
 namespace Mechrevo.Hardware.Core;
 
+public readonly record struct DiagnosticCopyOutcome(
+    bool IsComplete,
+    bool DegradedFromElevatedService,
+    string ToastTitle,
+    string ToastSubtitle);
+
 /// <summary>
 /// Strictly read-only, privacy-sanitized deep hardware diagnostic collector for blind remote
 /// model adaptation (e.g. Mechrevo Aurora X / JiaoLong / YaoShi without physical hardware).
@@ -40,6 +46,143 @@ public static partial class HardwareDiagnosticCollector
         "VID_04F3"  // Elan (touchpad/HID controller)
     };
 
+    private static bool HasReadableEcData(EcRegisterDiagnostic? ec) =>
+        ec is not null &&
+        (ec.SystemId.HasValue ||
+         ec.ProjectId.HasValue ||
+         ec.BiosProjectId.HasValue ||
+         ec.SupportByte1.HasValue ||
+         ec.SupportByte2.HasValue ||
+         ec.SupportByte5.HasValue ||
+         ec.SupportByte6.HasValue ||
+         ec.ApOemByte.HasValue ||
+         ec.FanModeControl.HasValue ||
+         ec.StatusByte.HasValue ||
+         ec.TriggerByte.HasValue ||
+         ec.CpuFanRpm >= 0 ||
+         ec.GpuFanRpm >= 0);
+
+    public static bool IsUsableUefiCapabilities(UefiCapabilityDiagnostic? uefi, out string invalidityReason)
+    {
+        invalidityReason = "";
+        if (uefi is null)
+        {
+            invalidityReason = "未读取到 UEFI 能力结构";
+            return false;
+        }
+        if (uefi.RawSize < NativeUefiTransport.MinimumPayloadSize || uefi.RawSize > 4096)
+        {
+            invalidityReason = $"载荷长度不足或异常（{uefi.RawSize}B < {NativeUefiTransport.MinimumPayloadSize}B）";
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(uefi.VariableName) &&
+            !uefi.VariableName.Equals(NativeUefiTransport.OemMagicVarName, StringComparison.OrdinalIgnoreCase) &&
+            !uefi.VariableName.Equals(NativeUefiTransport.UniwillVarName, StringComparison.OrdinalIgnoreCase))
+        {
+            invalidityReason = $"未知 UEFI 变量名（{uefi.VariableName}）";
+            return false;
+        }
+        if (uefi.HasValidStructure == false)
+        {
+            invalidityReason = string.IsNullOrWhiteSpace(uefi.ValidationNote)
+                ? "UEFI 载荷结构校验未通过"
+                : uefi.ValidationNote;
+            return false;
+        }
+        if (uefi.OemBoardSsid == 0xFFFFFFFFu ||
+            uefi.SupportByte == 0xFFFF ||
+            uefi.ProjectId == 0xFF ||
+            uefi.ApVersionCheck == 0xFF)
+        {
+            invalidityReason = "UEFI 身份头包含无效保留值（0xFF/0xFFFF/0xFFFFFFFF）";
+            return false;
+        }
+
+        bool hasValidIdentity =
+            uefi.ProjectId is > 0 and < 0xFF ||
+            uefi.OemBoardSsid is > 0 and < 0xFFFFFFFFu;
+        if (!hasValidIdentity)
+        {
+            invalidityReason = "UEFI 身份头缺失有效板卡标识（OemBoardSsid 与 ProjectID 均为 0）";
+            return false;
+        }
+
+        return true;
+    }
+
+    public static DiagnosticCopyOutcome EvaluateCopyOutcome(
+        HardwareDiagnosticSnapshot? deep,
+        bool expectedElevatedService)
+    {
+        bool hasPrivilege = deep is not null && (deep.CollectedByElevatedService || deep.CollectorIsAdmin);
+        bool hasEc = deep is not null &&
+                     (deep.NativeAcpiIoctlReady || deep.BiosWmiEcReady) &&
+                     HasReadableEcData(deep.EcRegisters);
+        string uefiInvalidReason = "";
+        bool uefiPayloadValid = deep is not null &&
+                                IsUsableUefiCapabilities(deep.UefiCapabilities, out uefiInvalidReason);
+        bool hasUefi = deep is not null &&
+                       deep.UefiStructAvailable &&
+                       uefiPayloadValid;
+
+        if (hasPrivilege && hasEc && hasUefi)
+        {
+            return new DiagnosticCopyOutcome(
+                IsComplete: true,
+                DegradedFromElevatedService: false,
+                ToastTitle: "完整适配诊断信息已复制",
+                ToastSubtitle: "已采集完整硬件规格（含 EC 与 UEFI）并隐去隐私信息，可直接粘贴到反馈页面");
+        }
+
+        if (hasPrivilege)
+        {
+            if (!hasEc && !hasUefi)
+            {
+                return new DiagnosticCopyOutcome(
+                    IsComplete: false,
+                    DegradedFromElevatedService: false,
+                    ToastTitle: "适配诊断信息已复制（部分采集）",
+                    ToastSubtitle: "后台虽具备采集权限，但未能读取有效的 EC 与 UEFI 底层数据，已复制当前可读取的诊断信息（已去敏）");
+            }
+            if (!hasEc)
+            {
+                return new DiagnosticCopyOutcome(
+                    IsComplete: false,
+                    DegradedFromElevatedService: false,
+                    ToastTitle: "适配诊断信息已复制（缺少 EC 数据）",
+                    ToastSubtitle: "已读取有效 UEFI 配置但未能读取 EC 寄存器，已复制当前诊断信息（已去敏）");
+            }
+            if (deep!.UefiCapabilities is not null && !uefiPayloadValid)
+            {
+                return new DiagnosticCopyOutcome(
+                    IsComplete: false,
+                    DegradedFromElevatedService: false,
+                    ToastTitle: "适配诊断信息已复制（UEFI 数据无效）",
+                    ToastSubtitle: $"已读取 EC 寄存器，但 UEFI 数据头无效或数据不足（{uefiInvalidReason}），已复制当前可读取的诊断信息（已去敏）");
+            }
+            return new DiagnosticCopyOutcome(
+                IsComplete: false,
+                DegradedFromElevatedService: false,
+                ToastTitle: "适配诊断信息已复制（缺少 UEFI 数据）",
+                ToastSubtitle: "已读取 EC 寄存器但未能读取 UEFI 配置，已复制当前诊断信息（已去敏）");
+        }
+
+        if (expectedElevatedService)
+        {
+            return new DiagnosticCopyOutcome(
+                IsComplete: false,
+                DegradedFromElevatedService: true,
+                ToastTitle: "适配诊断信息已复制（降级采集）",
+                ToastSubtitle: "后台硬件服务采集超时或失败，已降级复制当前可读取的基础诊断信息（已去敏）");
+        }
+
+        return new DiagnosticCopyOutcome(
+            IsComplete: false,
+            DegradedFromElevatedService: false,
+            ToastTitle: "适配诊断信息已复制",
+            ToastSubtitle: "已复制当前可读取的基础诊断信息（已去敏），可直接粘贴反馈");
+    }
+
     public static HardwareDiagnosticSnapshot Collect(
         IEcTransport? ec,
         IUefiTransport? uefi,
@@ -58,8 +201,11 @@ public static partial class HardwareDiagnosticCollector
 
         int expectedUefiSize = Marshal.SizeOf<UniwillNvramStruct>();
         int rawUefiSize = 0;
+        int rawUefiBytesLen = 0;
         uint uefiWin32Err = 0;
+        string uefiVarName = "";
         string uefiProbeDetail = "";
+        string uefiDgpuPresentSummary = "";
         UefiCapabilityDiagnostic? uefiDiag = null;
         if (uefi is not null)
         {
@@ -67,15 +213,31 @@ public static partial class HardwareDiagnosticCollector
             {
                 var uefiRes = uefi.TryReadRawBytesDetailed(out var rawBytes);
                 rawUefiSize = uefiRes.RawSize;
+                rawUefiBytesLen = rawBytes.Length;
                 uefiWin32Err = uefiRes.Win32Error;
+                uefiVarName = string.IsNullOrWhiteSpace(uefiRes.VariableName) ? uefi.ActiveVariableName : uefiRes.VariableName;
                 if (uefiRes.Success && rawBytes.Length > 0 && rawUefiSize > 0)
                 {
-                    uefiDiag = ParseUefiCapabilities(rawBytes, rawUefiSize);
-                    uefiProbeDetail = $"OK | Buf={uefiRes.BufferSizeUsed}B";
+                    uefiDiag = ParseUefiCapabilities(rawBytes, rawUefiSize, uefiVarName);
+                    string resolvedVar = string.IsNullOrWhiteSpace(uefiVarName) ? "UniWillVariable" : uefiVarName;
+                    uefiProbeDetail = IsUsableUefiCapabilities(uefiDiag, out string invalidReason)
+                        ? $"OK | Var={resolvedVar} | Buf={uefiRes.BufferSizeUsed}B"
+                        : $"InvalidPayload({invalidReason}) | Var={resolvedVar} | Raw={rawUefiSize}B | Buf={uefiRes.BufferSizeUsed}B";
                 }
-                else
+                if (!uefiRes.Success || rawBytes.Length == 0 || rawUefiSize <= 0)
                 {
                     uefiProbeDetail = ProbeFallbackUefiVariables(uefi, uefiRes);
+                }
+
+                var dgpuProbe = uefi.TryReadVariableByGuid(NativeUefiTransport.OemDgpuPresentVarName, NativeUefiTransport.UniwillVarGuid, out var dgpuBytes);
+                if (dgpuProbe.Success && dgpuBytes.Length > 0)
+                {
+                    string hexPreview = BitConverter.ToString(dgpuBytes, 0, Math.Min(dgpuBytes.Length, 16));
+                    uefiDgpuPresentSummary = $"Found({dgpuProbe.RawSize}B): {hexPreview}";
+                }
+                if (!dgpuProbe.Success && dgpuProbe.Win32Error != 0)
+                {
+                    uefiDgpuPresentSummary = $"{dgpuProbe.FailureKind}(Win32={dgpuProbe.Win32Error})";
                 }
             }
             catch (Exception ex)
@@ -87,9 +249,20 @@ public static partial class HardwareDiagnosticCollector
         bool nativeIoctl = ec?.NativeIoctlAvailable ?? false;
         bool biosWmi = ec?.BiosWmiAvailable ?? false;
         EcRegisterDiagnostic? ecDiag = null;
+        string smartApcSummary = "";
         if (ec is { IsAvailable: true })
         {
             try { ecDiag = ProbeEcRegisters(ec); }
+            catch { }
+            try
+            {
+                if (ec.NativeIoctlAvailable && ec.TryReadSmartApcTable(out var apc))
+                {
+                    string ctgpText = apc.ConfigurableTgpRange == 0xFF ? "n/a(0xFF)" : $"{apc.ConfigurableTgpRange}W";
+                    string dbText = apc.DynamicBoost == 0xFF ? "n/a(0xFF)" : $"{apc.DynamicBoost}W";
+                    smartApcSummary = $"PL1={apc.Pl1}W, PL2={apc.Pl2}W, PL4={apc.Pl4}W, Tcc={apc.TccOffset}, cTGP(range)={ctgpText}, DB={dbText}, TargetT={apc.TargetTemperature}°C, DefaultTGP={apc.DefaultTgp}W, DbCpuTdp={apc.DynamicBoostCpuTdp}W";
+                }
+            }
             catch { }
         }
 
@@ -113,11 +286,17 @@ public static partial class HardwareDiagnosticCollector
             PlatformVendor = platformVendor,
             NativeAcpiIoctlReady = nativeIoctl,
             BiosWmiEcReady = biosWmi,
-            UefiStructAvailable = uefiDiag is not null,
+            UefiStructAvailable = uefiDiag is not null &&
+                                  rawUefiSize >= NativeUefiTransport.MinimumPayloadSize &&
+                                  rawUefiBytesLen >= NativeUefiTransport.MinimumPayloadSize &&
+                                  IsUsableUefiCapabilities(uefiDiag, out _),
+            UefiVariableName = uefiVarName,
             UefiRawSize = rawUefiSize,
             UefiExpectedSize = expectedUefiSize,
             UefiWin32Error = uefiWin32Err,
             UefiProbeDetail = uefiProbeDetail,
+            UefiDgpuPresentSummary = uefiDgpuPresentSummary,
+            SmartApcTableSummary = smartApcSummary,
             OemGpuDllFound = !string.IsNullOrEmpty(OemEnvironmentDiscovery.FindOemGpuInfoDllPath()),
             NvControlDllReady = nvControlDllReady,
             OemRegistryPresent = oemRegPresent,
@@ -196,13 +375,16 @@ public static partial class HardwareDiagnosticCollector
         var notes = new List<string> { $"Primary={primary.FailureKind}(Win32={primary.Win32Error},Buf={primary.BufferSizeUsed}B)" };
         (string Name, string Guid)[] candidates =
         {
-            ("UniWillVariable", "{9f33f85c-13ca-4fd1-9c4a-96217722c593}"),
-            ("OemVariable", "{9f33f85c-13ca-4fd1-9c4a-96217722c593}"),
-            ("UniwillSetup", "{9f33f85c-13ca-4fd1-9c4a-96217722c593}"),
+            (NativeUefiTransport.OemMagicVarName, NativeUefiTransport.UniwillVarGuid),
+            (NativeUefiTransport.UniwillVarName, NativeUefiTransport.UniwillVarGuid),
+            (NativeUefiTransport.OemMagicDoorVarName, NativeUefiTransport.UniwillVarGuid),
+            (NativeUefiTransport.OemDgpuPresentVarName, NativeUefiTransport.UniwillVarGuid),
+            ("OemVariable", NativeUefiTransport.UniwillVarGuid),
+            ("UniwillSetup", NativeUefiTransport.UniwillVarGuid),
             ("Setup", "{ec87d643-eba4-4bb5-a1e5-3f3e36b20da9}")
         };
 
-        foreach (var (name, guid) in candidates.Skip(1))
+        foreach (var (name, guid) in candidates)
         {
             var probe = uefi.TryReadVariableByGuid(name, guid, out _);
             if (probe.Success)
@@ -462,10 +644,10 @@ public static partial class HardwareDiagnosticCollector
     }
 
     /// <summary>
-    /// Safely parses UniWillVariable raw bytes using exact Marshal.OffsetOf positions
+    /// Safely parses OemMagicVariable / UniWillVariable raw bytes using exact Marshal.OffsetOf positions
     /// so partial or extended motherboard layouts never crash or misread fields.
     /// </summary>
-    public static UefiCapabilityDiagnostic ParseUefiCapabilities(byte[] rawBytes, int rawSize)
+    public static UefiCapabilityDiagnostic ParseUefiCapabilities(byte[] rawBytes, int rawSize, string variableName = "")
     {
         int expectedSize = Marshal.SizeOf<UniwillNvramStruct>();
         int validLen = Math.Min(rawBytes.Length, Math.Max(0, rawSize));
@@ -488,13 +670,56 @@ public static partial class HardwareDiagnosticCollector
             return off >= 0 && off + 4 <= validLen ? BitConverter.ToUInt32(rawBytes, off) : fallback;
         }
 
+        bool allZero = validLen > 0;
+        bool allFF = validLen > 0;
+        for (int i = 0; i < validLen; i++)
+        {
+            if (rawBytes[i] != 0x00) allZero = false;
+            if (rawBytes[i] != 0xFF) allFF = false;
+            if (!allZero && !allFF) break;
+        }
+
+        uint boardSsid = ReadUInt32(nameof(UniwillNvramStruct.OemBoardSsid));
+        ushort supportByte = ReadUInt16(nameof(UniwillNvramStruct.SupportByte));
+        byte projectId = ReadByte(nameof(UniwillNvramStruct.ProjectID));
+        byte apVersionCheck = ReadByte(nameof(UniwillNvramStruct.APVersionCheck));
+
+        bool hasValidStructure = true;
+        string validationNote = "";
+        if (validLen < NativeUefiTransport.MinimumPayloadSize || rawSize < NativeUefiTransport.MinimumPayloadSize || rawSize > 4096)
+        {
+            hasValidStructure = false;
+            validationNote = $"载荷长度不足（{Math.Min(validLen, rawSize)}B < {NativeUefiTransport.MinimumPayloadSize}B）";
+        }
+        if (hasValidStructure && allZero)
+        {
+            hasValidStructure = false;
+            validationNote = "UEFI 载荷全零（无效占位数据）";
+        }
+        if (hasValidStructure && allFF)
+        {
+            hasValidStructure = false;
+            validationNote = "UEFI 载荷全 0xFF（未初始化数据）";
+        }
+        if (hasValidStructure && (boardSsid == 0xFFFFFFFFu || supportByte == 0xFFFF || projectId == 0xFF || apVersionCheck == 0xFF))
+        {
+            hasValidStructure = false;
+            validationNote = "UEFI 身份头包含无效保留值（0xFF/0xFFFF/0xFFFFFFFF）";
+        }
+        if (hasValidStructure && projectId == 0 && boardSsid == 0)
+        {
+            hasValidStructure = false;
+            validationNote = "UEFI 身份头缺失有效板卡标识（OemBoardSsid 与 ProjectID 均为 0）";
+        }
+
         return new UefiCapabilityDiagnostic
         {
+            VariableName = variableName,
             RawSize = rawSize,
             ExpectedSize = expectedSize,
-            OemBoardSsid = ReadUInt32(nameof(UniwillNvramStruct.OemBoardSsid)),
-            SupportByte = ReadUInt16(nameof(UniwillNvramStruct.SupportByte)),
-            ProjectId = ReadByte(nameof(UniwillNvramStruct.ProjectID)),
+            OemBoardSsid = boardSsid,
+            SupportByte = supportByte,
+            ProjectId = projectId,
             KeyboardType = ReadByte(nameof(UniwillNvramStruct.KeyboardType)),
             CustomerList = ReadByte(nameof(UniwillNvramStruct.CustomerList)),
             RgbLightbarMode = ReadByte(nameof(UniwillNvramStruct.RGBLightbarMode)),
@@ -506,6 +731,7 @@ public static partial class HardwareDiagnosticCollector
             AcRecoverySupport = ReadByte(nameof(UniwillNvramStruct.ACRecoverySupport)),
             AcRecoveryStatus = ReadByte(nameof(UniwillNvramStruct.ACRecoveryStatus)),
             OemDisplayMode = ReadByte(nameof(UniwillNvramStruct.OemDisplayMode), 0xFF),
+            OemDisplayModePresent = validLen > NativeUefiTransport.OemDisplayModeOffset,
             FnKeyStatus = ReadByte(nameof(UniwillNvramStruct.FnKeyStatus)),
             PowerPhase = ReadByte(nameof(UniwillNvramStruct.PowerPhase)),
             ICpuCoreVoltageOffsetSupport = ReadByte(nameof(UniwillNvramStruct.ICpuCoreVoltageOffsetSupport)),
@@ -513,7 +739,12 @@ public static partial class HardwareDiagnosticCollector
             ICpuCoreVoltageOffsetMax = ReadUInt16(nameof(UniwillNvramStruct.ICpuCoreVoltageOffsetMaximum)),
             ICpuCoreVoltageOffsetMin = ReadUInt16(nameof(UniwillNvramStruct.ICpuCoreVoltageOffsetMinimum)),
             ACpuOverClockSupport = ReadByte(nameof(UniwillNvramStruct.ACpuOverClockSupport)),
-            MemoryOverClockSupport = ReadByte(nameof(UniwillNvramStruct.MemoryOverClockSupport))
+            ApVersionCheck = apVersionCheck,
+            MemoryOverClockSupport = ReadByte(nameof(UniwillNvramStruct.MemoryOverClockSupport)),
+            CpuPerfOcMenuSupport = ReadByte(nameof(UniwillNvramStruct.CPUPerformanceAndOverClockMenuSupport)),
+            CpuPerfOcMenuSwitch = ReadByte(nameof(UniwillNvramStruct.CPUPerformanceAndOverClockMenuSwitch)),
+            HasValidStructure = hasValidStructure,
+            ValidationNote = validationNote
         };
     }
 
@@ -562,12 +793,19 @@ public static partial class HardwareDiagnosticCollector
             BiosOemByte2 = Read(EcRegisterMap.BiosOemByte2),
             BiosOemByte8 = Read(EcRegisterMap.BiosOemByte8),
             ApBiosControl = Read(EcRegisterMap.ApBiosControl),
+            AcRecoveryEc = Read(EcRegisterMap.AcRecoveryEc),
+            ApOemByte10CustomLight = Read(EcRegisterMap.ApOemByte10CustomLight),
+            ApOemByteB = Read(EcRegisterMap.ApOemByteB),
             FanModeControl = Read(EcRegisterMap.FanModeControl),
+            CpuVrmCurrentLimit = Read(EcRegisterMap.CpuVrmCurrentLimit),
+            CpuVrmMaxCurrentLimit = Read(EcRegisterMap.CpuVrmMaxCurrentLimit),
             ApOemByte = Read(EcRegisterMap.ApOemByte),
             ApOemByte3 = Read(EcRegisterMap.ApOemByte3),
             ApOemByte4 = Read(EcRegisterMap.ApOemByte4),
             ApOemByte5 = Read(EcRegisterMap.ApOemByte5),
             ApOemByte6 = Read(EcRegisterMap.ApOemByte6),
+            EcDefaultMode = Read(EcRegisterMap.EcDefaultMode),
+            PowerLightLedPwm = Read(EcRegisterMap.PowerLightLedPwm),
             TriggerByte = Read(EcRegisterMap.TriggerByte),
             StatusByte = Read(EcRegisterMap.StatusByte),
             OfficePl1 = Read(EcRegisterMap.OfficePl1Default),
@@ -818,7 +1056,12 @@ public static partial class HardwareDiagnosticCollector
         sb.AppendLine($"- `BiosWmiEc` (`AcpiTest_MULong`)：`{deep.BiosWmiEcReady}`");
         string uefiErrPart = deep.UefiWin32Error != 0 ? $", LastError=`{deep.UefiWin32Error}`" : "";
         string uefiDetailPart = string.IsNullOrWhiteSpace(deep.UefiProbeDetail) ? "" : $", Probe=`{deep.UefiProbeDetail}`";
-        sb.AppendLine($"- `UefiUniWillVariable`：`{deep.UefiStructAvailable}` (RawSize=`{deep.UefiRawSize}`, Expected=`{deep.UefiExpectedSize}`{uefiErrPart}{uefiDetailPart})");
+        string uefiVarLabel = string.IsNullOrWhiteSpace(deep.UefiVariableName) ? "UefiUniWillVariable" : $"UefiVariable ({deep.UefiVariableName})";
+        sb.AppendLine($"- `{uefiVarLabel}`：`{deep.UefiStructAvailable}` (RawSize=`{deep.UefiRawSize}`, Expected=`{deep.UefiExpectedSize}`{uefiErrPart}{uefiDetailPart})");
+        if (!string.IsNullOrWhiteSpace(deep.UefiDgpuPresentSummary))
+            sb.AppendLine($"- `OemDgpuPresent`：`{deep.UefiDgpuPresentSummary}`");
+        if (!string.IsNullOrWhiteSpace(deep.SmartApcTableSummary))
+            sb.AppendLine($"- `SMAPCTable`：`{deep.SmartApcTableSummary}`");
         sb.AppendLine($"- `OemGpuInfoDllFound` / `NvControlDllReady`：`{deep.OemGpuDllFound}` / `{deep.NvControlDllReady}`");
         if (!deep.CollectedByElevatedService && !deep.CollectorIsAdmin && (!deep.UefiStructAvailable || !deep.NativeAcpiIoctlReady))
         {
@@ -882,23 +1125,43 @@ public static partial class HardwareDiagnosticCollector
         }
         sb.AppendLine();
 
-        // UEFI UniWillVariable Capabilities
-        sb.AppendLine("#### UEFI UniWillVariable 能力头（只读）");
+        // UEFI NVRAM Capabilities (OemMagicVariable / UniWillVariable)
+        sb.AppendLine("#### UEFI NVRAM 能力头（只读）");
         if (deep.UefiCapabilities is not { } u)
         {
             sb.AppendLine("- `(unavailable)`");
         }
         else
         {
-            string muxHint = u.OemDisplayMode == 0xFF
-                ? "无硬件 MUX (0xFF)"
-                : (u.OemDisplayMode == 2 ? "支持 MUX · 当前独显直连 (0x02)" : $"支持 MUX · 当前=0x{u.OemDisplayMode:X2}");
-            sb.AppendLine($"- `Size`：`{u.RawSize} / {u.ExpectedSize}` bytes | `OemBoardSsid`：`0x{u.OemBoardSsid:X8}` | `SupportByte`：`0x{u.SupportByte:X4}`");
-            sb.AppendLine($"- `ProjectID`：`{u.ProjectId}` (`0x{u.ProjectId:X2}`) | `CustomerList`：`{u.CustomerList}` | `PowerPhase`：`{u.PowerPhase}`");
+            bool isAmd = caps.IsAmdPlatform || deep.PlatformVendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+            bool hasMuxByte = u.OemDisplayModePresent ?? (u.RawSize > NativeUefiTransport.OemDisplayModeOffset);
+            string muxHint = !hasMuxByte
+                ? $"未包含模式字节（短表 {u.RawSize}B < {NativeUefiTransport.OemDisplayModeOffset + 1}B）"
+                : u.OemDisplayMode == 0xFF
+                    ? "无硬件 MUX (0xFF)"
+                    : isAmd
+                        ? u.OemDisplayMode switch
+                        {
+                            0x00 => "支持 MUX · AMD 混合输出 (0x00)",
+                            0x01 => "支持 MUX · AMD 独显直连 (0x01)",
+                            0x02 => "支持 MUX · AMD 纯核显 (0x02)",
+                            _ => $"支持 MUX · AMD 未知值=0x{u.OemDisplayMode:X2}"
+                        }
+                        : u.OemDisplayMode switch
+                        {
+                            0x01 => "支持 MUX · Intel MSHybrid (0x01)",
+                            0x02 => "支持 MUX · Intel 独显直连 (0x02)",
+                            0x04 => "支持 MUX · Intel Dynamic (0x04)",
+                            _ => $"支持 MUX · 当前=0x{u.OemDisplayMode:X2}"
+                        };
+            string varNameTag = string.IsNullOrWhiteSpace(u.VariableName) ? "" : $" | `Var`：`{u.VariableName}`";
+            string validityTag = IsUsableUefiCapabilities(u, out string invalidReason) ? "" : $" | `结构校验`：`无效（{invalidReason}）`";
+            sb.AppendLine($"- `Size`：`{u.RawSize} / {u.ExpectedSize}` bytes{varNameTag}{validityTag} | `OemBoardSsid`：`0x{u.OemBoardSsid:X8}` | `SupportByte`：`0x{u.SupportByte:X4}`");
+            sb.AppendLine($"- `ProjectID`：`{u.ProjectId}` (`0x{u.ProjectId:X2}`) | `APVersionCheck`：`{u.ApVersionCheck}` | `CustomerList`：`{u.CustomerList}` | `PowerPhase`：`{u.PowerPhase}`");
             sb.AppendLine($"- `KeyboardType`：`0x{u.KeyboardType:X2}` | `RGBLightbarMode`：`0x{u.RgbLightbarMode:X2}` | `ColorCalibrationSupport`：`0x{u.ColorCalibrationSupport:X2}`");
             sb.AppendLine($"- `OemDisplayMode`：`{muxHint}` | `PowerMode`：`0x{u.PowerMode:X2}` | `FnKeyStatus`：`0x{u.FnKeyStatus:X2}`");
             sb.AppendLine($"- `BatteryLimitation`：`0x{u.BatteryLimitation:X2}` (Max=`{u.ChargeMaximumLimit}`, Min=`{u.ChargeMinimumLimit}`) | `ACRecoverySupport/Status`：`{u.AcRecoverySupport}/{u.AcRecoveryStatus}`");
-            sb.AppendLine($"- `IntelVoltageOffsetSupport`：`{u.ICpuCoreVoltageOffsetSupport}` (RangeType=`{u.ICpuCoreVoltageOffsetRangeType}`, Min=`{u.ICpuCoreVoltageOffsetMin}`, Max=`{u.ICpuCoreVoltageOffsetMax}`) | `AmdOcSupport`：`{u.ACpuOverClockSupport}` | `MemOcSupport`：`{u.MemoryOverClockSupport}`");
+            sb.AppendLine($"- `IntelVoltageOffsetSupport`：`{u.ICpuCoreVoltageOffsetSupport}` (RangeType=`{u.ICpuCoreVoltageOffsetRangeType}`, Min=`{u.ICpuCoreVoltageOffsetMin}`, Max=`{u.ICpuCoreVoltageOffsetMax}`) | `AmdOcSupport`：`{u.ACpuOverClockSupport}` | `MemOcSupport`：`{u.MemoryOverClockSupport}` | `CpuPerfOcMenu`：`{u.CpuPerfOcMenuSupport}/{u.CpuPerfOcMenuSwitch}`");
         }
         sb.AppendLine();
 
@@ -920,9 +1183,9 @@ public static partial class HardwareDiagnosticCollector
             sb.AppendLine($"- **标识与支持位**：`ProjectId[1856]={Dec(r.ProjectId)}`, `BiosProjectId[1868]={Dec(r.BiosProjectId)}`, `SystemId[1110]={Hex(r.SystemId)}`, `AdapterWatt[1183]={Hex(r.AdapterWattInfo)} (TurboBit={turboBitHint})`");
             sb.AppendLine($"- **SupportBytes**：`S1[1893]={Hex(r.SupportByte1)}`, `S2[1894]={Hex(r.SupportByte2)} (SingleZoneRGB={singleZoneHint})`, `S5[1858]={Hex(r.SupportByte5)}`, `S6[1934]={Hex(r.SupportByte6)} (RamFan1.5={ramFan1p5Hint})`");
             sb.AppendLine($"- **OEM Flags**：`BiosOem[1870]={Hex(r.BiosOemByte)}`, `BiosOem2[1922]={Hex(r.BiosOemByte2)}`, `BiosOem8[1994]={Hex(r.BiosOemByte8)}`, `ApOem[1857]={Hex(r.ApOemByte)}`, `ApOem3[1957]={Hex(r.ApOemByte3)}`, `ApOem4[1958]={Hex(r.ApOemByte4)}`, `ApOem5[1989]={Hex(r.ApOemByte5)}`, `ApOem6[1990]={Hex(r.ApOemByte6)}`");
-            sb.AppendLine($"- **当前模式控制**：`ApBiosCtrl[1798]={Dec(r.ApBiosControl)}`, `FanModeCtrl[1873]={Hex(r.FanModeControl)}`, `Trigger[1895]={Hex(r.TriggerByte)}`, `Status[1896]={Hex(r.StatusByte)}`");
+            sb.AppendLine($"- **当前模式控制与指示灯**：`ApBiosCtrl[1798]={Dec(r.ApBiosControl)}`, `CustomFlag[1830]={Hex(r.AcRecoveryEc)}`, `CustomLight[1831]={Hex(r.ApOemByte10CustomLight)}`, `ApOemB[1832]={Hex(r.ApOemByteB)}`, `FanModeCtrl[1873]={Hex(r.FanModeControl)}`, `EcDefMode[2024]={Hex(r.EcDefaultMode)}`, `LedPwm[2040]={Hex(r.PowerLightLedPwm)}`, `Trigger[1895]={Hex(r.TriggerByte)}`, `Status[1896]={Hex(r.StatusByte)}`");
             sb.AppendLine($"- **出厂默认 CPU 功耗墙 (PL1/PL2/PL4)**：Office=`{Dec(r.OfficePl1)}/{Dec(r.OfficePl2)}/{Dec(r.OfficePl4)}W` | Balanced/Gaming=`{Dec(r.GamingPl1)}/{Dec(r.GamingPl2)}/{Dec(r.GamingPl4)}W` | Turbo=`{Dec(r.TurboPl1)}/{Dec(r.TurboPl2)}/{Dec(r.TurboPl4)}W`");
-            sb.AppendLine($"- **当前激活 CPU 功耗墙 / TCC**：Active=`{Dec(r.ActivePl1)}/{Dec(r.ActivePl2)}/{Dec(r.ActivePl4)}W` | `TccOffset[1926]={Hex(r.CpuTccOffsetRaw)}`");
+            sb.AppendLine($"- **当前激活 CPU 功耗墙 / VRM / TCC**：Active=`{Dec(r.ActivePl1)}/{Dec(r.ActivePl2)}/{Dec(r.ActivePl4)}W` | `VrmLimit[1875..1876]={Dec(r.CpuVrmCurrentLimit)}/{Dec(r.CpuVrmMaxCurrentLimit)}A` | `TccOffset[1926]={Hex(r.CpuTccOffsetRaw)}`");
             sb.AppendLine($"- **GPU EC 功耗寄存器**：`CtgpDbCtrl[1859]={Hex(r.GpuCtgpDbCtrl)}`, `CtgpDelta[1860]={Dec(r.GpuCtgpDelta)}`, `DbTotal[1861]={Dec(r.GpuDbTotalPower)}`, `DbMaxBoost[1862]={Dec(r.GpuDbMaxBoost)}`");
             sb.AppendLine($"- **风扇与 RAM Fan 表**：`CPU={r.CpuFanRpm}RPM ({r.CpuFanDutyPercent}%)`, `GPU={r.GpuFanRpm}RPM ({r.GpuFanDutyPercent}%)`, `SwitchSpeed[1927]={Hex(r.FanSwitchSpeedRaw)}`, `RamFanSt1/St2/Ctrl[3933..3935]={Hex(r.RamFanStatus1)}/{Hex(r.RamFanStatus2)}/{Hex(r.RamFanCtrl)}`, `RamFan3Active(4000+)={r.RamFan3TableActive}`");
             if (!string.IsNullOrWhiteSpace(r.RamFanCpuSample))

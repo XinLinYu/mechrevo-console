@@ -40,6 +40,7 @@ public sealed class FanCurveEditorControl : UserControl
     private double _liveTempC = 55;
     private double _displayTempC = 55;
     private bool _isLightTheme;
+    private bool _isInteractionLocked;
     private bool _isLoaded;
 
     // Magnetic 85°C+ safety rubber-band & spring state
@@ -49,6 +50,25 @@ public sealed class FanCurveEditorControl : UserControl
 
     public event Action<List<FanCurvePoint>, bool>? CurveChanged;
     public event Action<List<FanCurvePoint>, bool>? CurveCommitted;
+    public event Action? LockedInteractionAttempted;
+
+    public bool IsInteractionLocked
+    {
+        get => _isInteractionLocked;
+        set
+        {
+            if (_isInteractionLocked == value) return;
+            _isInteractionLocked = value;
+            if (value)
+            {
+                _dragIndex = -1;
+                _hoverIndex = -1;
+                _rubberPullPx = 0f;
+            }
+            _canvas.Opacity = value ? 0.58 : 1.0;
+            _canvas.Invalidate();
+        }
+    }
 
     public bool EditGpu
     {
@@ -461,6 +481,11 @@ public sealed class FanCurveEditorControl : UserControl
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (_isInteractionLocked)
+        {
+            LockedInteractionAttempted?.Invoke();
+            return;
+        }
         var pos = e.GetCurrentPoint(_canvas).Position;
         int hit = HitTest(pos);
         if (hit >= 0)
@@ -475,6 +500,7 @@ public sealed class FanCurveEditorControl : UserControl
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_isInteractionLocked) return;
         var pos = e.GetCurrentPoint(_canvas).Position;
         if (_dragIndex >= 0)
         {

@@ -45,12 +45,13 @@ MAPI int32_t __stdcall McAcpiReadSmartApc(uint8_t offset, uint8_t outBuf[4]);
 MAPI int32_t __stdcall McAcpiWriteSmartApc(const uint8_t* data, int32_t len);
 MAPI int32_t __stdcall McAcpiCustomCtl(const char fourCC[4], int32_t input, uint8_t* outValue);
 
-// UEFI NVRAM (UniWillVariable / {9f33f85c-13ca-4fd1-9c4a-96217722c593})
+// UEFI NVRAM (OemMagicVariable / UniWillVariable under {9f33f85c-13ca-4fd1-9c4a-96217722c593})
 MAPI int32_t __stdcall McUefiEnablePrivilege();
 MAPI int32_t __stdcall McUefiReadUniwillVar(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead);
 MAPI int32_t __stdcall McUefiReadUniwillVarEx(uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError);
 MAPI int32_t __stdcall McUefiReadVariableByGuid(const wchar_t* name, const wchar_t* guid, uint8_t* buffer, int32_t bufferSize, int32_t* outBytesRead, uint32_t* outLastError);
 MAPI int32_t __stdcall McUefiWriteUniwillVar(const uint8_t* buffer, int32_t bufferSize);
+MAPI int32_t __stdcall McUefiWriteVariableByGuid(const wchar_t* name, const wchar_t* guid, const uint8_t* buffer, int32_t bufferSize);
 
 // Battery Win32 IOCTL (SetupAPI + IOCTL_BATTERY_*)
 MAPI int32_t __stdcall McBatteryQuery(NativeBatteryInfo* outInfo);
@@ -61,4 +62,6 @@ MAPI int32_t __stdcall McNvQueryTelemetry(NativeNvGpuTelemetry* outTelemetry);
 MAPI int32_t __stdcall McNvSetCoreClockOffset(int32_t offsetMhz);
 MAPI int32_t __stdcall McNvSetMemClockOffset(int32_t offsetMhz);
 MAPI int32_t __stdcall McNvSetThermalLimit(int32_t tempC);
+MAPI int32_t __stdcall McNvGetThermalLimit(int32_t* outCurrentTempC);
 MAPI int32_t __stdcall McNvSetWhisperMode(int32_t enabled, int32_t setting, int32_t minFps);
+MAPI int32_t __stdcall McNvSetWhisperModeEx(int32_t enabled, int32_t setting, int32_t minFps, int32_t prevEnabled, int32_t prevSetting, int32_t prevMinFps);

@@ -25,10 +25,13 @@ public sealed class ConsoleBackendClient : IDisposable
     private readonly SandboxHardwareBackend? _sandbox;
     private HardwareOrchestrator? _localFallback;
     private readonly object _fallbackLock = new();
+    private readonly SemaphoreSlim _generalWriteGate = new(1, 1);
+    private readonly SemaphoreSlim _prefsWriteGate = new(1, 1);
 
     // Cached Session-1 hardware values (refreshed off UI thread only when needed!)
     private bool _session1Initialized;
     private bool _cachedTouchpadEnabled = true;
+    private bool _cachedTouchpadFromSession1;
     private bool _cachedWifiEnabled = true;
     private bool _cachedBluetoothEnabled = true;
     private List<string> _cachedIccProfiles = new();
@@ -36,12 +39,17 @@ public sealed class ConsoleBackendClient : IDisposable
     private bool _cachedLiveFactoryCalActive;
     private bool? _cachedLiveLinearGamma;
     private bool _cachedAutoStartEnabled;
+    private DisplayGpuTopologyInfo? _cachedSessionTopology;
+    private volatile bool _topologyDirty;
+    private bool _autoStartReconciledWithService;
     private bool _hasValidState;
     private int _consecutiveTelemetryMisses;
     private long _lastReconnectAttemptTickMs;
     private ConsoleFullState _lastState = new();
 
     public bool ConnectedToElevatedService { get; private set; }
+
+    public void InvalidateDisplayTopologyCache() => _topologyDirty = true;
 
     public event Action<HardwareOsdEvent>? OsdEventReceived;
 
@@ -85,7 +93,6 @@ public sealed class ConsoleBackendClient : IDisposable
                 var state = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (state is not null)
                 {
-                    state = await ReconcileServiceExperimentalUnlockAsync(state).ConfigureAwait(false);
                     return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false);
                 }
             }
@@ -108,18 +115,20 @@ public sealed class ConsoleBackendClient : IDisposable
             return _sandbox.GetFullState();
 
         bool coldOpen = !_hasValidState;
-        if (coldOpen)
+        bool serviceInstalled = coldOpen && OemServiceHandoff.IsHardwareServiceInstalled();
+        if (coldOpen && serviceInstalled)
         {
-            await Task.Run(() => OemTakeoverManager.TryEnsureServiceRunning(waitMs: 1800)).ConfigureAwait(false);
+            bool started = await Task.Run(() => OemTakeoverManager.TryEnsureServiceRunning(waitMs: 3500)).ConfigureAwait(false);
+            RuntimeDiagnosticLog.Write("SERVICE", $"ColdOpen TryEnsureServiceRunning installed=True ready={started}");
         }
 
         string cmd = coldOpen ? IpcConstants.CmdSyncFromHardware : IpcConstants.CmdGetFullState;
-        int readTimeout = coldOpen ? 4500 : ReadTimeoutMs;
-        int maxAttempts = coldOpen ? 3 : 1;
+        int readTimeout = coldOpen ? 5000 : ReadTimeoutMs;
+        int maxAttempts = coldOpen ? (serviceInstalled ? 5 : 2) : 1;
         bool anyPipeConnected = false;
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
-            int connectMs = attempt == 0 ? 450 : 750;
+            int connectMs = attempt == 0 ? 550 : 850;
             var call = await _ipc.SendDetailedAsync(cmd, null, connectMs, readTimeout).ConfigureAwait(false);
             if (call.Response is { Success: true, PayloadJson: not null })
             {
@@ -129,13 +138,20 @@ public sealed class ConsoleBackendClient : IDisposable
                 var state = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (state is not null)
                 {
-                    state = await ReconcileServiceExperimentalUnlockAsync(state).ConfigureAwait(false);
-                    return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: coldOpen || !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
+                    if (coldOpen)
+                    {
+                        RuntimeDiagnosticLog.Write(
+                            "SERVICE",
+                            $"ColdOpen connected to elevated service on attempt={attempt + 1} mux={state.General.CurrentMuxMode}/{state.General.MuxStatus} handoff={state.Takeover.AutoHandoffOccurredOnStartup}");
+                    }
+                    var enriched = await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: coldOpen || !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
+                    await ReconcileServiceAutoStartOnceAsync(enriched).ConfigureAwait(false);
+                    return enriched;
                 }
             }
             anyPipeConnected |= call.PipeConnected;
             if (attempt + 1 < maxAttempts)
-                await Task.Delay(220 * (attempt + 1)).ConfigureAwait(false);
+                await Task.Delay(260 * (attempt + 1)).ConfigureAwait(false);
         }
 
         // CRITICAL GUARDRAIL (ADR-0010): NEVER return an uninitialized empty new ConsoleFullState()
@@ -144,6 +160,7 @@ public sealed class ConsoleBackendClient : IDisposable
             return _lastState;
 
         ConnectedToElevatedService = false;
+        RuntimeDiagnosticLog.Write("SERVICE", $"Fallback to local Session-1 backend coldOpen={coldOpen} serviceInstalled={serviceInstalled} anyPipeConnected={anyPipeConnected}");
         var local = await Task.Run(() => coldOpen ? EnsureLocalFallback().SyncFromHardware() : EnsureLocalFallback().GetFullState()).ConfigureAwait(false);
         return await EnrichWithSession1HardwareStateAsync(local, refreshTouchpad: true, refreshRadios: true, refreshIcc: coldOpen || !_session1Initialized, refreshAutoStart: true).ConfigureAwait(false);
     }
@@ -167,35 +184,77 @@ public sealed class ConsoleBackendClient : IDisposable
             var state = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
             if (state is not null)
             {
-                state = await ReconcileServiceExperimentalUnlockAsync(state).ConfigureAwait(false);
                 ConnectedToElevatedService = true;
                 DisposeLocalFallbackAsync();
-                return await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false);
+                RuntimeDiagnosticLog.Write("SERVICE", $"Promoted fallback session to elevated service mux={state.General.CurrentMuxMode}/{state.General.MuxStatus}");
+                var enriched = await EnrichWithSession1HardwareStateAsync(state, refreshTouchpad: true, refreshRadios: true, refreshIcc: true, refreshAutoStart: true).ConfigureAwait(false);
+                await ReconcileServiceAutoStartOnceAsync(enriched).ConfigureAwait(false);
+                return enriched;
             }
         }
         return null;
     }
 
-    private async Task<ConsoleFullState> ReconcileServiceExperimentalUnlockAsync(ConsoleFullState serviceState)
+    private async Task ReconcileServiceAutoStartOnceAsync(ConsoleFullState state)
     {
-        bool localWasUnlocked =
-            _hasValidState &&
-            _lastState.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalUnlocked;
-        bool serviceStillLocked =
-            serviceState.Capabilities.CompatibilityTier == HardwareCompatibilityTier.ExperimentalCandidate;
-        if (!localWasUnlocked || !serviceStillLocked)
-            return serviceState;
+        if (_autoStartReconciledWithService || !ConnectedToElevatedService || !state.Capabilities.IsHardwareCompatible)
+            return;
+        _autoStartReconciledWithService = true;
 
-        var syncCall = await _ipc
-            .SendDetailedAsync(IpcConstants.CmdSetExperimentalCompatibility, true, ConnectTimeoutMs, WriteTimeoutMs)
-            .ConfigureAwait(false);
-        if (syncCall.Response is { Success: true, PayloadJson: not null })
+        if (OemTakeoverManager.IsTrayStartupApprovedDisabled())
         {
-            var synced = JsonSerializer.Deserialize<ConsoleFullState>(syncCall.Response.PayloadJson);
-            if (synced is not null)
-                return synced;
+            RuntimeDiagnosticLog.Write(
+                "HANDOFF",
+                "Detected MechrevoTrayOsd disabled in Windows Startup Apps while Run entry exists; per Q6-A policy Windows Startup Apps only affects tray icon, keeping Windows Service state untouched until user toggles in-app.");
+            return;
         }
-        return serviceState;
+
+        bool session1AutoStart = OemTakeoverManager.IsAutoStartEnabled();
+        bool serviceAutoStart = OemServiceHandoff.IsHardwareServiceAutoStart();
+        if (session1AutoStart == serviceAutoStart)
+            return;
+
+        RuntimeDiagnosticLog.Write(
+            "HANDOFF",
+            $"Reconciling legacy AutoStart mismatch: serviceAutoStart={serviceAutoStart} -> session1AutoStart={session1AutoStart}");
+        await SetAutoStartModeAsync(session1AutoStart).ConfigureAwait(false);
+    }
+
+    public async Task<(bool Success, string Detail)> SetAutoStartModeAsync(bool enable)
+    {
+        if (_sandbox is not null)
+            return (true, "sandbox");
+        if (!ConnectedToElevatedService)
+            return (false, "未连接后台独立硬件服务");
+
+        var call = await _ipc.SendDetailedAsync(IpcConstants.CmdSetAutoStartMode, enable, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+        if (call.Response is not null)
+        {
+            string detail = call.Response.Error ?? call.Response.PayloadJson ?? "";
+            return (call.Response.Success, detail);
+        }
+        return (false, "后台服务未响应自启配置同步");
+    }
+
+    public async Task<(bool Success, string Summary)> AcquireOemTakeoverAsync(bool autoStartEnabled)
+    {
+        if (_sandbox is not null)
+            return (false, "");
+        if (!ConnectedToElevatedService)
+            return (false, "");
+
+        var call = await _ipc.SendDetailedAsync(IpcConstants.CmdAcquireOemTakeover, autoStartEnabled, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+        if (call.Response is not null)
+        {
+            string summary = "";
+            if (!string.IsNullOrWhiteSpace(call.Response.PayloadJson))
+            {
+                try { summary = JsonSerializer.Deserialize<string>(call.Response.PayloadJson) ?? ""; }
+                catch { summary = call.Response.PayloadJson; }
+            }
+            return (call.Response.Success, summary);
+        }
+        return (false, "");
     }
 
     private async Task<ConsoleFullState> EnrichWithSession1HardwareStateAsync(
@@ -206,15 +265,18 @@ public sealed class ConsoleBackendClient : IDisposable
         bool refreshAutoStart = false)
     {
         bool needInit = !_session1Initialized;
+        bool topologyInvalidated = _topologyDirty;
+        bool needTopologyProbe = needInit || refreshIcc || topologyInvalidated || _cachedSessionTopology is null;
 
-        DisplayGpuTopologyInfo? sessionTopology = null;
-        if (needInit || refreshTouchpad || refreshIcc || refreshAutoStart)
+        if (needInit || refreshTouchpad || refreshIcc || refreshAutoStart || needTopologyProbe)
         {
             await Task.Run(() =>
             {
                 if (needInit || refreshTouchpad)
                 {
-                    _cachedTouchpadEnabled = PrecisionTouchpadBridge.HasPrecisionTouchpadStatusKey()
+                    bool hasPrecisionKey = PrecisionTouchpadBridge.HasPrecisionTouchpadStatusKey();
+                    _cachedTouchpadFromSession1 = hasPrecisionKey;
+                    _cachedTouchpadEnabled = hasPrecisionKey
                         ? PrecisionTouchpadBridge.IsTouchpadEnabled(st.General.TouchpadEnabled)
                         : st.General.TouchpadEnabled;
                 }
@@ -225,12 +287,17 @@ public sealed class ConsoleBackendClient : IDisposable
                     _cachedLiveActiveIcc = liveColor.ActiveIccProfile;
                     _cachedLiveFactoryCalActive = liveColor.FactoryCalibrationActive;
                     _cachedLiveLinearGamma = liveColor.IsLinearNeutralGamma;
-
-                    if (st.General.MuxStatus != HardwareItemStatus.Available ||
-                        st.General.CurrentMuxMode == MuxDisplayMode.Unknown ||
-                        string.IsNullOrWhiteSpace(st.Capabilities.ActiveDisplayTopology))
+                }
+                if (needTopologyProbe)
+                {
+                    _topologyDirty = false;
+                    var probed = GeneralDevicesEngine.ProbeOsDisplayGpuTopology();
+                    if (topologyInvalidated || probed.InferredMuxMode != MuxDisplayMode.Unknown || _cachedSessionTopology is null)
                     {
-                        sessionTopology = GeneralDevicesEngine.ProbeOsDisplayGpuTopology();
+                        _cachedSessionTopology = probed;
+                        RuntimeDiagnosticLog.Write(
+                            "MUX",
+                            $"Session1 internal-panel topology cached invalidated={topologyInvalidated} mode={probed.InferredMuxMode} summary=\"{probed.Summary}\" dGpu=\"{probed.DGpuName}\" iGpu=\"{probed.IGpuName}\" lines={probed.DiagnosticLines.Count}");
                     }
                 }
                 if (needInit || refreshAutoStart)
@@ -278,35 +345,91 @@ public sealed class ConsoleBackendClient : IDisposable
 
         _session1Initialized = true;
 
+        var nextTouchpadStatus = _cachedTouchpadFromSession1
+            ? HardwareItemStatus.Available
+            : st.General.TouchpadStatus;
         var nextGeneral = st.General with
         {
             TouchpadEnabled = _cachedTouchpadEnabled,
+            TouchpadStatus = nextTouchpadStatus,
+            EcFlagsStatus = HardwareOrchestrator.ComputeAggregateEcFlagsStatus(
+                st.General.WinKeyStatus,
+                st.General.UsbSleepChargeStatus,
+                st.General.FnKeyStatus,
+                st.General.AcRecoveryStatus,
+                nextTouchpadStatus),
             WifiEnabled = _cachedWifiEnabled,
             BluetoothEnabled = _cachedBluetoothEnabled
         };
         var nextCaps = st.Capabilities;
+        var sessionTopology = _cachedSessionTopology;
         if (sessionTopology is not null)
         {
-            if (string.IsNullOrWhiteSpace(nextCaps.ActiveDisplayTopology) && !string.IsNullOrWhiteSpace(sessionTopology.Summary))
+            if (!string.IsNullOrWhiteSpace(sessionTopology.Summary))
             {
                 nextCaps = nextCaps with { ActiveDisplayTopology = sessionTopology.Summary };
             }
-            if (nextGeneral.MuxStatus != HardwareItemStatus.Available &&
-                sessionTopology.InferredMuxMode != MuxDisplayMode.Unknown)
+
+            // Dimension 1 (Current Active Output): ALWAYS authoritative from interactive Session-1 internal panel active path!
+            // Only infer AMD Pure iGPU when backend UEFI actually confirmed 0x02 (never when dGPU is merely unenumerated in Hybrid mode).
+            var nextMode = GeneralDevicesEngine.ResolveSessionDisplayMuxMode(
+                nextCaps.IsAmdPlatform,
+                st.General.CurrentMuxMode,
+                nextGeneral.PendingMuxMode,
+                nextGeneral.MuxSwitchCapability,
+                sessionTopology);
+
+            var nextStatus = nextGeneral.MuxStatus;
+            var nextCap = nextGeneral.MuxSwitchCapability;
+            string nextReason = nextGeneral.MuxStatusReason;
+
+            // Dimension 3 (Software Switch Capability): if installed service is still starting on fallback,
+            // show ServiceConnecting explicitly rather than flipping abruptly from NeedsPrivilege -> ChannelNotIntegrated!
+            if (!ConnectedToElevatedService &&
+                nextCap == MuxSwitchCapability.NeedsPrivilege &&
+                OemServiceHandoff.IsHardwareServiceInstalled())
             {
-                var nextMuxStatus = nextGeneral.MuxStatus == HardwareItemStatus.Unsupported
-                    ? HardwareItemStatus.ViewOnly
-                    : nextGeneral.MuxStatus;
-                string nextMuxReason = nextMuxStatus == HardwareItemStatus.ViewOnly && string.IsNullOrWhiteSpace(nextGeneral.MuxStatusReason)
-                    ? "暂不支持软件切换（可前往 BIOS 调整）"
-                    : nextGeneral.MuxStatusReason;
-                nextGeneral = nextGeneral with
-                {
-                    CurrentMuxMode = sessionTopology.InferredMuxMode,
-                    MuxStatus = nextMuxStatus,
-                    MuxStatusReason = nextMuxReason
-                };
+                nextCap = MuxSwitchCapability.ServiceConnecting;
+                nextStatus = HardwareItemStatus.UnavailableRetryable;
+                nextReason = "正在连接后台硬件服务以确认软件切换通道…";
             }
+            else if (nextMode != MuxDisplayMode.Unknown && nextCap == MuxSwitchCapability.Unsupported)
+            {
+                nextCap = MuxSwitchCapability.ChannelNotIntegrated;
+                nextStatus = HardwareItemStatus.ViewOnly;
+                nextReason = "本软件暂未接入此机型切换通道（可前往原厂控制台或 BIOS 调整）";
+            }
+            else if (nextCap == MuxSwitchCapability.ChannelNotIntegrated && string.IsNullOrWhiteSpace(nextReason))
+            {
+                nextReason = "本软件暂未接入此机型切换通道（可前往原厂控制台或 BIOS 调整）";
+            }
+
+            // Dimension 2 (Pending Reboot Target): only keep pending target when channel is switchable and differs from current internal output
+            MuxDisplayMode? nextPending = nextCap == MuxSwitchCapability.Available &&
+                                          nextGeneral.PendingMuxMode.HasValue &&
+                                          nextGeneral.PendingMuxMode.Value != MuxDisplayMode.Unknown &&
+                                          nextGeneral.PendingMuxMode.Value != nextMode
+                ? nextGeneral.PendingMuxMode
+                : null;
+
+            nextGeneral = nextGeneral with
+            {
+                CurrentMuxMode = nextMode,
+                PendingMuxMode = nextPending,
+                MuxStatus = nextStatus,
+                MuxSwitchCapability = nextCap,
+                MuxStatusReason = nextReason
+            };
+        }
+
+        if (!_hasValidState ||
+            _lastState.General.CurrentMuxMode != nextGeneral.CurrentMuxMode ||
+            _lastState.General.MuxSwitchCapability != nextGeneral.MuxSwitchCapability ||
+            _lastState.General.MuxStatus != nextGeneral.MuxStatus)
+        {
+            RuntimeDiagnosticLog.Write(
+                "MUX",
+                $"UI state transition elevated={ConnectedToElevatedService} backend={st.General.CurrentMuxMode}/{st.General.MuxSwitchCapability} -> enriched={nextGeneral.CurrentMuxMode}/{nextGeneral.MuxSwitchCapability} pending={nextGeneral.PendingMuxMode} reason=\"{nextGeneral.MuxStatusReason}\"");
         }
 
         var nextDisplay = st.Display with
@@ -438,100 +561,115 @@ public sealed class ConsoleBackendClient : IDisposable
         return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
-    public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateGeneralAsync(GeneralSettings updated, GeneralSettings previous)
+    public Task<(bool Success, string Message, ConsoleFullState State)> UpdateGeneralAsync(GeneralSettings updated, GeneralSettings previous) =>
+        PatchGeneralAsync(GeneralSettingsPatch.Diff(previous, updated));
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> PatchGeneralAsync(GeneralSettingsPatch patch)
     {
         if (_sandbox is not null)
-            return _sandbox.UpdateGeneral(updated);
+            return _sandbox.PatchGeneral(patch);
 
-        bool sessionOk = true;
-        var sessionErrors = new List<string>();
-        var sanitized = updated;
-        bool tpChanged = updated.TouchpadEnabled != previous.TouchpadEnabled;
-        bool wifiChanged = updated.WifiEnabled != previous.WifiEnabled;
-        bool btChanged = updated.BluetoothEnabled != previous.BluetoothEnabled;
-
-        // 1. Session-1 Precision TouchPad toggle (must run in interactive user session!)
-        if (tpChanged)
+        await _generalWriteGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            bool tpOk = await Task.Run(() => PrecisionTouchpadBridge.SetTouchpadEnabled(updated.TouchpadEnabled)).ConfigureAwait(false);
-            if (!tpOk && PrecisionTouchpadBridge.HasPrecisionTouchpadStatusKey())
-            {
-                sessionOk = false;
-                sessionErrors.Add("未能切换 Windows 精确式触控板状态");
-                sanitized = sanitized with { TouchpadEnabled = PrecisionTouchpadBridge.IsTouchpadEnabled(previous.TouchpadEnabled) };
-            }
-            else
-            {
-                _cachedTouchpadEnabled = sanitized.TouchpadEnabled;
-            }
-        }
+            bool sessionOk = true;
+            var sessionErrors = new List<string>();
+            var sanitized = patch;
+            bool tpChanged = patch.TouchpadEnabled.HasValue;
+            bool wifiChanged = patch.WifiEnabled.HasValue;
+            bool btChanged = patch.BluetoothEnabled.HasValue;
 
-        // 2. Session-1 Wi-Fi Radio toggle
-        if (wifiChanged)
-        {
-            bool wifiOk = await SetSessionRadioAsync(RadioKind.WiFi, updated.WifiEnabled).ConfigureAwait(false);
-            if (!wifiOk)
+            // 1. Session-1 Precision TouchPad toggle (must run in interactive user session!)
+            if (tpChanged)
             {
-                sessionOk = false;
-                sessionErrors.Add("Wi-Fi 开关切换被系统策略阻止");
-                sanitized = sanitized with { WifiEnabled = previous.WifiEnabled };
-            }
-            else
-            {
-                _cachedWifiEnabled = sanitized.WifiEnabled;
-            }
-        }
-
-        // 3. Session-1 Bluetooth Radio toggle
-        if (btChanged)
-        {
-            bool btOk = await SetSessionRadioAsync(RadioKind.Bluetooth, updated.BluetoothEnabled).ConfigureAwait(false);
-            if (!btOk)
-            {
-                sessionOk = false;
-                sessionErrors.Add("蓝牙开关切换被系统策略阻止");
-                sanitized = sanitized with { BluetoothEnabled = previous.BluetoothEnabled };
-            }
-            else
-            {
-                _cachedBluetoothEnabled = sanitized.BluetoothEnabled;
-            }
-        }
-
-        // 4. Forward EC/UEFI/Camera/Brightness & persistence to Service or local fallback
-        (bool svcOk, string svcMsg, ConsoleFullState st) backendRes;
-        if (ConnectedToElevatedService)
-        {
-            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateGeneral, sanitized, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response?.PayloadJson is not null)
-            {
-                var parsed = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
-                if (parsed is not null)
+                bool targetTp = patch.TouchpadEnabled!.Value;
+                bool tpOk = await Task.Run(() => PrecisionTouchpadBridge.SetTouchpadEnabled(targetTp)).ConfigureAwait(false);
+                bool hasPrecisionKey = PrecisionTouchpadBridge.HasPrecisionTouchpadStatusKey();
+                if (!tpOk && hasPrecisionKey)
                 {
-                    backendRes = (call.Response.Success, call.Response.Error ?? "设置已生效", parsed);
-                    goto FinalizeGeneral;
+                    sessionOk = false;
+                    sessionErrors.Add("未能切换 Windows 精确式触控板状态");
+                    sanitized = sanitized with { TouchpadEnabled = PrecisionTouchpadBridge.IsTouchpadEnabled(_cachedTouchpadEnabled) };
+                }
+                if (tpOk || !hasPrecisionKey)
+                {
+                    _cachedTouchpadEnabled = targetTp;
                 }
             }
-            if (call.PipeConnected)
+
+            // 2. Session-1 Wi-Fi Radio toggle
+            if (wifiChanged)
             {
-                backendRes = (false, "硬件服务响应超时，请稍后重试", _lastState);
-                goto FinalizeGeneral;
+                bool targetWifi = patch.WifiEnabled!.Value;
+                bool wifiOk = await SetSessionRadioAsync(RadioKind.WiFi, targetWifi).ConfigureAwait(false);
+                if (!wifiOk)
+                {
+                    sessionOk = false;
+                    sessionErrors.Add("Wi-Fi 开关切换被系统策略阻止");
+                    sanitized = sanitized with { WifiEnabled = null };
+                }
+                if (wifiOk)
+                {
+                    _cachedWifiEnabled = targetWifi;
+                }
             }
-            ConnectedToElevatedService = false;
+
+            // 3. Session-1 Bluetooth Radio toggle
+            if (btChanged)
+            {
+                bool targetBt = patch.BluetoothEnabled!.Value;
+                bool btOk = await SetSessionRadioAsync(RadioKind.Bluetooth, targetBt).ConfigureAwait(false);
+                if (!btOk)
+                {
+                    sessionOk = false;
+                    sessionErrors.Add("蓝牙开关切换被系统策略阻止");
+                    sanitized = sanitized with { BluetoothEnabled = null };
+                }
+                if (btOk)
+                {
+                    _cachedBluetoothEnabled = targetBt;
+                }
+            }
+
+            // 4. Forward narrow patch to Service or local fallback (never overwrites unrelated fields in flight!)
+            (bool svcOk, string svcMsg, ConsoleFullState st) backendRes;
+            if (ConnectedToElevatedService)
+            {
+                var call = await _ipc.SendDetailedAsync(IpcConstants.CmdPatchGeneral, sanitized, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+                if (call.Response?.PayloadJson is not null)
+                {
+                    var parsed = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
+                    if (parsed is not null)
+                    {
+                        backendRes = (call.Response.Success, call.Response.Error ?? "设置已生效", parsed);
+                        goto FinalizeGeneral;
+                    }
+                }
+                if (call.PipeConnected)
+                {
+                    backendRes = (false, "硬件服务响应超时，请稍后重试", _lastState);
+                    goto FinalizeGeneral;
+                }
+                ConnectedToElevatedService = false;
+            }
+            backendRes = await Task.Run(() => EnsureLocalFallback().PatchGeneral(sanitized)).ConfigureAwait(false);
+
+        FinalizeGeneral:
+            var enriched = await EnrichWithSession1HardwareStateAsync(
+                backendRes.st,
+                refreshTouchpad: tpChanged,
+                refreshRadios: wifiChanged || btChanged).ConfigureAwait(false);
+
+            bool combinedOk = sessionOk && backendRes.svcOk;
+            var allErrs = new List<string>(sessionErrors);
+            if (!backendRes.svcOk && !string.IsNullOrWhiteSpace(backendRes.svcMsg))
+                allErrs.Add(backendRes.svcMsg);
+            return (combinedOk, combinedOk ? "设置已生效" : string.Join("；", allErrs), enriched);
         }
-        backendRes = await Task.Run(() => EnsureLocalFallback().UpdateGeneral(sanitized)).ConfigureAwait(false);
-
-    FinalizeGeneral:
-        var enriched = await EnrichWithSession1HardwareStateAsync(
-            backendRes.st,
-            refreshTouchpad: tpChanged,
-            refreshRadios: wifiChanged || btChanged).ConfigureAwait(false);
-
-        bool combinedOk = sessionOk && backendRes.svcOk;
-        var allErrs = new List<string>(sessionErrors);
-        if (!backendRes.svcOk && !string.IsNullOrWhiteSpace(backendRes.svcMsg))
-            allErrs.Add(backendRes.svcMsg);
-        return (combinedOk, combinedOk ? "设置已生效" : string.Join("；", allErrs), enriched);
+        finally
+        {
+            _generalWriteGate.Release();
+        }
     }
 
     private static async Task<bool> SetSessionRadioAsync(RadioKind kind, bool enable)
@@ -615,26 +753,29 @@ public sealed class ConsoleBackendClient : IDisposable
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
-    public async Task<ConsoleFullState> UpdateLightingAsync(KeyboardLightingSettings lighting)
+    public async Task<ConsoleFullState> UpdateLightingAsync(KeyboardLightingSettings lighting) =>
+        (await UpdateLightingDetailedAsync(lighting).ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateLightingDetailedAsync(KeyboardLightingSettings lighting)
     {
         if (_sandbox is not null)
-            return _sandbox.UpdateLighting(lighting);
+            return (true, "键盘背光已更新", _sandbox.UpdateLighting(lighting));
 
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateLighting, lighting, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (call.Response?.PayloadJson is not null)
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false);
+                    return (call.Response.Success, call.Response.Error ?? "键盘背光已更新", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
             }
             if (call.PipeConnected)
-                return _lastState;
+                return (false, "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().UpdateLighting(lighting)).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().UpdateLightingDetailed(lighting)).ConfigureAwait(false);
+        return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
     public async Task SetKeyboardTempSleepAsync(bool sleepOff)
@@ -672,34 +813,46 @@ public sealed class ConsoleBackendClient : IDisposable
         return (res.Success, res.Message, await EnrichWithSession1HardwareStateAsync(res.State).ConfigureAwait(false));
     }
 
-    public async Task<ConsoleFullState> UpdateDisplayAsync(DisplaySettings display)
+    public async Task<ConsoleFullState> UpdateDisplayAsync(DisplaySettings display) =>
+        (await UpdateDisplayDetailedAsync(display).ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateDisplayDetailedAsync(DisplaySettings display)
     {
         if (_sandbox is not null)
-            return _sandbox.UpdateDisplay(display);
+            return (true, "显示色彩已更新", _sandbox.UpdateDisplay(display));
 
         // Session-1 mandatory: GDI32 Gamma Ramp & Magnification MUST run on user desktop!
         await Task.Run(() => _sessionDisplay.ApplyColorSettings(display)).ConfigureAwait(false);
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateDisplay, display, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (call.Response?.PayloadJson is not null)
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false);
+                    return (call.Response.Success, call.Response.Error ?? "显示色彩已更新", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
             }
             if (call.PipeConnected)
-                return _lastState;
+                return (false, "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().UpdateDisplay(display)).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().UpdateDisplayDetailed(display)).ConfigureAwait(false);
+        return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
     public async Task<(bool Success, ConsoleFullState State)> ApplyIccProfileAsync(string fileName)
     {
+        var (ok, _, st) = await ApplyIccProfileDetailedAsync(fileName).ConfigureAwait(false);
+        return (ok, st);
+    }
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> ApplyIccProfileDetailedAsync(string fileName)
+    {
         if (_sandbox is not null)
-            return _sandbox.ApplyIccProfile(fileName);
+        {
+            var (sbOk, sbSt) = _sandbox.ApplyIccProfile(fileName);
+            return (sbOk, sbOk ? "出厂校色方案已启用" : "校色方案加载失败", sbSt);
+        }
 
         bool ok = await Task.Run(() => _sessionDisplay.ApplyFactoryIccProfile(fileName)).ConfigureAwait(false);
         if (ConnectedToElevatedService)
@@ -719,47 +872,62 @@ public sealed class ConsoleBackendClient : IDisposable
                             ActiveIccProfile = ok ? fileName : st.Display.ActiveIccProfile
                         }
                     };
-                    return (ok, await EnrichWithSession1HardwareStateAsync(st, refreshIcc: true).ConfigureAwait(false));
+                    bool saveFailed = !call.Response.Success && !string.IsNullOrWhiteSpace(call.Response.Error) &&
+                                      call.Response.Error.Contains("未保存", StringComparison.Ordinal);
+                    bool finalOk = ok && !saveFailed;
+                    string msg = !ok
+                        ? "未找到对应的出厂校色文件或系统拒绝写入"
+                        : (saveFailed ? call.Response.Error! : "出厂校色方案已启用");
+                    return (finalOk, msg, await EnrichWithSession1HardwareStateAsync(st, refreshIcc: true).ConfigureAwait(false));
                 }
             }
             if (call.PipeConnected)
-                return (ok, _lastState);
+                return (ok, ok ? "出厂校色方案已启用" : "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var res = await Task.Run(() => EnsureLocalFallback().ApplyIccProfile(fileName)).ConfigureAwait(false);
-        return (ok || res.Success, await EnrichWithSession1HardwareStateAsync(res.State, refreshIcc: true).ConfigureAwait(false));
+        var res = await Task.Run(() => EnsureLocalFallback().ApplyIccProfileDetailed(fileName)).ConfigureAwait(false);
+        bool localSaveFailed = !res.Success && res.Message.Contains("未保存", StringComparison.Ordinal);
+        bool combined = (ok || res.Success) && !localSaveFailed;
+        string finalMsg = localSaveFailed ? res.Message : (combined ? "出厂校色方案已启用" : res.Message);
+        return (combined, finalMsg, await EnrichWithSession1HardwareStateAsync(res.State, refreshIcc: true).ConfigureAwait(false));
     }
 
-    public async Task<ConsoleFullState> ResetDisplayColorAsync()
+    public async Task<ConsoleFullState> ResetDisplayColorAsync() =>
+        (await ResetDisplayColorDetailedAsync().ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> ResetDisplayColorDetailedAsync()
     {
         if (_sandbox is not null)
-            return _sandbox.ResetDisplayColor();
+            return (true, "已恢复默认色彩", _sandbox.ResetDisplayColor());
 
         await Task.Run(() => _sessionDisplay.ResetToNeutral()).ConfigureAwait(false);
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdResetDisplayColor, null, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (call.Response?.PayloadJson is not null)
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false);
+                    return (call.Response.Success, call.Response.Error ?? "已恢复默认色彩", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
             }
             if (call.PipeConnected)
-                return _lastState;
+                return (false, "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().ResetDisplayColor()).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().ResetDisplayColorDetailed()).ConfigureAwait(false);
+        return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
     public Task<ConsoleFullState> SetStartupModeAsync(OperatingMode startupMode) =>
         SetStartupModeAsync(applyOnBoot: true, startupMode);
 
-    public async Task<ConsoleFullState> SetStartupModeAsync(bool applyOnBoot, OperatingMode startupMode)
+    public async Task<ConsoleFullState> SetStartupModeAsync(bool applyOnBoot, OperatingMode startupMode) =>
+        (await SetStartupModeDetailedAsync(applyOnBoot, startupMode).ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> SetStartupModeDetailedAsync(bool applyOnBoot, OperatingMode startupMode)
     {
         if (_sandbox is not null)
-            return _sandbox.SetStartupMode(applyOnBoot, startupMode);
+            return (true, "开机默认性能模式已保存", _sandbox.SetStartupMode(applyOnBoot, startupMode));
 
         if (ConnectedToElevatedService)
         {
@@ -768,62 +936,106 @@ public sealed class ConsoleBackendClient : IDisposable
                 new StartupModeConfig(applyOnBoot, startupMode),
                 ConnectTimeoutMs,
                 WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (call.Response?.PayloadJson is not null)
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false);
+                    return (call.Response.Success, call.Response.Error ?? "开机默认性能模式已保存", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
             }
             if (call.PipeConnected)
-                return _lastState;
+                return (false, "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().SetStartupMode(applyOnBoot, startupMode)).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().SetStartupModeDetailed(applyOnBoot, startupMode)).ConfigureAwait(false);
+        return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
-    public async Task<ConsoleFullState> UpdatePreferencesAsync(AppPreferences prefs)
+    public async Task<ConsoleFullState> UpdatePreferencesAsync(AppPreferences prefs) =>
+        (await UpdatePreferencesDetailedAsync(prefs).ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> UpdatePreferencesDetailedAsync(AppPreferences prefs)
     {
         if (_sandbox is not null)
-            return _sandbox.UpdatePreferences(prefs);
+            return (true, "偏好设置已保存", _sandbox.UpdatePreferences(prefs));
 
-        if (ConnectedToElevatedService)
+        await _prefsWriteGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdatePreferences, prefs, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (ConnectedToElevatedService)
             {
-                var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
-                if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st, refreshAutoStart: true).ConfigureAwait(false);
+                var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdatePreferences, prefs, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+                if (call.Response?.PayloadJson is not null)
+                {
+                    var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
+                    if (st is not null)
+                        return (call.Response.Success, call.Response.Error ?? "偏好设置已保存", await EnrichWithSession1HardwareStateAsync(st, refreshAutoStart: true).ConfigureAwait(false));
+                }
+                if (call.PipeConnected)
+                    return (false, "硬件服务响应超时，请稍后重试", _lastState);
+                ConnectedToElevatedService = false;
             }
-            if (call.PipeConnected)
-                return _lastState;
-            ConnectedToElevatedService = false;
+            var local = await Task.Run(() => EnsureLocalFallback().UpdatePreferencesDetailed(prefs)).ConfigureAwait(false);
+            return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State, refreshAutoStart: true).ConfigureAwait(false));
         }
-        var local = await Task.Run(() => EnsureLocalFallback().UpdatePreferences(prefs)).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local, refreshAutoStart: true).ConfigureAwait(false);
+        finally
+        {
+            _prefsWriteGate.Release();
+        }
     }
 
-    public async Task<ConsoleFullState> UpdateAppBindingsAsync(AppBindingConfig config)
+    public async Task<(bool Success, string Message, ConsoleFullState State)> PatchPreferencesDetailedAsync(AppPreferencesPatch patch)
     {
         if (_sandbox is not null)
-            return _sandbox.UpdateAppBindings(config);
+            return _sandbox.PatchPreferences(patch);
+
+        await _prefsWriteGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (ConnectedToElevatedService)
+            {
+                var call = await _ipc.SendDetailedAsync(IpcConstants.CmdPatchPreferences, patch, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+                if (call.Response?.PayloadJson is not null)
+                {
+                    var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
+                    if (st is not null)
+                        return (call.Response.Success, call.Response.Error ?? "偏好设置已保存", await EnrichWithSession1HardwareStateAsync(st, refreshAutoStart: patch.AutoStartEnabled.HasValue).ConfigureAwait(false));
+                }
+                if (call.PipeConnected)
+                    return (false, "硬件服务响应超时，请稍后重试", _lastState);
+                ConnectedToElevatedService = false;
+            }
+            var local = await Task.Run(() => EnsureLocalFallback().PatchPreferences(patch)).ConfigureAwait(false);
+            return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State, refreshAutoStart: patch.AutoStartEnabled.HasValue).ConfigureAwait(false));
+        }
+        finally
+        {
+            _prefsWriteGate.Release();
+        }
+    }
+
+    public async Task<ConsoleFullState> UpdateAppBindingsAsync(AppBindingConfig config) =>
+        (await UpdateAppBindingsDetailedAsync(config).ConfigureAwait(false)).State;
+
+    public async Task<(bool Success, string Message, ConsoleFullState State)> UpdateAppBindingsDetailedAsync(AppBindingConfig config)
+    {
+        if (_sandbox is not null)
+            return (true, "应用绑定已保存", _sandbox.UpdateAppBindings(config));
 
         if (ConnectedToElevatedService)
         {
             var call = await _ipc.SendDetailedAsync(IpcConstants.CmdUpdateAppBindings, config, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
-            if (call.Response is { Success: true, PayloadJson: not null })
+            if (call.Response?.PayloadJson is not null)
             {
                 var st = JsonSerializer.Deserialize<ConsoleFullState>(call.Response.PayloadJson);
                 if (st is not null)
-                    return await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false);
+                    return (call.Response.Success, call.Response.Error ?? "应用绑定已保存", await EnrichWithSession1HardwareStateAsync(st).ConfigureAwait(false));
             }
             if (call.PipeConnected)
-                return _lastState;
+                return (false, "硬件服务响应超时，请稍后重试", _lastState);
             ConnectedToElevatedService = false;
         }
-        var local = await Task.Run(() => EnsureLocalFallback().UpdateAppBindings(config)).ConfigureAwait(false);
-        return await EnrichWithSession1HardwareStateAsync(local).ConfigureAwait(false);
+        var local = await Task.Run(() => EnsureLocalFallback().UpdateAppBindingsDetailed(config)).ConfigureAwait(false);
+        return (local.Success, local.Message, await EnrichWithSession1HardwareStateAsync(local.State).ConfigureAwait(false));
     }
 
     public async Task<(bool Success, string Message, ConsoleFullState State)> SetExperimentalCompatibilityAsync(bool enable)
@@ -855,7 +1067,7 @@ public sealed class ConsoleBackendClient : IDisposable
 
         if (ConnectedToElevatedService)
         {
-            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetDeepDiagnostics, null, ConnectTimeoutMs, WriteTimeoutMs).ConfigureAwait(false);
+            var call = await _ipc.SendDetailedAsync(IpcConstants.CmdGetDeepDiagnostics, null, ConnectTimeoutMs, 12000).ConfigureAwait(false);
             if (call.Response is { Success: true, PayloadJson: not null })
             {
                 var snap = JsonSerializer.Deserialize<HardwareDiagnosticSnapshot>(call.Response.PayloadJson);

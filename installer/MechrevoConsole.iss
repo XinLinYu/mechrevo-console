@@ -110,7 +110,7 @@ Root: HKLM64; Subkey: "{#MyRegKey}"; ValueType: string; ValueName: "InstallSchem
 ; Relaunch TrayOsd in original interactive user session (non-elevated) if it was running or takeover enabled
 Filename: "{app}\TrayOsd\Mechrevo.TrayOsd.exe"; WorkingDir: "{app}\TrayOsd"; Flags: nowait runasoriginaluser; Check: ShouldLaunchTrayAfterInstall
 ; Interactive finish checkbox
-Filename: "{app}\Console\Mechrevo.Console.exe"; WorkingDir: "{app}\Console"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall runasoriginaluser skipifsilent
+Filename: "{app}\Console\Mechrevo.Console.exe"; WorkingDir: "{app}\Console"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall runasoriginaluser skipifsilent; Check: ShouldOfferLaunchConsoleAfterInstall
 ; Silent in-app auto-update auto-relaunch
 Filename: "{app}\Console\Mechrevo.Console.exe"; WorkingDir: "{app}\Console"; Flags: nowait runasoriginaluser; Check: ShouldAutoLaunchConsoleAfterInstall
 
@@ -127,6 +127,7 @@ var
   GWasAutoStartEnabled: Boolean;
   GCleanLegacyService: Boolean;
   GDidReinstallCleanup: Boolean;
+  GTakeoverFailed: Boolean;
 
 function HasCmdFlag(const FlagName: String): Boolean;
 var
@@ -360,6 +361,7 @@ end;
 function InitializeSetup(): Boolean;
 var
   SvcPath: String;
+  SvcStartMode: Cardinal;
   ReinstallReason: String;
   PromptText: String;
   Answer: Integer;
@@ -367,10 +369,17 @@ begin
   Result := True;
   GCleanLegacyService := False;
   GDidReinstallCleanup := False;
+  GTakeoverFailed := False;
 
   GWasTrayRunning := IsProcessRunning('Mechrevo.TrayOsd.exe');
   GWasAutoStartEnabled := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MechrevoTrayOsd');
   GWasServiceInstalled := QueryExistingServiceImagePath(SvcPath);
+  if GWasServiceInstalled and RegQueryDWordValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\{#MyServiceName}', 'Start', SvcStartMode) then
+  begin
+    // Respect explicit in-app AutoStart=OFF (service switched to Manual=3) even if Run key lingered
+    if SvcStartMode <> 2 then
+      GWasAutoStartEnabled := False;
+  end;
   GWasServiceRunning := GWasServiceInstalled and IsServiceRunning('{#MyServiceName}');
 
   if ReadExistingInstallation() then
@@ -490,12 +499,28 @@ end;
 
 function ShouldLaunchTrayAfterInstall(): Boolean;
 begin
-  Result := GWasTrayRunning or ShouldRunTakeoverScript();
+  Result := (not GTakeoverFailed) and (GWasTrayRunning or ShouldRunTakeoverScript());
+end;
+
+function ShouldOfferLaunchConsoleAfterInstall(): Boolean;
+begin
+  Result := not GTakeoverFailed;
 end;
 
 function ShouldAutoLaunchConsoleAfterInstall(): Boolean;
 begin
-  Result := IsAutoUpdateMode();
+  Result := (not GTakeoverFailed) and IsAutoUpdateMode();
+end;
+
+function IsTakeoverRollbackVerifiedReceipt(const ReceiptPath: String): Boolean;
+var
+  RawText: AnsiString;
+begin
+  Result := False;
+  if not FileExists(ReceiptPath) then
+    Exit;
+  if LoadStringFromFile(ReceiptPath, RawText) then
+    Result := Trim(String(RawText)) = 'ROLLBACK_VERIFIED';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -503,6 +528,10 @@ var
   PsScript: String;
   Args: String;
   RegAutoStartFlag: String;
+  TakeoverLog: String;
+  RollbackReceipt: String;
+  RollbackVerified: Boolean;
+  ExecOk: Boolean;
   Rc: Integer;
 begin
   if CurStep = ssPostInstall then
@@ -519,10 +548,47 @@ begin
         else
           RegAutoStartFlag := '1';
 
+        // Clear any stale rollback receipt before invoking Install-Takeover.ps1
+        RollbackReceipt := ExpandConstant('{commonappdata}\MechrevoConsole\logs\takeover-rollback-status.txt');
+        DeleteFile(RollbackReceipt);
+
         // LaunchTrayNow=0 here because TrayOsd is launched via [Run] with runasoriginaluser (non-elevated Session 1)
         Args := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + PsScript +
                 '" -PauseOriginalGcuBridge 1 -DisableLegacyStartupTask 1 -RegisterTrayAutoStart ' + RegAutoStartFlag + ' -LaunchTrayNow 0';
-        Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc);
+        Rc := -1;
+        ExecOk := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc);
+        if (not ExecOk) or (Rc <> 0) then
+        begin
+          GTakeoverFailed := True;
+          TakeoverLog := ExpandConstant('{commonappdata}\MechrevoConsole\logs\takeover.log');
+          // Generic PowerShell exit code 1 is NEVER treated as verified rollback; require dedicated exit code 42 + fresh receipt!
+          RollbackVerified := ExecOk and (Rc = 42) and IsTakeoverRollbackVerifiedReceipt(RollbackReceipt);
+          Log('Install-Takeover.ps1 failed: ExecOk=' + IntToStr(Ord(ExecOk)) + ', ExitCode=' + IntToStr(Rc) + ', RollbackVerified=' + IntToStr(Ord(RollbackVerified)));
+          if not WizardSilent() then
+          begin
+            if RollbackVerified then
+            begin
+              MsgBox(
+                '独立硬件服务接管配置未能完成（回滚已核验，退出码：' + IntToStr(Rc) + '）。' + #13#10#13#10 +
+                '安装脚本已自动回滚并核验原厂后台服务已恢复至可用状态，本次将不会自动启动本软件或托盘以免再次抢占原厂。详情请查看日志：' + #13#10 +
+                TakeoverLog + #13#10#13#10 +
+                '程序文件已完成更新，如需重试接管可在稍后手动启动控制台前往「我的设备」操作。',
+                mbError, MB_OK);
+            end
+            else
+            begin
+              MsgBox(
+                '独立硬件服务接管配置未能完成，原厂服务恢复未确认（退出码：' + IntToStr(Rc) + '）。' + #13#10#13#10 +
+                '本次将不会自动启动本软件或托盘；原厂后台服务可能尚未完全恢复，请检查日志并在需要时以管理员身份运行安装目录下的 tools\Restore-OriginalConsole.ps1：' + #13#10 +
+                TakeoverLog,
+                mbError, MB_OK);
+            end;
+          end;
+        end;
+      end
+      else
+      begin
+        GTakeoverFailed := True;
       end;
     end;
   end;

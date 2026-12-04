@@ -12,7 +12,8 @@ param(
     [int]$PauseOriginalGcuBridge = 1,
     [int]$DisableLegacyStartupTask = 1,
     [int]$RegisterTrayAutoStart = 1,
-    [int]$LaunchTrayNow = 0
+    [int]$LaunchTrayNow = 0,
+    [int]$SimulateServiceStartFailure = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,13 +24,17 @@ $DataRoot = if (-not [string]::IsNullOrWhiteSpace($env:MECHREVO_CONSOLE_DATA_DIR
 } else {
     Join-Path $env:ProgramData 'MechrevoConsole'
 }
-$LogDir       = Join-Path $DataRoot 'logs'
-$LogFile      = Join-Path $LogDir 'takeover.log'
-$SnapshotFile = Join-Path $DataRoot 'oem-takeover-snapshot.json'
-$BackupDir    = Join-Path $DataRoot 'oem-startup-backup'
+$LogDir              = Join-Path $DataRoot 'logs'
+$LogFile             = Join-Path $LogDir 'takeover.log'
+$RollbackReceiptFile = Join-Path $LogDir 'takeover-rollback-status.txt'
+$SnapshotFile        = Join-Path $DataRoot 'oem-takeover-snapshot.json'
+$BackupDir           = Join-Path $DataRoot 'oem-startup-backup'
+$script:ExitCodeRollbackVerified   = 42
+$script:ExitCodeRollbackUnverified = 43
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 "" | Set-Content -Path $LogFile -Encoding UTF8
+if (Test-Path $RollbackReceiptFile) { Remove-Item -Path $RollbackReceiptFile -Force -ErrorAction SilentlyContinue }
 
 function Write-TakeoverLog {
     param([string]$Message, [string]$Color = 'Gray')
@@ -114,10 +119,435 @@ function Save-Snapshot {
     try {
         $Snap.UpdatedUtc = (Get-Date).ToUniversalTime().ToString('o')
         $json = $Snap | ConvertTo-Json -Depth 6
-        Set-Content -Path $SnapshotFile -Value $json -Encoding UTF8
+        $tmpPath = "$SnapshotFile.$PID.tmp"
+        Set-Content -Path $tmpPath -Value $json -Encoding UTF8
+        Move-Item -Path $tmpPath -Destination $SnapshotFile -Force
+        return $true
     } catch {
         Write-TakeoverLog "  -> WARN: 写入接管快照失败: $($_.Exception.Message)" 'Yellow'
+        return $false
     }
+}
+
+function Get-ServiceStartModeDword {
+    param([string]$Name)
+    try {
+        $sp = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction SilentlyContinue
+        if ($null -ne $sp -and $null -ne $sp.Start) { return [int]$sp.Start }
+    } catch { }
+    return -1
+}
+
+function Convert-StartModeToScArg {
+    param([int]$Mode)
+    switch ($Mode) {
+        3 { return 'demand' }
+        4 { return 'disabled' }
+        default { return 'auto' }
+    }
+}
+
+function Set-ServiceStartModeVerified {
+    param([string]$Name, [int]$TargetMode)
+    $scArg = Convert-StartModeToScArg $TargetMode
+    $out = (& sc.exe config $Name start= $scArg 2>&1) -join ' '
+    $code = $LASTEXITCODE
+    $actual = Get-ServiceStartModeDword $Name
+    if ($code -ne 0 -or $actual -ne $TargetMode) {
+        throw "配置服务 $Name 启动类型 ($scArg) 校验失败: exit=$code actual=$actual expected=$TargetMode detail=$out"
+    }
+}
+
+$script:KnownOemServices       = @('GCUBridge', 'MyUNIWillService', 'UniwillService', 'ControlCenterService', 'GamingCenterService', 'MechrevoControlService')
+$script:ModifiedOemServices    = New-Object System.Collections.Generic.List[object]
+$script:ModifiedUwpTasks       = New-Object System.Collections.Generic.List[object]
+$script:ModifiedRunApproved    = New-Object System.Collections.Generic.List[object]
+$script:MovedStartupLinks      = New-Object System.Collections.Generic.List[object]
+$script:DisabledScheduledTasks = New-Object System.Collections.Generic.List[object]
+$script:OurServiceExistedBefore = $false
+$script:OurServicePrevStart     = -1
+$script:OurServiceModified      = $false
+$script:CurrentSnapshot         = $null
+
+function Resolve-OemServiceRollbackTarget {
+    param(
+        [int]$SnapshotOriginalStartMode = -1,
+        [bool]$SnapshotWasRunning = $false,
+        [bool]$HasSnapshotEntry = $false,
+        [int]$CurrentStartMode = -1,
+        [bool]$CurrentWasRunning = $false,
+        [bool]$IsOverwriteUpgrade = $false,
+        [bool]$IsKnownOemService = $false
+    )
+
+    # Always prefer pre-takeover snapshot state over the already-disabled state left by an older version during overwrite upgrade.
+    if ($HasSnapshotEntry -and ($SnapshotOriginalStartMode -in @(2, 3))) {
+        return [pscustomobject]@{
+            StartMode   = $SnapshotOriginalStartMode
+            ShouldStart = ($SnapshotWasRunning -or ($SnapshotOriginalStartMode -eq 2))
+        }
+    }
+
+    if ($HasSnapshotEntry -and ($SnapshotOriginalStartMode -eq 4)) {
+        if ($IsOverwriteUpgrade -and $IsKnownOemService) {
+            return [pscustomobject]@{ StartMode = 2; ShouldStart = $true }
+        }
+        return [pscustomobject]@{ StartMode = 4; ShouldStart = $false }
+    }
+
+    if (($CurrentStartMode -eq 4) -and $IsOverwriteUpgrade -and $IsKnownOemService) {
+        return [pscustomobject]@{ StartMode = 2; ShouldStart = $true }
+    }
+
+    $norm = switch ($CurrentStartMode) {
+        3 { 3 }
+        4 { 4 }
+        default { 2 }
+    }
+    return [pscustomobject]@{
+        StartMode   = $norm
+        ShouldStart = ($CurrentWasRunning -or ($norm -eq 2))
+    }
+}
+
+function Invoke-TakeoverRollback {
+    param([string]$FailureReason)
+    Write-TakeoverLog "ROLLBACK: 安装/接管失败 ($FailureReason)，正在自动回滚并恢复原厂服务至可用状态..." 'Yellow'
+    $rollbackFailures = New-Object System.Collections.Generic.List[string]
+    $ourServiceConfirmedStopped = $false
+    $ourServiceConfirmedManualOrRemoved = $false
+
+    # 1. Stop MechrevoConsoleService FIRST and verify it is either:
+    #    (a) explicitly Stopped with 0 residual processes AND read back as Manual (3), OR
+    #    (b) confirmed removed from both SCM and Services registry with 0 residual processes.
+    #    Only when this gate passes may rollback alter OEM startup config or start OEM services.
+    if ($script:OurServiceModified -or $script:OurServiceExistedBefore) {
+        try {
+            $ourSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+            if ($ourSvc -and $ourSvc.Status -ne 'Stopped') {
+                Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+                for ($i = 0; $i -lt 15; $i++) {
+                    Start-Sleep -Milliseconds 200
+                    $cur = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                    if ($cur -and $cur.Status -eq 'Stopped') { break }
+                    if (-not $script:OurServiceExistedBefore -and -not $cur) { break }
+                }
+            }
+            Get-Process -Name 'Mechrevo.Service' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            $ourProcsAfterStop = @(Get-Process -Name 'Mechrevo.Service' -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ })
+            $ourAfterStop = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+
+            if ($script:OurServiceExistedBefore) {
+                # Existing service on overwrite upgrade MUST be explicitly observed as Stopped with zero residual Mechrevo.Service processes (null/unknown is NOT Stopped!)
+                if ($null -ne $ourAfterStop -and $ourAfterStop.Status -eq 'Stopped' -and $ourProcsAfterStop.Count -eq 0) {
+                    $ourServiceConfirmedStopped = $true
+                } else {
+                    $stLabel = if ($null -ne $ourAfterStop) { [string]$ourAfterStop.Status } else { 'Unknown' }
+                    $rollbackFailures.Add("$ServiceName 未能确认停止 (status=$stLabel, procs=$($ourProcsAfterStop.Count))")
+                    Write-TakeoverLog "  -> ROLLBACK ERROR: $ServiceName 未能确认停止 (status=$stLabel, procs=$($ourProcsAfterStop.Count))" 'Red'
+                }
+
+                if ($null -ne $ourSvc -or $null -ne $ourAfterStop) {
+                    $global:LASTEXITCODE = 0
+                    $cfgOurOut = (& sc.exe config $ServiceName start= demand 2>&1) -join ' '
+                    $cfgOurCode = $LASTEXITCODE
+                    $actualOur = Get-ServiceStartModeDword $ServiceName
+                    if ($cfgOurCode -ne 0 -or $actualOur -ne 3) {
+                        $rollbackFailures.Add("$ServiceName 设为手动失败 (exit=$cfgOurCode, 读回=$actualOur)")
+                        Write-TakeoverLog "  -> ROLLBACK ERROR: 覆盖升级失败回滚 $ServiceName 设为手动未确认 (exit=$cfgOurCode, 期望=3, 读回=$actualOur) $cfgOurOut" 'Red'
+                    } else {
+                        $ourServiceConfirmedManualOrRemoved = $true
+                        Write-TakeoverLog "  -> ROLLBACK: 覆盖升级失败，已将 $ServiceName 设为手动 (读回=$actualOur) 以防重启后与原厂冲突" 'Yellow'
+                    }
+                }
+            } else {
+                if (($null -eq $ourAfterStop -or $ourAfterStop.Status -eq 'Stopped') -and $ourProcsAfterStop.Count -eq 0) {
+                    $ourServiceConfirmedStopped = $true
+                } else {
+                    $stLabel = if ($null -ne $ourAfterStop) { [string]$ourAfterStop.Status } else { 'Unknown' }
+                    $rollbackFailures.Add("$ServiceName 未能确认停止 (status=$stLabel, procs=$($ourProcsAfterStop.Count))")
+                    Write-TakeoverLog "  -> ROLLBACK ERROR: $ServiceName 未能确认停止 (status=$stLabel, procs=$($ourProcsAfterStop.Count))" 'Red'
+                }
+
+                if ($null -ne $ourAfterStop) {
+                    $global:LASTEXITCODE = 0
+                    $delOut = (& sc.exe delete $ServiceName 2>&1) -join ' '
+                    $delCode = $LASTEXITCODE
+                    if ($delCode -ne 0) {
+                        $rollbackFailures.Add("移除新创建的 $ServiceName 失败 (exit=$delCode)")
+                        Write-TakeoverLog "  -> ROLLBACK ERROR: 移除本次新创建的 $ServiceName 失败 (exit=$delCode) $delOut" 'Red'
+                    } else {
+                        $removedVerified = $false
+                        for ($d = 0; $d -lt 10; $d++) {
+                            $chkSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                            $chkStart = Get-ServiceStartModeDword $ServiceName
+                            if ($null -eq $chkSvc -and $chkStart -lt 0) {
+                                $removedVerified = $true
+                                break
+                            }
+                            Start-Sleep -Milliseconds 150
+                        }
+                        if ($removedVerified) {
+                            $ourServiceConfirmedManualOrRemoved = $true
+                            Write-TakeoverLog "  -> ROLLBACK: 已移除本次新创建的 $ServiceName 并核验确认" 'Yellow'
+                        } else {
+                            $rollbackFailures.Add("移除新创建的 $ServiceName 后仍检测到残留注册项")
+                            Write-TakeoverLog "  -> ROLLBACK ERROR: 移除本次新创建的 $ServiceName 后未能核验已移除 $delOut" 'Red'
+                        }
+                    }
+                } else {
+                    $chkStart = Get-ServiceStartModeDword $ServiceName
+                    if ($chkStart -lt 0 -and $ourProcsAfterStop.Count -eq 0) {
+                        $ourServiceConfirmedManualOrRemoved = $true
+                    } else {
+                        $rollbackFailures.Add("$ServiceName 未能确认移除 (start=$chkStart, procs=$($ourProcsAfterStop.Count))")
+                        Write-TakeoverLog "  -> ROLLBACK ERROR: $ServiceName 未能确认移除 (start=$chkStart, procs=$($ourProcsAfterStop.Count))" 'Red'
+                    }
+                }
+            }
+        } catch {
+            $ourServiceConfirmedStopped = $false
+            $ourServiceConfirmedManualOrRemoved = $false
+            $rollbackFailures.Add("$ServiceName 回滚异常: $($_.Exception.Message)")
+            Write-TakeoverLog "  -> ROLLBACK ERROR ($ServiceName): $($_.Exception.Message)" 'Red'
+        }
+    } else {
+        try {
+            $liveOur = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+            $liveProcs = @(Get-Process -Name 'Mechrevo.Service' -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ })
+            $liveStart = Get-ServiceStartModeDword $ServiceName
+            if ($null -eq $liveOur -and $liveStart -lt 0 -and $liveProcs.Count -eq 0) {
+                $ourServiceConfirmedStopped = $true
+                $ourServiceConfirmedManualOrRemoved = $true
+            } elseif ($null -ne $liveOur -and $liveOur.Status -eq 'Stopped' -and $liveStart -eq 3 -and $liveProcs.Count -eq 0) {
+                $ourServiceConfirmedStopped = $true
+                $ourServiceConfirmedManualOrRemoved = $true
+            } else {
+                $stLabel = if ($null -ne $liveOur) { [string]$liveOur.Status } else { 'Unknown' }
+                $rollbackFailures.Add("$ServiceName 未确认停止且为手动或已移除 (status=$stLabel, start=$liveStart, procs=$($liveProcs.Count))")
+                Write-TakeoverLog "  -> ROLLBACK ERROR: $ServiceName 未确认停止且为手动或已移除 (status=$stLabel, start=$liveStart, procs=$($liveProcs.Count))" 'Red'
+            }
+        } catch {
+            $ourServiceConfirmedStopped = $false
+            $ourServiceConfirmedManualOrRemoved = $false
+            $rollbackFailures.Add("查询 $ServiceName 状态异常: $($_.Exception.Message)")
+            Write-TakeoverLog "  -> ROLLBACK ERROR: 查询 $ServiceName 状态异常: $($_.Exception.Message)" 'Red'
+        }
+    }
+
+    $ourServiceSafeForOemRestore = ($ourServiceConfirmedStopped -and $ourServiceConfirmedManualOrRemoved)
+
+    # 2. Restore OEM services to pre-takeover usable state (preferring snapshot over already-disabled state from an older version)
+    $restoreQueue = New-Object System.Collections.Generic.List[object]
+    $queuedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    for ($i = $script:ModifiedOemServices.Count - 1; $i -ge 0; $i--) {
+        $item = $script:ModifiedOemServices[$i]
+        if ($queuedNames.Add($item.Name)) {
+            $restoreQueue.Add($item)
+        }
+    }
+
+    if ($PauseOriginalGcuBridge -ne 0 -and $script:CurrentSnapshot -and $script:CurrentSnapshot.Services) {
+        foreach ($snapSvc in @($script:CurrentSnapshot.Services)) {
+            if (-not $snapSvc -or [string]::IsNullOrWhiteSpace($snapSvc.Name)) { continue }
+            if ($queuedNames.Add($snapSvc.Name)) {
+                $curMode = Get-ServiceStartModeDword $snapSvc.Name
+                $liveObj = Get-Service -Name $snapSvc.Name -ErrorAction SilentlyContinue
+                $restoreQueue.Add([pscustomobject]@{
+                    Name                = $snapSvc.Name
+                    SnapshotOrigStart   = [int]$snapSvc.OriginalStartMode
+                    SnapshotWasRunning  = [bool]$snapSvc.WasRunning
+                    HasSnapshotEntry    = $true
+                    PrevStartMode       = $curMode
+                    PrevWasRunning      = ($null -ne $liveObj -and $liveObj.Status -eq 'Running')
+                    IsKnownOemService   = ($script:KnownOemServices -contains $snapSvc.Name)
+                })
+            }
+        }
+    }
+
+    foreach ($item in $restoreQueue) {
+        try {
+            $svcObj = Get-Service -Name $item.Name -ErrorAction SilentlyContinue
+            if (-not $svcObj) { continue }
+
+            $target = Resolve-OemServiceRollbackTarget `
+                -SnapshotOriginalStartMode ([int]$item.SnapshotOrigStart) `
+                -SnapshotWasRunning ([bool]$item.SnapshotWasRunning) `
+                -HasSnapshotEntry ([bool]$item.HasSnapshotEntry) `
+                -CurrentStartMode ([int]$item.PrevStartMode) `
+                -CurrentWasRunning ([bool]$item.PrevWasRunning) `
+                -IsOverwriteUpgrade ([bool]$script:OurServiceExistedBefore) `
+                -IsKnownOemService ([bool]$item.IsKnownOemService)
+
+            if (-not $ourServiceSafeForOemRestore) {
+                $rollbackFailures.Add("因 $ServiceName 未确认停止且读回手动（或已移除），已保留原厂服务 $($item.Name) 当前启动配置且未启动")
+                Write-TakeoverLog "  -> ROLLBACK ERROR: $ServiceName 未通过停机/手动/移除门禁 (stopped=$ourServiceConfirmedStopped, manualOrRemoved=$ourServiceConfirmedManualOrRemoved)，保留原厂服务 $($item.Name) 当前启动配置且不调用 Start-Service" 'Red'
+                continue
+            }
+
+            $restoreArg = Convert-StartModeToScArg ([int]$target.StartMode)
+            $global:LASTEXITCODE = 0
+            $scOut = (& sc.exe config $item.Name start= $restoreArg 2>&1) -join ' '
+            $scCode = $LASTEXITCODE
+            $actual = Get-ServiceStartModeDword $item.Name
+            if ($scCode -ne 0 -or $actual -ne [int]$target.StartMode) {
+                $rollbackFailures.Add("原厂服务 $($item.Name) 启动类型恢复失败 (exit=$scCode, 期望=$($target.StartMode), 读回=$actual)")
+                Write-TakeoverLog "  -> ROLLBACK ERROR: 恢复原厂服务 $($item.Name) 启动类型失败 -> $restoreArg (exit=$scCode, 期望=$($target.StartMode), 读回=$actual) $scOut" 'Red'
+            } else {
+                Write-TakeoverLog "  -> ROLLBACK: 恢复原厂服务 $($item.Name) 启动类型 -> $restoreArg (期望=$($target.StartMode), 读回=$actual)" 'Yellow'
+            }
+
+            if ($target.ShouldStart) {
+                $svc = Get-Service -Name $item.Name -ErrorAction SilentlyContinue
+                if ($svc -and $svc.Status -ne 'Running' -and $actual -ne 4) {
+                    try { Start-Service -Name $item.Name -ErrorAction Stop } catch { }
+                    for ($w = 0; $w -lt 25; $w++) {
+                        Start-Sleep -Milliseconds 200
+                        $svc = Get-Service -Name $item.Name -ErrorAction SilentlyContinue
+                        if ($svc -and $svc.Status -eq 'Running') { break }
+                    }
+                }
+                $finalSt = if ($svc) { [string]$svc.Status } else { 'Missing' }
+                if ($finalSt -ne 'Running') {
+                    $rollbackFailures.Add("原厂服务 $($item.Name) 未能恢复运行 (status=$finalSt)")
+                    Write-TakeoverLog "  -> ROLLBACK ERROR: 重新拉起原厂服务 $($item.Name) 失败 状态=$finalSt" 'Red'
+                } else {
+                    Write-TakeoverLog "  -> ROLLBACK: 重新拉起原厂服务 $($item.Name) 状态=$finalSt" 'Green'
+                }
+            }
+        } catch {
+            $rollbackFailures.Add("原厂服务 $($item.Name) 回滚异常: $($_.Exception.Message)")
+            Write-TakeoverLog "  -> ROLLBACK ERROR ($($item.Name)): $($_.Exception.Message)" 'Red'
+        }
+    }
+
+    if (-not $ourServiceSafeForOemRestore) {
+        Write-TakeoverLog "  -> ROLLBACK ERROR: 因 $ServiceName 未通过停机/手动/移除门禁，已跳过恢复原厂自启入口以防止两套软件双自启" 'Red'
+        Write-TakeoverLog ("ROLLBACK FAILED: 部分服务或启动项回滚未确认成功，原厂服务可能仍不可用！失败项: " + ($rollbackFailures -join '；')) 'Red'
+        return $false
+    }
+
+    # 3. Restore UWP StartupTasks to pre-takeover snapshot state (plus any new items modified in this run)
+    $restoredUwp = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($PauseOriginalGcuBridge -ne 0 -and $script:CurrentSnapshot -and $script:CurrentSnapshot.UwpTasks) {
+        foreach ($u in @($script:CurrentSnapshot.UwpTasks)) {
+            if (-not $u -or [string]::IsNullOrWhiteSpace($u.RegistryPath)) { continue }
+            if ($restoredUwp.Add($u.RegistryPath) -and (Test-Path $u.RegistryPath)) {
+                try {
+                    $origState = if ($null -ne $u.OriginalState) { [int]$u.OriginalState } else { 2 }
+                    Set-ItemProperty -Path $u.RegistryPath -Name 'State' -Value $origState -Type DWord -ErrorAction Stop
+                } catch {
+                    $rollbackFailures.Add("恢复 UWP 自启项失败 ($($u.RegistryPath)): $($_.Exception.Message)")
+                }
+            }
+        }
+    }
+    foreach ($u in $script:ModifiedUwpTasks) {
+        if ($restoredUwp.Add($u.RegistryPath) -and (Test-Path $u.RegistryPath)) {
+            try {
+                Set-ItemProperty -Path $u.RegistryPath -Name 'State' -Value ([int]$u.PrevState) -Type DWord -ErrorAction Stop
+            } catch {
+                $rollbackFailures.Add("恢复 UWP 自启项失败 ($($u.RegistryPath)): $($_.Exception.Message)")
+            }
+        }
+    }
+
+    # 4. Restore StartupApproved entries to pre-takeover snapshot state (plus any new items modified in this run)
+    $restoredRun = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($PauseOriginalGcuBridge -ne 0 -and $script:CurrentSnapshot -and $script:CurrentSnapshot.RunApproved) {
+        foreach ($r in @($script:CurrentSnapshot.RunApproved)) {
+            if (-not $r -or [string]::IsNullOrWhiteSpace($r.ApprovedKeyPath) -or [string]::IsNullOrWhiteSpace($r.ValueName)) { continue }
+            $k = "$($r.ApprovedKeyPath)|$($r.ValueName)"
+            if ($restoredRun.Add($k) -and (Test-Path $r.ApprovedKeyPath)) {
+                try {
+                    if ($r.ExistedBefore -and -not [string]::IsNullOrWhiteSpace($r.OriginalBytesBase64)) {
+                        $bytes = [Convert]::FromBase64String($r.OriginalBytesBase64)
+                        Set-ItemProperty -Path $r.ApprovedKeyPath -Name $r.ValueName -Value $bytes -Type Binary -ErrorAction Stop
+                    } else {
+                        Remove-ItemProperty -Path $r.ApprovedKeyPath -Name $r.ValueName -ErrorAction SilentlyContinue
+                    }
+                } catch {
+                    $rollbackFailures.Add("恢复 StartupApproved 失败 ($($r.ValueName)): $($_.Exception.Message)")
+                }
+            }
+        }
+    }
+    foreach ($r in $script:ModifiedRunApproved) {
+        $k = "$($r.ApprovedKeyPath)|$($r.ValueName)"
+        if ($restoredRun.Add($k) -and (Test-Path $r.ApprovedKeyPath)) {
+            try {
+                if ($r.ExistedBefore -and -not [string]::IsNullOrWhiteSpace($r.PrevBytesBase64)) {
+                    $bytes = [Convert]::FromBase64String($r.PrevBytesBase64)
+                    Set-ItemProperty -Path $r.ApprovedKeyPath -Name $r.ValueName -Value $bytes -Type Binary -ErrorAction Stop
+                } else {
+                    Remove-ItemProperty -Path $r.ApprovedKeyPath -Name $r.ValueName -ErrorAction SilentlyContinue
+                }
+            } catch {
+                $rollbackFailures.Add("恢复 StartupApproved 失败 ($($r.ValueName)): $($_.Exception.Message)")
+            }
+        }
+    }
+
+    # 5. Restore moved startup .lnk files (snapshot + current run)
+    $restoredLinks = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($PauseOriginalGcuBridge -ne 0 -and $script:CurrentSnapshot -and $script:CurrentSnapshot.StartupLinks) {
+        foreach ($l in @($script:CurrentSnapshot.StartupLinks)) {
+            if (-not $l -or [string]::IsNullOrWhiteSpace($l.BackupPath) -or [string]::IsNullOrWhiteSpace($l.OriginalPath)) { continue }
+            if ($restoredLinks.Add($l.BackupPath) -and (Test-Path $l.BackupPath)) {
+                try {
+                    $parentDir = Split-Path -Parent $l.OriginalPath
+                    if (-not (Test-Path $parentDir)) { New-Item -ItemType Directory -Force -Path $parentDir | Out-Null }
+                    Move-Item -Path $l.BackupPath -Destination $l.OriginalPath -Force -ErrorAction Stop
+                } catch {
+                    $rollbackFailures.Add("恢复启动快捷方式失败 ($($l.OriginalPath)): $($_.Exception.Message)")
+                }
+            }
+        }
+    }
+    foreach ($l in $script:MovedStartupLinks) {
+        if ($restoredLinks.Add($l.BackupPath) -and (Test-Path $l.BackupPath)) {
+            try {
+                Move-Item -Path $l.BackupPath -Destination $l.OriginalPath -Force -ErrorAction Stop
+            } catch {
+                $rollbackFailures.Add("恢复启动快捷方式失败 ($($l.OriginalPath)): $($_.Exception.Message)")
+            }
+        }
+    }
+
+    # 6. Re-enable scheduled tasks (snapshot + current run)
+    $restoredTasks = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($PauseOriginalGcuBridge -ne 0 -and $script:CurrentSnapshot -and $script:CurrentSnapshot.ScheduledTasks) {
+        foreach ($t in @($script:CurrentSnapshot.ScheduledTasks)) {
+            if (-not $t -or [string]::IsNullOrWhiteSpace($t.TaskName) -or (-not $t.WasEnabled)) { continue }
+            $tPath = if ([string]::IsNullOrWhiteSpace($t.TaskPath)) { '\' } else { $t.TaskPath }
+            if ($restoredTasks.Add("$tPath$($t.TaskName)")) {
+                try {
+                    Enable-ScheduledTask -TaskPath $tPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null
+                } catch {
+                    $rollbackFailures.Add("恢复计划任务失败 ($tPath$($t.TaskName)): $($_.Exception.Message)")
+                }
+            }
+        }
+    }
+    foreach ($t in $script:DisabledScheduledTasks) {
+        if ($restoredTasks.Add("$($t.TaskPath)$($t.TaskName)")) {
+            try {
+                Enable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null
+            } catch {
+                $rollbackFailures.Add("恢复计划任务失败 ($($t.TaskPath)$($t.TaskName)): $($_.Exception.Message)")
+            }
+        }
+    }
+
+    if ($rollbackFailures.Count -eq 0) {
+        Write-TakeoverLog 'ROLLBACK: 原厂服务与启动项已按接管前可用状态回滚完毕。' 'Yellow'
+        return $true
+    }
+
+    Write-TakeoverLog ("ROLLBACK FAILED: 部分服务或启动项回滚未确认成功，原厂服务可能仍不可用！失败项: " + ($rollbackFailures -join '；')) 'Red'
+    return $false
 }
 
 function Get-ShortcutTargetPath {
@@ -168,6 +598,12 @@ try {
     Ensure-DataDirectoryAcl $DataRoot
     Write-TakeoverLog "Install-Takeover started (PauseOEM=$PauseOriginalGcuBridge, DisableTask=$DisableLegacyStartupTask, RegTray=$RegisterTrayAutoStart, LaunchTray=$LaunchTrayNow)" 'Cyan'
 
+    $preExistingOurSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($preExistingOurSvc) {
+        $script:OurServiceExistedBefore = $true
+        $script:OurServicePrevStart = Get-ServiceStartModeDword $ServiceName
+    }
+
     $ServiceCandidates = @(
         (Join-Path $RepoRoot 'app\Service\Mechrevo.Service.exe'),
         (Join-Path $RepoRoot 'dist\Service\Mechrevo.Service.exe'),
@@ -192,12 +628,13 @@ try {
     Write-TakeoverLog "ServiceExe: $ServiceExe"
 
     $snapshot = Load-OrCreateSnapshot
+    $script:CurrentSnapshot = $snapshot
 
     # [1/4] Dynamically discover & disable OEM services, processes, UWP StartupTasks, Win32 Run & Startup links
     Write-TakeoverLog '[1/4] 正在动态扫描并安全屏蔽原厂控制中心服务与全部自启入口...' 'Cyan'
     if ($PauseOriginalGcuBridge -ne 0) {
         # (1a) User-mode OEM Windows Services (strictly excluding kernel drivers such as UWACPIDriver)
-        $knownOemSvcs = @('GCUBridge', 'MyUNIWillService', 'UniwillService', 'ControlCenterService', 'GamingCenterService', 'MechrevoControlService')
+        $knownOemSvcs = $script:KnownOemServices
         $targetServices = New-Object System.Collections.Generic.List[string]
         try {
             $svcRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services'
@@ -222,33 +659,90 @@ try {
             Write-TakeoverLog "  -> WARN: 枚举服务项时异常: $($_.Exception.Message)" 'Yellow'
         }
 
+        # Record all OEM service snapshots FIRST and persist snapshot atomically BEFORE mutating ANY OEM service!
+        $oemServiceWork = New-Object System.Collections.Generic.List[object]
         foreach ($oemSvcName in $targetServices) {
             $orig = Get-Service -Name $oemSvcName -ErrorAction SilentlyContinue
             if (-not $orig) { continue }
 
+            $curStartMode = Get-ServiceStartModeDword $oemSvcName
+            if ($curStartMode -lt 0) { $curStartMode = 2 }
+            $curWasRunning = ($orig.Status -eq 'Running')
+            $isKnownOem = $knownOemSvcs -contains $oemSvcName
+
             $alreadySnap = $snapshot.Services | Where-Object { $_.Name -eq $oemSvcName } | Select-Object -First 1
-            if (-not $alreadySnap) {
-                $regStart = 2
-                try {
-                    $sp = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$oemSvcName" -ErrorAction SilentlyContinue
-                    if ($null -ne $sp.Start) { $regStart = [int]$sp.Start }
-                } catch { }
+            if ($alreadySnap) {
+                $snapOrigStart = if ($null -ne $alreadySnap.PSObject.Properties['OriginalStartMode']) { [int]$alreadySnap.OriginalStartMode } else { 2 }
+                $snapWasRunning = if ($null -ne $alreadySnap.PSObject.Properties['WasRunning']) { [bool]$alreadySnap.WasRunning } else { $true }
+                $resolvedOrig = Resolve-OemServiceRollbackTarget `
+                    -SnapshotOriginalStartMode $snapOrigStart `
+                    -SnapshotWasRunning $snapWasRunning `
+                    -HasSnapshotEntry $true `
+                    -CurrentStartMode $curStartMode `
+                    -CurrentWasRunning $curWasRunning `
+                    -IsOverwriteUpgrade ([bool]$script:OurServiceExistedBefore) `
+                    -IsKnownOemService $isKnownOem
+                $alreadySnap | Add-Member -NotePropertyName 'OriginalStartMode' -NotePropertyValue ([int]$resolvedOrig.StartMode) -Force
+                $alreadySnap | Add-Member -NotePropertyName 'WasRunning' -NotePropertyValue ([bool]$resolvedOrig.ShouldStart) -Force
+                $svcOrigStart = [int]$resolvedOrig.StartMode
+                $svcOrigWasRunning = [bool]$resolvedOrig.ShouldStart
+            } else {
+                $resolvedOrig = Resolve-OemServiceRollbackTarget `
+                    -HasSnapshotEntry $false `
+                    -CurrentStartMode $curStartMode `
+                    -CurrentWasRunning $curWasRunning `
+                    -IsOverwriteUpgrade ([bool]$script:OurServiceExistedBefore) `
+                    -IsKnownOemService $isKnownOem
+                $svcOrigStart = [int]$resolvedOrig.StartMode
+                $svcOrigWasRunning = [bool]$resolvedOrig.ShouldStart
                 $snapshot.Services += [pscustomobject]@{
                     Name              = $oemSvcName
-                    OriginalStartMode = $regStart
-                    WasRunning        = ($orig.Status -eq 'Running')
+                    OriginalStartMode = $svcOrigStart
+                    WasRunning        = $svcOrigWasRunning
                 }
             }
 
-            try {
-                & sc.exe config $oemSvcName start= disabled | Out-Null
-                Set-Service -Name $oemSvcName -StartupType Disabled -ErrorAction SilentlyContinue
-                Write-TakeoverLog "  -> 已禁用原厂服务: $oemSvcName" 'Yellow'
-            } catch {
-                Write-TakeoverLog "  -> WARN: 禁用 $oemSvcName 自启失败: $($_.Exception.Message)" 'Yellow'
+            $oemServiceWork.Add([pscustomobject]@{
+                Name               = $oemSvcName
+                OrigStartMode      = $svcOrigStart
+                OrigWasRunning     = $svcOrigWasRunning
+                HasSnapshotEntry   = $true
+                PrevStartMode      = $curStartMode
+                PrevWasRunning     = $curWasRunning
+                IsKnownOemService  = $isKnownOem
+            })
+        }
+
+        if ($oemServiceWork.Count -gt 0) {
+            if (-not (Save-Snapshot $snapshot)) {
+                throw "修改原厂服务前无法落盘接管快照 ($SnapshotFile)，已中止接管以防丢失原厂状态"
+            }
+            Write-TakeoverLog "  -> 已在修改前保存原厂服务快照 ($($oemServiceWork.Count) 项)" 'Gray'
+        }
+
+        foreach ($work in $oemServiceWork) {
+            $oemSvcName = $work.Name
+            $targetMode = if ($RegisterTrayAutoStart -ne 0) { 4 } else { [int]$work.OrigStartMode }
+            $script:ModifiedOemServices.Add([pscustomobject]@{
+                Name               = $oemSvcName
+                SnapshotOrigStart  = [int]$work.OrigStartMode
+                SnapshotWasRunning = [bool]$work.OrigWasRunning
+                HasSnapshotEntry   = [bool]$work.HasSnapshotEntry
+                PrevStartMode      = [int]$work.PrevStartMode
+                PrevWasRunning     = [bool]$work.PrevWasRunning
+                IsKnownOemService  = [bool]$work.IsKnownOemService
+            })
+
+            Set-ServiceStartModeVerified -Name $oemSvcName -TargetMode $targetMode
+            if ($RegisterTrayAutoStart -ne 0) {
+                Write-TakeoverLog "  -> 已禁用原厂服务自启并读回确认: $oemSvcName" 'Yellow'
+            } else {
+                $origScStart = Convert-StartModeToScArg $targetMode
+                Write-TakeoverLog "  -> 当前未开启本软件自启，已确认原厂服务启动类型 ($origScStart): $oemSvcName" 'Gray'
             }
 
-            if ($orig.Status -ne 'Stopped') {
+            $liveSvc = Get-Service -Name $oemSvcName -ErrorAction SilentlyContinue
+            if ($liveSvc -and $liveSvc.Status -ne 'Stopped') {
                 Stop-Service -Name $oemSvcName -Force -ErrorAction SilentlyContinue
                 for ($i = 0; $i -lt 20; $i++) {
                     Start-Sleep -Milliseconds 200
@@ -323,6 +817,7 @@ try {
 
                     try {
                         Set-ItemProperty -Path $taskPath -Name 'State' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+                        $script:ModifiedUwpTasks.Add([pscustomobject]@{ RegistryPath = $taskPath; PrevState = $origState })
                         $uwpBlockedCount++
                         Write-TakeoverLog "  -> 已屏蔽 UWP 自启项: $pkgName\$taskName (原状态=$origState)" 'Yellow'
                     } catch { }
@@ -387,8 +882,24 @@ try {
                     }
                 }
 
+                $curRunExisted = $false
+                $curRunB64 = ''
+                try {
+                    $curApProps = Get-ItemProperty -Path $spec.ApprovedPath -ErrorAction SilentlyContinue
+                    if ($null -ne $curApProps -and $null -ne $curApProps.PSObject.Properties[$valName]) {
+                        $curRunExisted = $true
+                        $curRunB64 = [Convert]::ToBase64String([byte[]]$curApProps.$valName)
+                    }
+                } catch { }
+
                 try {
                     Set-ItemProperty -Path $spec.ApprovedPath -Name $valName -Value $disabledBytes -Type Binary -ErrorAction SilentlyContinue
+                    $script:ModifiedRunApproved.Add([pscustomobject]@{
+                        ApprovedKeyPath = $spec.ApprovedPath
+                        ValueName       = $valName
+                        ExistedBefore   = $curRunExisted
+                        PrevBytesBase64 = $curRunB64
+                    })
                     Write-TakeoverLog "  -> 已通过 StartupApproved 屏蔽原厂启动项: $valName" 'Yellow'
                 } catch { }
             }
@@ -427,17 +938,27 @@ try {
                             OriginalPath = $lnk
                             BackupPath   = $backupPath
                         }
+                        $script:MovedStartupLinks.Add([pscustomobject]@{
+                            OriginalPath = $lnk
+                            BackupPath   = $backupPath
+                        })
                         Write-TakeoverLog "  -> 已暂存移除原厂启动快捷方式: $($_.Name)" 'Yellow'
                     }
                 }
             }
         }
+        Save-Snapshot $snapshot | Out-Null
     }
 
     # [2/4] Install or update MechrevoConsoleService (avoids sc delete 1072 race!)
     Write-TakeoverLog '[2/4] 正在安装并启动独立硬件服务 MechrevoConsoleService...' 'Cyan'
+    $svcStartArg = if ($RegisterTrayAutoStart -ne 0) { 'auto' } else { 'demand' }
+    $svcTargetDword = if ($RegisterTrayAutoStart -ne 0) { 2 } else { 3 }
     $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($existing) {
+        $script:OurServiceExistedBefore = $true
+        $script:OurServicePrevStart = Get-ServiceStartModeDword $ServiceName
+        $script:OurServiceModified = $true
         if ($existing.Status -ne 'Stopped') {
             Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
             for ($i = 0; $i -lt 30; $i++) {
@@ -449,19 +970,26 @@ try {
         Get-Process -Name 'Mechrevo.Service' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 200
 
-        $cfgOut = (& sc.exe config $ServiceName binPath= "`"$ServiceExe`"" start= auto DisplayName= "Mechrevo Console Independent Hardware Engine" 2>&1) -join ' '
+        $cfgOut = (& sc.exe config $ServiceName binPath= "`"$ServiceExe`"" start= $svcStartArg DisplayName= "Mechrevo Console Independent Hardware Engine" 2>&1) -join ' '
         $cfgCode = $LASTEXITCODE
-        Write-TakeoverLog "  -> sc config exit=$cfgCode $cfgOut"
+        Write-TakeoverLog "  -> sc config ($svcStartArg) exit=$cfgCode $cfgOut"
         if ($cfgCode -ne 0) {
             throw "更新硬件服务配置失败 (sc config exit $cfgCode): $cfgOut"
         }
     } else {
-        $creOut = (& sc.exe create $ServiceName binPath= "`"$ServiceExe`"" start= auto DisplayName= "Mechrevo Console Independent Hardware Engine" 2>&1) -join ' '
+        $script:OurServiceExistedBefore = $false
+        $script:OurServiceModified = $true
+        $creOut = (& sc.exe create $ServiceName binPath= "`"$ServiceExe`"" start= $svcStartArg DisplayName= "Mechrevo Console Independent Hardware Engine" 2>&1) -join ' '
         $creCode = $LASTEXITCODE
-        Write-TakeoverLog "  -> sc create exit=$creCode $creOut"
+        Write-TakeoverLog "  -> sc create ($svcStartArg) exit=$creCode $creOut"
         if ($creCode -ne 0) {
             throw "创建硬件服务失败 (sc create exit $creCode): $creOut"
         }
+    }
+
+    $actualOurStart = Get-ServiceStartModeDword $ServiceName
+    if ($actualOurStart -ne $svcTargetDword) {
+        throw "核验 $ServiceName 启动类型失败 (期望=$svcTargetDword, 实际=$actualOurStart)"
     }
 
     & sc.exe description $ServiceName "Mechrevo Console Independent Hardware Engine (ACPI EC / RAM Fan 1.5 / UEFI NVRAM / BatteryProtection2)" | Out-Null
@@ -487,6 +1015,10 @@ try {
         }
     } catch {
         Write-TakeoverLog "  -> WARN: 配置服务受控启停权限跳过: $($_.Exception.Message)" 'Yellow'
+    }
+
+    if ($SimulateServiceStartFailure -ne 0) {
+        throw "已按验收失败注入参数 (-SimulateServiceStartFailure) 模拟 MechrevoConsoleService 启动失败"
     }
 
     try {
@@ -544,6 +1076,7 @@ try {
 
                 if ($_.State -ne 'Disabled') {
                     Disable-ScheduledTask -TaskPath $tPath -TaskName $tName -ErrorAction SilentlyContinue | Out-Null
+                    $script:DisabledScheduledTasks.Add([pscustomobject]@{ TaskPath = $tPath; TaskName = $tName })
                     Write-TakeoverLog "  -> 已禁用计划任务: $tPath$tName" 'Green'
                 }
             }
@@ -552,7 +1085,7 @@ try {
         }
     }
 
-    Save-Snapshot $snapshot
+    Save-Snapshot $snapshot | Out-Null
 
     # [4/4] Configure lightweight TrayOsd autostart
     Write-TakeoverLog '[4/4] 正在配置托盘守护开机自启...' 'Cyan'
@@ -576,6 +1109,18 @@ try {
     exit 0
 }
 catch {
-    Write-TakeoverLog "ERROR: $($_.Exception.Message)" 'Red'
-    exit 1
+    $errMsg = $_.Exception.Message
+    Write-TakeoverLog "ERROR: $errMsg" 'Red'
+    $rbOk = $false
+    try {
+        $rbOk = [bool](Invoke-TakeoverRollback -FailureReason $errMsg)
+    } catch {
+        Write-TakeoverLog "ROLLBACK FAILED: 回滚过程发生未预期异常: $($_.Exception.Message)" 'Red'
+        $rbOk = $false
+    }
+    $receiptText = if ($rbOk) { 'ROLLBACK_VERIFIED' } else { 'ROLLBACK_UNVERIFIED' }
+    try {
+        [System.IO.File]::WriteAllText($RollbackReceiptFile, $receiptText, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+    if ($rbOk) { exit $script:ExitCodeRollbackVerified } else { exit $script:ExitCodeRollbackUnverified }
 }

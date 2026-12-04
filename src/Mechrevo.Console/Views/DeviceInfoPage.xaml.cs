@@ -30,6 +30,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         BezierMotionSystem.AttachFlatButtonMotion(CheckUpdateBtn, CheckUpdateIco);
         BezierMotionSystem.AttachFlatButtonMotion(CopySpecsBtn);
         BezierMotionSystem.AttachFlatButtonMotion(CopyDiagBtn);
+        BezierMotionSystem.AttachFlatButtonMotion(OpenLogsBtn);
         BezierMotionSystem.AttachFlatButtonMotion(TakeoverActionBtn);
         BezierMotionSystem.AttachFlatButtonMotion(RestoreOemBtn);
         BezierMotionSystem.AttachFlatButtonMotion(ExperimentalActionBtn);
@@ -245,7 +246,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         if ((CloseBehaviorCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() is string s && Enum.TryParse<CloseWindowBehavior>(s, out var behavior))
         {
             await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { CloseBehaviorCombo }, () =>
-                _vm.UpdatePreferencesAsync(_vm.State.Preferences with { CloseBehavior = behavior }, new HardwareOsdEvent
+                _vm.PatchPreferencesAsync(new AppPreferencesPatch { CloseBehavior = behavior }, new HardwareOsdEvent
                 {
                     Title = "关闭窗口偏好已保存",
                     Subtitle = behavior switch
@@ -269,7 +270,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         if (_suppress) return;
         bool on = BatAutoSaveSwitch.IsOn;
         await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { BatAutoSaveSwitch }, () =>
-            _vm.UpdatePreferencesAsync(_vm.State.Preferences with { BatteryAutoSaveEnabled = on }, new HardwareOsdEvent
+            _vm.PatchPreferencesAsync(new AppPreferencesPatch { BatteryAutoSaveEnabled = on }, new HardwareOsdEvent
             {
                 Title = on ? "电池自动节能保护已开启" : "电池自动节能保护已关闭",
                 Subtitle = on ? "离电时将自动限制狂暴与超频模式以保护电池" : "离电时将允许自由切换全部性能模式"
@@ -281,7 +282,7 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
         if (_suppress) return;
         bool on = AutoRestoreSwitch.IsOn;
         await UiAsyncHelper.RunBusyControlsAsync(DispatcherQueue, new Control[] { AutoRestoreSwitch }, () =>
-            _vm.UpdatePreferencesAsync(_vm.State.Preferences with { AutoRestoreOnCrashEnabled = on }, new HardwareOsdEvent
+            _vm.PatchPreferencesAsync(new AppPreferencesPatch { AutoRestoreOnCrashEnabled = on }, new HardwareOsdEvent
             {
                 Title = on ? "异常重启自动恢复已开启" : "异常重启自动恢复已关闭",
                 Subtitle = on ? "检测到意外重启或蓝屏时将自动重置超频与风扇曲线" : "意外重启后将保留当前自定义参数"
@@ -372,18 +373,47 @@ public sealed partial class DeviceInfoPage : UserControl, IConsoleModuleView
             new Control[] { CopyDiagBtn },
             async () =>
             {
-                string report = await _vm.BuildDiagnosticReportAsync();
+                var (report, outcome) = await _vm.BuildDiagnosticReportDetailedAsync();
                 var dp = new DataPackage();
                 dp.SetText(report);
                 Clipboard.SetContent(dp);
                 _vm.TriggerOsd(new HardwareOsdEvent
                 {
-                    Title = "适配诊断信息已复制",
-                    Subtitle = "已自动隐去隐私信息，可直接粘贴到反馈页面协助新机型适配",
+                    Title = outcome.ToastTitle,
+                    Subtitle = outcome.ToastSubtitle,
                     AccentHex = "#14B8A6"
                 });
             },
             iconToSpin: CopyDiagIco);
+    }
+
+    private void OpenLogs_Click(object sender, RoutedEventArgs e)
+    {
+        BezierMotionSystem.TriggerIconImpulse(OpenLogsIco, scalePeak: 1.15f);
+        try
+        {
+            string logPath = ConsolePaths.RuntimeLogPath;
+            if (!File.Exists(logPath))
+            {
+                RuntimeDiagnosticLog.Write("LOG", "User opened runtime log directory from DeviceInfoPage");
+            }
+            string args = File.Exists(logPath)
+                ? $"/select,\"{logPath}\""
+                : $"\"{ConsolePaths.LogsDirectory}\"";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", args)
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            _vm.TriggerOsd(new HardwareOsdEvent
+            {
+                Title = "无法打开日志目录",
+                Subtitle = ex.Message,
+                AccentHex = "#F43F5E"
+            });
+        }
     }
 
     private async void ExperimentalAction_Click(object sender, RoutedEventArgs e)

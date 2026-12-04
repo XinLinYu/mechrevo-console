@@ -13,8 +13,9 @@ public enum OperatingMode
 public enum MuxDisplayMode
 {
     Unknown = 0,
-    HybridDynamic = 4,     // Intel_Dynamic (0x04)
-    DiscreteOnly = 2       // Intel_dGPU_only (0x02)
+    HybridDynamic = 4,     // Intel_Dynamic (0x04) / AMD Hybrid (0x00)
+    DiscreteOnly = 2,      // Intel dGPU-only (0x02) / AMD dGPU-only (0x01)
+    IntegratedOnly = 3     // AMD Pure iGPU (0x02)
 }
 
 public enum BatteryHealthMode
@@ -83,6 +84,38 @@ public enum MuxFailureKind
     ObservedHybridRequired = 3,
     WriteRejected = 4
 }
+
+public enum MuxSwitchCapability
+{
+    Available = 0,
+    ServiceConnecting = 1,
+    NeedsPrivilege = 2,
+    ChannelNotIntegrated = 3,
+    Unsupported = 4
+}
+
+public enum OemHandoffReadiness
+{
+    NotRequired = 0,
+    ListenerDetectedUnverified = 1,
+    ServiceRunningNoListener = 2,
+    Failed = 3,
+    TimedOutUncertain = 4
+}
+
+public sealed record CompleteExitRequest(
+    bool AutoStartEnabled,
+    bool ForceExit = false,
+    string OperationToken = "");
+
+public sealed record CompleteExitHandoffResponse(
+    bool Success,
+    OemHandoffReadiness Readiness,
+    bool ServiceStopping,
+    bool RollbackVerifiedClean,
+    bool ReadOnlyLocked,
+    string Message,
+    string OperationToken = "");
 
 public sealed record HardwareCapabilities
 {
@@ -156,10 +189,10 @@ public sealed record PerformanceSettings
     public int CpuVoltageOffsetMv { get; init; } = 0;
     public int GpuCoreClockOffsetMhz { get; init; } = 0;
     public int GpuMemClockOffsetMhz { get; init; } = 0;
-    public int GpuConfigurableTgpWatts { get; init; } = 115;
-    public int GpuBaseTgpWatts { get; init; } = 100;
-    public int GpuMaxTgpWatts { get; init; } = 140;
-    public int GpuDynamicBoostWatts { get; init; } = 15;
+    public int GpuConfigurableTgpWatts { get; init; } = 0;
+    public int GpuBaseTgpWatts { get; init; } = 0;
+    public int GpuMaxTgpWatts { get; init; } = 0;
+    public int GpuDynamicBoostWatts { get; init; } = 0;
     public int GpuTempLimitC { get; init; } = 85;
     public bool WhisperModeEnabled { get; init; }
     public int WhisperTargetFps { get; init; } = 60;
@@ -199,7 +232,22 @@ public sealed record AppPreferences
     public byte ObservedHybridMuxCode { get; init; }
     public string ObservedHybridMuxFingerprint { get; init; } = "";
     public TaskbarBluetoothSettings TaskbarBluetooth { get; init; } = new();
+    public long TaskbarBluetoothRevision { get; init; }
     public WirelessUsbOverrideSettings WirelessUsbOverrides { get; init; } = new();
+}
+
+public sealed record AppPreferencesPatch
+{
+    public ThemePreference? Theme { get; init; }
+    public CloseWindowBehavior? CloseBehavior { get; init; }
+    public bool? AutoStartEnabled { get; init; }
+    public bool? BatteryAutoSaveEnabled { get; init; }
+    public bool? AutoRestoreOnCrashEnabled { get; init; }
+    public bool? SleepAutoOffBacklightEnabled { get; init; }
+    public TaskbarBluetoothSettings? TaskbarBluetooth { get; init; }
+    public TaskbarBluetoothSettingsPatch? TaskbarBluetoothPatch { get; init; }
+    public long? ExpectedTaskbarBluetoothRevision { get; init; }
+    public WirelessUsbOverrideSettings? WirelessUsbOverrides { get; init; }
 }
 
 public sealed record GeneralSettings
@@ -222,10 +270,89 @@ public sealed record GeneralSettings
     public MuxDisplayMode CurrentMuxMode { get; init; } = MuxDisplayMode.Unknown;
     public MuxDisplayMode? PendingMuxMode { get; init; }
     public HardwareItemStatus MuxStatus { get; init; } = HardwareItemStatus.Available;
+    public MuxSwitchCapability MuxSwitchCapability { get; init; } = MuxSwitchCapability.Available;
     public string MuxStatusReason { get; init; } = "";
     public HardwareItemStatus EcFlagsStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus WinKeyStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus TouchpadStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus UsbSleepChargeStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus FnKeyStatus { get; init; } = HardwareItemStatus.Available;
+    public HardwareItemStatus AcRecoveryStatus { get; init; } = HardwareItemStatus.Available;
     public HardwareItemStatus WebcamStatus { get; init; } = HardwareItemStatus.Available;
     public HardwareItemStatus BrightnessStatus { get; init; } = HardwareItemStatus.Available;
+}
+
+public sealed record GeneralSettingsPatch
+{
+    public bool? WinKeyLocked { get; init; }
+    public bool? TouchpadEnabled { get; init; }
+    public bool? UsbSleepChargeEnabled { get; init; }
+    public bool? OsdEnabled { get; init; }
+    public bool? AcRecoveryEnabled { get; init; }
+    public bool? FnKeyLocked { get; init; }
+    public int? KeyboardSleepMinutes { get; init; }
+    public bool? WifiEnabled { get; init; }
+    public bool? BluetoothEnabled { get; init; }
+    public bool? WebcamEnabled { get; init; }
+    public int? ScreenBrightnessPercent { get; init; }
+
+    public bool HasAnyChange =>
+        WinKeyLocked.HasValue ||
+        TouchpadEnabled.HasValue ||
+        UsbSleepChargeEnabled.HasValue ||
+        OsdEnabled.HasValue ||
+        AcRecoveryEnabled.HasValue ||
+        FnKeyLocked.HasValue ||
+        KeyboardSleepMinutes.HasValue ||
+        WifiEnabled.HasValue ||
+        BluetoothEnabled.HasValue ||
+        WebcamEnabled.HasValue ||
+        ScreenBrightnessPercent.HasValue;
+
+    public static GeneralSettingsPatch FromFull(GeneralSettings full) => new()
+    {
+        WinKeyLocked = full.WinKeyLocked,
+        TouchpadEnabled = full.TouchpadEnabled,
+        UsbSleepChargeEnabled = full.UsbSleepChargeEnabled,
+        OsdEnabled = full.OsdEnabled,
+        AcRecoveryEnabled = full.AcRecoveryEnabled,
+        FnKeyLocked = full.FnKeyLocked,
+        KeyboardSleepMinutes = full.KeyboardSleepMinutes,
+        WifiEnabled = full.WifiEnabled,
+        BluetoothEnabled = full.BluetoothEnabled,
+        WebcamEnabled = full.WebcamEnabled,
+        ScreenBrightnessPercent = full.ScreenBrightnessPercent
+    };
+
+    public static GeneralSettingsPatch Diff(GeneralSettings baseline, GeneralSettings updated) => new()
+    {
+        WinKeyLocked = updated.WinKeyLocked != baseline.WinKeyLocked ? updated.WinKeyLocked : null,
+        TouchpadEnabled = updated.TouchpadEnabled != baseline.TouchpadEnabled ? updated.TouchpadEnabled : null,
+        UsbSleepChargeEnabled = updated.UsbSleepChargeEnabled != baseline.UsbSleepChargeEnabled ? updated.UsbSleepChargeEnabled : null,
+        OsdEnabled = updated.OsdEnabled != baseline.OsdEnabled ? updated.OsdEnabled : null,
+        AcRecoveryEnabled = updated.AcRecoveryEnabled != baseline.AcRecoveryEnabled ? updated.AcRecoveryEnabled : null,
+        FnKeyLocked = updated.FnKeyLocked != baseline.FnKeyLocked ? updated.FnKeyLocked : null,
+        KeyboardSleepMinutes = updated.KeyboardSleepMinutes != baseline.KeyboardSleepMinutes ? updated.KeyboardSleepMinutes : null,
+        WifiEnabled = updated.WifiEnabled != baseline.WifiEnabled ? updated.WifiEnabled : null,
+        BluetoothEnabled = updated.BluetoothEnabled != baseline.BluetoothEnabled ? updated.BluetoothEnabled : null,
+        WebcamEnabled = updated.WebcamEnabled != baseline.WebcamEnabled ? updated.WebcamEnabled : null,
+        ScreenBrightnessPercent = updated.ScreenBrightnessPercent != baseline.ScreenBrightnessPercent ? updated.ScreenBrightnessPercent : null
+    };
+
+    public GeneralSettings ApplyTo(GeneralSettings current) => current with
+    {
+        WinKeyLocked = WinKeyLocked ?? current.WinKeyLocked,
+        TouchpadEnabled = TouchpadEnabled ?? current.TouchpadEnabled,
+        UsbSleepChargeEnabled = UsbSleepChargeEnabled ?? current.UsbSleepChargeEnabled,
+        OsdEnabled = OsdEnabled ?? current.OsdEnabled,
+        AcRecoveryEnabled = AcRecoveryEnabled ?? current.AcRecoveryEnabled,
+        FnKeyLocked = FnKeyLocked ?? current.FnKeyLocked,
+        KeyboardSleepMinutes = KeyboardSleepMinutes ?? current.KeyboardSleepMinutes,
+        WifiEnabled = WifiEnabled ?? current.WifiEnabled,
+        BluetoothEnabled = BluetoothEnabled ?? current.BluetoothEnabled,
+        WebcamEnabled = WebcamEnabled ?? current.WebcamEnabled,
+        ScreenBrightnessPercent = ScreenBrightnessPercent ?? current.ScreenBrightnessPercent
+    };
 }
 
 public sealed record KeyboardLightingSettings
@@ -333,6 +460,8 @@ public sealed record TakeoverStatus
     public bool LegacyStartupBalancedTaskExists { get; init; }
     public bool ApplyStartupModeOnBoot { get; init; }
     public OperatingMode ConfiguredStartupMode { get; init; } = OperatingMode.Balanced;
+    public bool AutoHandoffOccurredOnStartup { get; init; }
+    public string LastAutoHandoffSummary { get; init; } = "";
 }
 
 public sealed record StartupModeConfig(bool ApplyOnBoot, OperatingMode Mode);
@@ -383,6 +512,7 @@ public sealed record OemStartupDiagnosticRecord(string Kind, string Name, string
 
 public sealed record UefiCapabilityDiagnostic
 {
+    public string VariableName { get; init; } = "";
     public int RawSize { get; init; }
     public int ExpectedSize { get; init; }
     public uint OemBoardSsid { get; init; }
@@ -399,6 +529,7 @@ public sealed record UefiCapabilityDiagnostic
     public byte AcRecoverySupport { get; init; }
     public byte AcRecoveryStatus { get; init; }
     public byte OemDisplayMode { get; init; } = 0xFF;
+    public bool? OemDisplayModePresent { get; init; }
     public byte FnKeyStatus { get; init; }
     public byte PowerPhase { get; init; }
     public byte ICpuCoreVoltageOffsetSupport { get; init; }
@@ -406,7 +537,12 @@ public sealed record UefiCapabilityDiagnostic
     public ushort ICpuCoreVoltageOffsetMax { get; init; }
     public ushort ICpuCoreVoltageOffsetMin { get; init; }
     public byte ACpuOverClockSupport { get; init; }
+    public byte ApVersionCheck { get; init; }
     public byte MemoryOverClockSupport { get; init; }
+    public byte CpuPerfOcMenuSupport { get; init; }
+    public byte CpuPerfOcMenuSwitch { get; init; }
+    public bool? HasValidStructure { get; init; }
+    public string ValidationNote { get; init; } = "";
 }
 
 public sealed record EcRegisterDiagnostic
@@ -423,12 +559,19 @@ public sealed record EcRegisterDiagnostic
     public byte? BiosOemByte2 { get; init; }
     public byte? BiosOemByte8 { get; init; }
     public byte? ApBiosControl { get; init; }
+    public byte? AcRecoveryEc { get; init; }
+    public byte? ApOemByte10CustomLight { get; init; }
+    public byte? ApOemByteB { get; init; }
     public byte? FanModeControl { get; init; }
+    public byte? CpuVrmCurrentLimit { get; init; }
+    public byte? CpuVrmMaxCurrentLimit { get; init; }
     public byte? ApOemByte { get; init; }
     public byte? ApOemByte3 { get; init; }
     public byte? ApOemByte4 { get; init; }
     public byte? ApOemByte5 { get; init; }
     public byte? ApOemByte6 { get; init; }
+    public byte? EcDefaultMode { get; init; }
+    public byte? PowerLightLedPwm { get; init; }
     public byte? TriggerByte { get; init; }
     public byte? StatusByte { get; init; }
 
@@ -497,10 +640,13 @@ public sealed record HardwareDiagnosticSnapshot
     public bool NativeAcpiIoctlReady { get; init; }
     public bool BiosWmiEcReady { get; init; }
     public bool UefiStructAvailable { get; init; }
+    public string UefiVariableName { get; init; } = "";
     public int UefiRawSize { get; init; }
     public int UefiExpectedSize { get; init; }
     public uint UefiWin32Error { get; init; }
     public string UefiProbeDetail { get; init; } = "";
+    public string UefiDgpuPresentSummary { get; init; } = "";
+    public string SmartApcTableSummary { get; init; } = "";
     public bool OemGpuDllFound { get; init; }
     public bool NvControlDllReady { get; init; }
     public bool OemRegistryPresent { get; init; }
@@ -531,6 +677,7 @@ public static class IpcConstants
     public const string CmdUpdateFanCurve = "UpdateFanCurve";
     public const string CmdResetFanCurve = "ResetFanCurve";
     public const string CmdUpdateGeneral = "UpdateGeneral";
+    public const string CmdPatchGeneral = "PatchGeneral";
     public const string CmdSetMuxMode = "SetMuxMode";
     public const string CmdTriggerDisplayOff = "TriggerDisplayOff";
     public const string CmdUpdateLighting = "UpdateLighting";
@@ -541,11 +688,14 @@ public static class IpcConstants
     public const string CmdSetStartupMode = "SetStartupMode";
     public const string CmdSimulateOsd = "SimulateOsd";
     public const string CmdUpdatePreferences = "UpdatePreferences";
+    public const string CmdPatchPreferences = "PatchPreferences";
     public const string CmdUpdateAppBindings = "UpdateAppBindings";
     public const string CmdSetKeyboardTempSleep = "SetKeyboardTempSleep";
     public const string CmdSyncFromHardware = "SyncFromHardware";
     public const string CmdSetExperimentalCompatibility = "SetExperimentalCompatibility";
     public const string CmdGetDeepDiagnostics = "GetDeepDiagnostics";
+    public const string CmdSetAutoStartMode = "SetAutoStartMode";
+    public const string CmdAcquireOemTakeover = "AcquireOemTakeover";
     public const string CmdShutdownService = "ShutdownService";
 }
 
@@ -553,6 +703,10 @@ public static class IpcConstants
 [JsonSerializable(typeof(HardwareCompatibilityTier))]
 [JsonSerializable(typeof(HardwareItemStatus))]
 [JsonSerializable(typeof(MuxFailureKind))]
+[JsonSerializable(typeof(MuxSwitchCapability))]
+[JsonSerializable(typeof(OemHandoffReadiness))]
+[JsonSerializable(typeof(CompleteExitRequest))]
+[JsonSerializable(typeof(CompleteExitHandoffResponse))]
 [JsonSerializable(typeof(StartupModeConfig))]
 [JsonSerializable(typeof(MuxSwitchResponse))]
 [JsonSerializable(typeof(HardwareDiagnosticSnapshot))]
@@ -564,6 +718,7 @@ public static class IpcConstants
 [JsonSerializable(typeof(OemStartupDiagnosticRecord))]
 [JsonSerializable(typeof(TelemetrySnapshot))]
 [JsonSerializable(typeof(GeneralSettings))]
+[JsonSerializable(typeof(GeneralSettingsPatch))]
 [JsonSerializable(typeof(PerformanceSettings))]
 [JsonSerializable(typeof(FanCurveTable))]
 [JsonSerializable(typeof(KeyboardLightingSettings))]
@@ -572,7 +727,9 @@ public static class IpcConstants
 [JsonSerializable(typeof(AppBindingConfig))]
 [JsonSerializable(typeof(AppProfileBindingRule))]
 [JsonSerializable(typeof(AppPreferences))]
+[JsonSerializable(typeof(AppPreferencesPatch))]
 [JsonSerializable(typeof(TaskbarBluetoothSettings))]
+[JsonSerializable(typeof(TaskbarBluetoothSettingsPatch))]
 [JsonSerializable(typeof(TaskbarBluetoothBatteryStyle))]
 [JsonSerializable(typeof(HardwareOsdEvent))]
 [JsonSerializable(typeof(IpcRequest))]

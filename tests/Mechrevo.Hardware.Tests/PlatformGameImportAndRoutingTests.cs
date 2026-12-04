@@ -220,7 +220,11 @@ public class PlatformGameImportAndRoutingTests
         string tmpState = Path.Combine(Path.GetTempPath(), $"mc-route-{Guid.NewGuid():N}.json");
         try
         {
-            using var orch = new HardwareOrchestrator(ec, uefi, tmpState);
+            using var orch = new HardwareOrchestrator(
+                ec,
+                uefi,
+                tmpState,
+                whisperModeDriverOverride: (_, _, _) => true);
 
             // 1. Mode switch MUST execute full OEM write including complete RAM Fan 1.5 table
             ec.WriteLog.Clear();
@@ -231,10 +235,12 @@ public class PlatformGameImportAndRoutingTests
             Assert.Contains(EcRegisterMap.RamFanCpuDutyBase, ec.WriteLog);
             Assert.Contains(EcRegisterMap.RamFanGpuDutyBase, ec.WriteLog);
 
-            // 2. Same-mode WhisperMode toggle writes 0 EC registers
+            // 2. Same-mode WhisperMode toggle writes ONLY WhisperMode EC flags (EC[1989]/[1990]), zero fan/mode/PL writes
             ec.WriteLog.Clear();
             var stWhisper = orch.UpdatePerformance(stCustom.Performance with { WhisperModeEnabled = !stCustom.Performance.WhisperModeEnabled });
-            Assert.Empty(ec.WriteLog);
+            Assert.Contains(EcRegisterMap.ApOemByte5, ec.WriteLog);
+            Assert.Contains(EcRegisterMap.ApOemByte6, ec.WriteLog);
+            Assert.All(ec.WriteLog, addr => Assert.True(addr is EcRegisterMap.ApOemByte5 or EcRegisterMap.ApOemByte6));
 
             // 3. Same-mode PL1/PL2 slider tweak writes power registers without rewriting unchanged fan table
             ec.WriteLog.Clear();

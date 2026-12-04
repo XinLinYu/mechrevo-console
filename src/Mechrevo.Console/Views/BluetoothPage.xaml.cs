@@ -1412,9 +1412,9 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
             var captured = style;
             btn.Click += async (_, _) =>
             {
-                var next = GetCurrentTaskbarSettings() with { Style = captured };
-                SyncTaskbarSettingsUi(next);
-                await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+                SyncTaskbarSettingsUi(GetCurrentTaskbarSettings() with { Style = captured });
+                await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { Style = captured });
+                SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
             };
 
             Grid.SetRow(btn, row);
@@ -1571,17 +1571,19 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
     private async void TaskbarEnabledSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressTaskbarControls) return;
-        var next = GetCurrentTaskbarSettings() with { Enabled = TaskbarEnabledSwitch.IsOn };
-        SyncTaskbarSettingsUi(next);
-        await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+        bool enabled = TaskbarEnabledSwitch.IsOn;
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings() with { Enabled = enabled });
+        await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { Enabled = enabled });
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
     }
 
     private async void TaskbarShowNoBatSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressTaskbarControls) return;
-        var next = GetCurrentTaskbarSettings() with { ShowDevicesWithoutBattery = TaskbarShowNoBatSwitch.IsOn };
-        SyncTaskbarSettingsUi(next);
-        await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+        bool showNoBat = TaskbarShowNoBatSwitch.IsOn;
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings() with { ShowDevicesWithoutBattery = showNoBat });
+        await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { ShowDevicesWithoutBattery = showNoBat });
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
     }
 
     private async void TaskbarMaxDevicesCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1589,8 +1591,8 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         if (_suppressTaskbarControls) return;
         if (TaskbarMaxDevicesCombo.SelectedItem is ComboBoxItem item && int.TryParse(item.Tag?.ToString(), out int val))
         {
-            var next = GetCurrentTaskbarSettings() with { MaxVisibleDevices = val };
-            await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+            await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { MaxVisibleDevices = val });
+            SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
         }
     }
 
@@ -1599,32 +1601,34 @@ public sealed partial class BluetoothPage : UserControl, IConsoleModuleView
         if (_suppressTaskbarControls) return;
         if (TaskbarLowBatCombo.SelectedItem is ComboBoxItem item && int.TryParse(item.Tag?.ToString(), out int val))
         {
-            var next = GetCurrentTaskbarSettings() with { LowBatteryThresholdPercent = val };
-            await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+            await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { LowBatteryThresholdPercent = val });
+            SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
         }
     }
 
     private async void TaskbarOffsetLeft_Click(object sender, RoutedEventArgs e)
     {
         var cur = GetCurrentTaskbarSettings();
-        var next = (cur with { HorizontalOffsetPx = cur.HorizontalOffsetPx + 8 }).Normalized();
-        SyncTaskbarSettingsUi(next);
-        await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+        int nextOffset = Math.Clamp(cur.HorizontalOffsetPx + 8, -240, 320);
+        SyncTaskbarSettingsUi(cur with { HorizontalOffsetPx = nextOffset });
+        await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { HorizontalOffsetPx = nextOffset });
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
     }
 
     private async void TaskbarOffsetRight_Click(object sender, RoutedEventArgs e)
     {
         var cur = GetCurrentTaskbarSettings();
-        var next = (cur with { HorizontalOffsetPx = cur.HorizontalOffsetPx - 8 }).Normalized();
-        SyncTaskbarSettingsUi(next);
-        await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+        int nextOffset = Math.Clamp(cur.HorizontalOffsetPx - 8, -240, 320);
+        SyncTaskbarSettingsUi(cur with { HorizontalOffsetPx = nextOffset });
+        await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { HorizontalOffsetPx = nextOffset });
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
     }
 
     private async void TaskbarOffsetReset_Click(object sender, RoutedEventArgs e)
     {
-        var next = GetCurrentTaskbarSettings() with { HorizontalOffsetPx = 0 };
-        SyncTaskbarSettingsUi(next);
-        await _vm.UpdateTaskbarBluetoothSettingsAsync(next);
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings() with { HorizontalOffsetPx = 0 });
+        await _vm.PatchTaskbarBluetoothSettingsAsync(new TaskbarBluetoothSettingsPatch { HorizontalOffsetPx = 0 });
+        SyncTaskbarSettingsUi(GetCurrentTaskbarSettings());
     }
 
     #endregion
